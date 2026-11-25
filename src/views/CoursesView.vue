@@ -320,17 +320,22 @@ async function importCourse(): Promise<void> {
   gap: 12px;
   min-height: 178px;
   padding: 18px 20px 16px;
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
   transition:
     background-color var(--transition-fast),
-    border-color var(--transition-fast);
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast),
+    transform var(--transition-fast);
 }
 
 .course-card:hover {
-  background: var(--color-surface-soft);
-  border-color: var(--color-border-strong);
+  background: var(--color-surface-raised);
+  border-color: var(--color-accent-border);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
 }
 
 .course-card__head {
@@ -536,6 +541,26 @@ async function importCourse(): Promise<void> {
 @media (max-width: 860px) {
   .course-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .course-card {
+    padding: 16px;
+  }
+
+  .course-card__head {
+    gap: 8px;
+  }
+
+  .course-card__icon {
+    width: 30px;
+    height: 30px;
+  }
+
+  .card-action {
+    width: 24px;
+    height: 24px;
   }
 }
 </style>

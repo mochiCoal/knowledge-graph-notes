@@ -22,6 +22,7 @@
   --color-surface: #ffffff;
   --color-surface-soft: #f7f7f5;
   --color-surface-hover: #efefed;
+  --color-surface-raised: #ffffff;
   --color-editor: #ffffff;
 
   /* 边框与分隔线 */
@@ -37,6 +38,7 @@
   --color-accent: #337ea9;
   --color-accent-strong: #286b91;
   --color-accent-soft: rgba(51, 126, 169, 0.1);
+  --color-accent-border: rgba(51, 126, 169, 0.24);
   --color-accent-contrast: #ffffff;
   --color-primary: #37352f;
   --color-primary-hover: #24231f;
@@ -55,8 +57,10 @@
   --color-code-border: #e7e9ee;
   --color-quote-bg: #f7f8fa;
 
-  /* 遮罩 */
+  /* 遮罩与背景光晕 */
   --color-overlay: rgba(23, 25, 32, 0.32);
+  --color-bg-glow: rgba(51, 126, 169, 0.08);
+  --color-bg-glow-soft: rgba(255, 255, 255, 0.72);
 
   /* 尺寸 */
   --sidebar-width: 236px;
@@ -65,9 +69,12 @@
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
+  --radius-xl: 16px;
 
-  /* 阴影：仅用于浮层，普通内容依靠分隔线建立层级 */
+  /* 阴影：卡片使用轻阴影，浮层使用更强的投影 */
   --shadow-sm: 0 1px 2px rgba(55, 53, 47, 0.04);
+  --shadow-card: 0 1px 2px rgba(55, 53, 47, 0.03), 0 12px 30px -24px rgba(55, 53, 47, 0.24);
+  --shadow-card-hover: 0 2px 5px rgba(55, 53, 47, 0.05), 0 20px 38px -26px rgba(55, 53, 47, 0.3);
   --shadow-md: 0 8px 24px -16px rgba(55, 53, 47, 0.28);
   --shadow-pop: 0 18px 50px -20px rgba(55, 53, 47, 0.35);
 
@@ -84,6 +91,7 @@
   --color-surface: #202020;
   --color-surface-soft: #262626;
   --color-surface-hover: #2c2c2c;
+  --color-surface-raised: #242424;
   --color-editor: #202020;
 
   --color-border: #303030;
@@ -96,6 +104,7 @@
   --color-accent: #6ca6c9;
   --color-accent-strong: #8abbd6;
   --color-accent-soft: rgba(108, 166, 201, 0.14);
+  --color-accent-border: rgba(108, 166, 201, 0.28);
   --color-accent-contrast: #191919;
   --color-primary: #d4d4d1;
   --color-primary-hover: #eeeeeb;
@@ -113,8 +122,12 @@
   --color-quote-bg: #262624;
 
   --color-overlay: rgba(15, 15, 15, 0.62);
+  --color-bg-glow: rgba(108, 166, 201, 0.07);
+  --color-bg-glow-soft: rgba(255, 255, 255, 0.025);
 
   --shadow-sm: 0 1px 2px rgba(15, 15, 15, 0.35);
+  --shadow-card: 0 1px 2px rgba(15, 15, 15, 0.28), 0 14px 32px -24px rgba(15, 15, 15, 0.72);
+  --shadow-card-hover: 0 2px 6px rgba(15, 15, 15, 0.34), 0 22px 40px -26px rgba(15, 15, 15, 0.82);
   --shadow-md: 0 12px 30px -18px rgba(15, 15, 15, 0.65);
   --shadow-pop: 0 20px 50px -24px rgba(15, 15, 15, 0.8);
 }

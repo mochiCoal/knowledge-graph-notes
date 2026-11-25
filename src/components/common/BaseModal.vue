@@ -89,52 +89,63 @@ onBeforeUnmount(() => {
   place-items: center;
   padding: 24px;
   background: var(--color-overlay);
+  backdrop-filter: blur(6px);
 }
 
 .modal-card {
+  display: flex;
+  flex-direction: column;
   width: 100%;
+  max-height: calc(100dvh - 48px);
   overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xl);
   box-shadow: var(--shadow-pop);
 }
 
 .modal-header {
   display: flex;
+  flex: 0 0 auto;
   gap: 12px;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 16px 14px 18px;
+  padding: 16px 18px;
+  background: var(--color-surface-soft);
   border-bottom: 1px solid var(--color-border);
 }
 
 .modal-header h2 {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .modal-body {
-  padding: 18px;
+  padding: 20px;
+  overflow-y: auto;
 }
 
 .modal-footer {
   display: flex;
+  flex: 0 0 auto;
   gap: 8px;
   justify-content: flex-end;
-  padding: 0 18px 18px;
+  padding: 14px 18px 18px;
+  background: var(--color-surface-soft);
+  border-top: 1px solid var(--color-border);
 }
 
 .modal-enter-active,
 .modal-leave-active {
-  transition: opacity 150ms ease;
+  transition: opacity 160ms ease;
 }
 
 .modal-enter-active .modal-card,
 .modal-leave-active .modal-card {
   transition:
-    transform 150ms ease,
-    opacity 150ms ease;
+    transform 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 160ms ease;
 }
 
 .modal-enter-from,
@@ -145,6 +156,16 @@ onBeforeUnmount(() => {
 .modal-enter-from .modal-card,
 .modal-leave-to .modal-card {
   opacity: 0;
-  transform: translateY(6px) scale(0.99);
+  transform: translateY(12px) scale(0.97);
+}
+
+@media (max-width: 520px) {
+  .modal-backdrop {
+    padding: 16px;
+  }
+
+  .modal-card {
+    max-height: calc(100dvh - 32px);
+  }
 }
 </style>

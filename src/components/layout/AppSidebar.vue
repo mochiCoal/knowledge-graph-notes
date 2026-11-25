@@ -76,30 +76,47 @@ function isActive(path: string): boolean {
 }
 
 .nav-item {
+  position: relative;
   display: flex;
-  gap: 10px;
+  gap: 11px;
   align-items: center;
-  height: 34px;
-  padding: 0 9px;
+  height: 38px;
+  padding: 0 10px;
   color: var(--color-text-secondary);
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   transition:
     background-color var(--transition-fast),
-    color var(--transition-fast);
+    box-shadow var(--transition-fast),
+    color var(--transition-fast),
+    transform var(--transition-fast);
 }
 
 .nav-item:hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
+  transform: translateX(1px);
 }
 
 .nav-item.is-active {
-  color: var(--color-text);
+  color: var(--color-accent-strong);
   font-weight: 600;
-  background: var(--color-surface-hover);
+  background: var(--color-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--color-accent-border);
+}
+
+.nav-item.is-active::before {
+  position: absolute;
+  top: 50%;
+  left: -10px;
+  width: 3px;
+  height: 18px;
+  background: var(--color-accent);
+  border-radius: 0 3px 3px 0;
+  content: '';
+  transform: translateY(-50%);
 }
 
 .nav-item__icon {
@@ -130,6 +147,7 @@ function isActive(path: string): boolean {
   height: 7px;
   background: var(--color-success);
   border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--color-success-soft);
 }
 
 .sidebar__footer-text {
@@ -150,6 +168,10 @@ function isActive(path: string): boolean {
   justify-content: center;
   gap: 0;
   padding: 0;
+}
+
+.is-collapsed .nav-item.is-active::before {
+  left: -12px;
 }
 
 .is-collapsed .sidebar__footer {
