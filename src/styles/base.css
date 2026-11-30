@@ -140,8 +140,6 @@ code {
 
 .primary-button:hover:not(:disabled) {
   background: var(--color-primary-hover);
-  box-shadow: var(--shadow-card);
-  transform: translateY(-1px);
 }
 
 .ghost-button {
@@ -154,8 +152,6 @@ code {
   color: var(--color-text);
   background: var(--color-surface-raised);
   border-color: var(--color-accent-border);
-  box-shadow: var(--shadow-sm);
-  transform: translateY(-1px);
 }
 
 .primary-button:active:not(:disabled),
@@ -173,8 +169,6 @@ code {
 
 .danger-button:hover:not(:disabled) {
   filter: brightness(1.08);
-  box-shadow: var(--shadow-card);
-  transform: translateY(-1px);
 }
 
 .primary-button:disabled,

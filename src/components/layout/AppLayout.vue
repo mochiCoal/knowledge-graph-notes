@@ -99,13 +99,9 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleGlobalKeydow
 
 .app-content {
   flex: 1;
-  padding: 34px 44px 68px;
+  padding: 28px 32px 64px;
   overflow-y: auto;
-  background-color: var(--color-bg);
-  background-image:
-    radial-gradient(900px 480px at 100% -12%, var(--color-bg-glow), transparent 62%),
-    radial-gradient(720px 460px at -12% 108%, var(--color-bg-glow-soft), transparent 66%);
-  background-attachment: local;
+  background: var(--color-bg);
   scrollbar-gutter: stable;
 }
 

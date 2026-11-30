@@ -12,12 +12,10 @@ import {
   revealDatabaseFile,
 } from '@/services/database'
 import { THEME_OPTIONS } from '@/services/theme'
-import { useAppStore } from '@/stores/app'
 import { useThemeStore } from '@/stores/theme'
 import type { DatabaseInfo } from '@/types'
 import { formatDate, formatFileSize, formatNumber } from '@/utils/format'
 
-const appStore = useAppStore()
 const themeStore = useThemeStore()
 
 const database = ref<DatabaseInfo | null>(null)
@@ -299,32 +297,6 @@ onBeforeUnmount(() => {
       <div class="settings-card__head">
         <div class="settings-card__title">
           <span class="settings-card__icon">
-            <AppIcon name="search" :size="16" />
-          </span>
-          <div>
-            <h2>全局搜索</h2>
-            <p>在任意页面按 Ctrl + K（macOS 为 Cmd + K）唤起搜索面板。</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="settings-row">
-        <div class="settings-row__label">
-          <span>搜索整个知识库</span>
-          <small>课程、知识点、笔记、标签与知识点关联</small>
-        </div>
-        <button type="button" class="ghost-button" @click="appStore.openSearch()">
-          <AppIcon name="search" :size="15" />
-          打开搜索
-          <kbd class="settings-kbd">Ctrl K</kbd>
-        </button>
-      </div>
-    </section>
-
-    <section class="settings-card">
-      <div class="settings-card__head">
-        <div class="settings-card__title">
-          <span class="settings-card__icon">
             <AppIcon name="graph" :size="16" />
           </span>
           <div>
@@ -558,17 +530,6 @@ onBeforeUnmount(() => {
 
 .settings-note code {
   font-size: 10.5px;
-}
-
-.settings-kbd {
-  padding: 0 4px;
-  color: var(--color-text-muted);
-  font-family: var(--font-sans);
-  font-size: 9.5px;
-  line-height: 16px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
 }
 
 .about-list {

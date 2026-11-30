@@ -4,12 +4,13 @@ import type { RouteLocationRaw } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import type { IconName } from '@/components/common/icons'
 import { dashboardApi } from '@/services/dashboard'
-import { useAppStore } from '@/stores/app'
+import { tagsApi } from '@/services/tags'
 import type {
   DashboardOverview,
   DashboardStats,
   RecentKnowledgePoint,
   RecentNote,
+  TagSummary,
 } from '@/types'
 import { formatDateTime, formatNumber } from '@/utils/format'
 
@@ -28,11 +29,12 @@ interface OverviewStat {
   icon: IconName
 }
 
-const appStore = useAppStore()
-
 const overview = ref<DashboardOverview | null>(null)
 const isLoading = ref(true)
 const errorMessage = ref('')
+const tags = ref<TagSummary[]>([])
+const tagsLoading = ref(true)
+const tagsError = ref(false)
 
 const quickLinks: QuickLink[] = [
   {
@@ -121,6 +123,11 @@ const recentNotes = computed<RecentNote[]>(() => overview.value?.recent_notes ??
 const recentPoints = computed<RecentKnowledgePoint[]>(
   () => overview.value?.recent_points ?? [],
 )
+const popularTags = computed<TagSummary[]>(() =>
+  [...tags.value]
+    .sort((a, b) => b.note_count - a.note_count || a.name.localeCompare(b.name, 'zh-CN'))
+    .slice(0, 8),
+)
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -160,8 +167,23 @@ async function loadOverview(): Promise<void> {
   }
 }
 
+async function loadTags(): Promise<void> {
+  tagsLoading.value = true
+  tagsError.value = false
+
+  try {
+    tags.value = await tagsApi.overview()
+  } catch {
+    tags.value = []
+    tagsError.value = true
+  } finally {
+    tagsLoading.value = false
+  }
+}
+
 onMounted(() => {
   void loadOverview()
+  void loadTags()
 })
 </script>
 
@@ -169,8 +191,7 @@ onMounted(() => {
   <div class="page home-page">
     <header class="home-hero">
       <div class="home-hero__copy">
-        <span class="home-hero__eyebrow">个人知识工作区</span>
-        <h1>继续你的思考与记录。</h1>
+        <h1>继续你的思考与记录</h1>
         <p>从课程到知识点，再到每一页笔记，让分散的内容逐渐形成清晰的知识脉络。</p>
       </div>
 
@@ -179,11 +200,6 @@ onMounted(() => {
           <AppIcon name="pencil" :size="15" />
           开始记录
         </RouterLink>
-        <button type="button" class="ghost-button" @click="appStore.openSearch()">
-          <AppIcon name="search" :size="15" />
-          搜索知识库
-          <kbd class="home-hero__kbd">Ctrl K</kbd>
-        </button>
       </div>
     </header>
 
@@ -354,23 +370,34 @@ onMounted(() => {
       </div>
 
       <aside class="home-aside">
-        <section class="aside-card" aria-labelledby="search-title">
+        <section class="aside-card" aria-labelledby="tags-title">
           <header class="aside-card__head">
             <div>
-              <h2 id="search-title">全局搜索</h2>
-              <p>跨模块查找内容</p>
+              <h2 id="tags-title">常用标签</h2>
+              <p>快速筛选相关笔记</p>
             </div>
-            <kbd class="aside-card__kbd">Ctrl K</kbd>
+            <RouterLink to="/tags" class="aside-card__link" aria-label="管理标签">
+              <AppIcon name="tag" :size="15" />
+            </RouterLink>
           </header>
 
-          <button type="button" class="home-search" @click="appStore.openSearch()">
-            <AppIcon name="search" :size="15" />
-            <span>搜索课程、知识点、笔记…</span>
-            <AppIcon name="arrow-right" :size="14" class="home-search__arrow" />
-          </button>
-          <p class="aside-card__hint">
-            支持课程、知识点、笔记、标签与知识点关联，结果可直接跳转到对应页面。
-          </p>
+          <div v-if="tagsLoading" class="aside-card__hint">正在读取标签…</div>
+          <div v-else-if="tagsError" class="aside-card__hint">暂时无法读取标签。</div>
+          <div v-else-if="popularTags.length" class="tag-list">
+            <RouterLink
+              v-for="tag in popularTags"
+              :key="tag.id"
+              :to="{ name: 'note-library', query: { tag: tag.id } }"
+              class="tag-item"
+            >
+              <span>{{ tag.name }}</span>
+              <span class="tag-item__count">{{ tag.note_count }}</span>
+            </RouterLink>
+          </div>
+          <div v-else class="aside-card__hint">
+            为笔记添加标签后，会显示在这里。
+            <RouterLink to="/tags" class="aside-card__link">管理标签</RouterLink>
+          </div>
         </section>
 
         <section class="aside-card" aria-labelledby="quick-title">
@@ -423,7 +450,7 @@ onMounted(() => {
 
     <footer class="home-footer">
       <span class="home-footer__status">
-        <span aria-hidden="true" />
+        <AppIcon name="database" :size="12" />
         所有内容保存在本地
       </span>
       <span>Markdown · SQLite · 离线可用</span>
@@ -433,116 +460,42 @@ onMounted(() => {
 
 <style scoped>
 .home-page {
-  gap: 26px;
+  gap: 24px;
 }
 
 .home-hero {
-  position: relative;
-  isolation: isolate;
   display: flex;
-  gap: 32px;
-  align-items: flex-end;
+  gap: 24px;
+  align-items: center;
   justify-content: space-between;
-  padding: 28px 30px;
-  overflow: hidden;
-  background: linear-gradient(135deg, var(--color-surface-raised), var(--color-surface-soft));
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-card);
-}
-
-.home-hero::before {
-  position: absolute;
-  z-index: -1;
-  top: -140px;
-  right: -80px;
-  width: 360px;
-  height: 360px;
-  background: radial-gradient(circle, var(--color-bg-glow), transparent 68%);
-  content: '';
-  pointer-events: none;
-}
-
-.home-hero::after {
-  position: absolute;
-  z-index: -1;
-  right: 22px;
-  bottom: 18px;
-  width: 150px;
-  height: 90px;
-  background-image: radial-gradient(var(--color-border-strong) 0.7px, transparent 0.7px);
-  background-size: 14px 14px;
-  content: '';
-  opacity: 0.38;
-  mask-image: linear-gradient(135deg, transparent, #000);
-  pointer-events: none;
+  padding: 2px 0 6px;
 }
 
 .home-hero__copy {
-  position: relative;
-  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-}
-
-.home-hero__eyebrow {
-  display: inline-flex;
-  gap: 7px;
-  align-items: center;
-  margin-bottom: 12px;
-  padding: 4px 9px;
-  color: var(--color-accent-strong);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 999px;
-}
-
-.home-hero__eyebrow::before {
-  width: 5px;
-  height: 5px;
-  background: var(--color-accent);
-  border-radius: 50%;
-  content: '';
+  min-width: 0;
 }
 
 .home-hero h1 {
-  font-size: clamp(30px, 3.2vw, 40px);
-  font-weight: 700;
-  line-height: 1.2;
-  letter-spacing: -0.04em;
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.025em;
 }
 
 .home-hero p {
-  max-width: 620px;
-  margin-top: 14px;
+  max-width: 640px;
+  margin-top: 6px;
   color: var(--color-text-secondary);
-  font-size: 13.5px;
-  line-height: 1.75;
+  font-size: 13px;
+  line-height: 1.7;
 }
 
 .home-hero__actions {
-  position: relative;
-  z-index: 1;
   display: flex;
   flex: 0 0 auto;
-  gap: 8px;
-  padding-bottom: 3px;
-}
-
-.home-hero__kbd {
-  margin-left: 2px;
-  padding: 0 4px;
-  color: var(--color-text-muted);
-  font-family: var(--font-sans);
-  font-size: 9.5px;
-  line-height: 16px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
 }
 
 .home-error {
@@ -575,33 +528,31 @@ onMounted(() => {
 .overview {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .overview__item {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 15px 16px 14px;
-  background: var(--color-surface-raised);
+  padding: 14px 15px 13px;
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-md);
+  box-shadow: none;
   transition:
     border-color var(--transition-fast),
-    box-shadow var(--transition-fast),
-    transform var(--transition-fast);
+    background-color var(--transition-fast);
 }
 
 .overview__item:hover {
-  border-color: var(--color-accent-border);
-  box-shadow: var(--shadow-card-hover);
-  transform: translateY(-2px);
+  background: var(--color-surface-raised);
+  border-color: var(--color-border-strong);
 }
 
 .overview__top {
   display: flex;
-  gap: 8px;
+  gap: 7px;
   align-items: center;
   color: var(--color-text-muted);
 }
@@ -610,12 +561,9 @@ onMounted(() => {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: var(--radius-sm);
+  width: 18px;
+  height: 18px;
+  color: var(--color-text-secondary);
 }
 
 .overview__label {
@@ -625,16 +573,11 @@ onMounted(() => {
 
 .overview__value {
   color: var(--color-text);
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
+  line-height: 1.25;
   letter-spacing: -0.035em;
-  transition: color var(--transition-fast);
-}
-
-.overview__item:hover .overview__value {
-  color: var(--color-accent);
 }
 
 .overview__hint {
@@ -645,7 +588,7 @@ onMounted(() => {
 .home-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.65fr) minmax(280px, 0.9fr);
-  gap: 40px;
+  gap: 32px;
   align-items: start;
 }
 
@@ -800,20 +743,15 @@ onMounted(() => {
 
 .aside-card {
   padding: 16px 18px;
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-  transition:
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast),
-    transform var(--transition-fast);
+  border-radius: var(--radius-md);
+  box-shadow: none;
+  transition: border-color var(--transition-fast);
 }
 
 .aside-card:hover {
-  border-color: var(--color-accent-border);
-  box-shadow: var(--shadow-card-hover);
-  transform: translateY(-1px);
+  border-color: var(--color-border-strong);
 }
 
 .aside-card__head {
@@ -834,17 +772,6 @@ onMounted(() => {
   font-size: 11px;
 }
 
-.aside-card__kbd {
-  padding: 0 5px;
-  color: var(--color-text-muted);
-  font-family: var(--font-sans);
-  font-size: 9.5px;
-  line-height: 18px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
-}
-
 .aside-card__icon {
   display: grid;
   place-items: center;
@@ -852,7 +779,7 @@ onMounted(() => {
   height: 26px;
   color: var(--color-text-muted);
   background: var(--color-surface-soft);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
 }
 
 .aside-card__hint {
@@ -874,58 +801,53 @@ onMounted(() => {
     color var(--transition-fast);
 }
 
+.aside-card__head .aside-card__link {
+  margin-top: 0;
+}
+
 .aside-card__link:hover {
   gap: 8px;
   color: var(--color-accent);
 }
 
 .aside-card--data {
-  background: var(--color-surface-soft);
+  background: var(--color-surface);
 }
 
-.home-search {
+.tag-list {
   display: flex;
-  gap: 8px;
-  align-items: center;
-  width: 100%;
-  height: 36px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 12px;
-  padding: 0 11px;
-  color: var(--color-text-muted);
-  font-size: 12px;
-  text-align: left;
-  background: var(--color-surface-soft);
+}
+
+.tag-item {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  height: 28px;
+  padding: 0 9px;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  background: transparent;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   transition:
     color var(--transition-fast),
-    border-color var(--transition-fast),
     background-color var(--transition-fast),
-    transform var(--transition-fast);
+    border-color var(--transition-fast);
 }
 
-.home-search:hover {
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-  transform: translateY(-1px);
+.tag-item:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong);
 }
 
-.home-search span {
-  flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.home-search__arrow {
-  flex: 0 0 auto;
-  opacity: 0;
-  transition: opacity var(--transition-fast);
-}
-
-.home-search:hover .home-search__arrow {
-  opacity: 1;
+.tag-item__count {
+  color: var(--color-text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
 }
 
 .quick-links {
@@ -1102,11 +1024,8 @@ onMounted(() => {
   align-items: center;
 }
 
-.home-footer__status > span {
-  width: 6px;
-  height: 6px;
-  background: var(--color-success);
-  border-radius: 50%;
+.home-footer__status :deep(.app-icon) {
+  color: var(--color-text-muted);
 }
 
 @keyframes skeleton-shimmer {
@@ -1144,22 +1063,9 @@ onMounted(() => {
 @media (max-width: 680px) {
   .home-hero {
     flex-direction: column;
-    gap: 20px;
+    gap: 14px;
     align-items: flex-start;
-    padding: 22px;
-  }
-
-  .home-hero::after {
-    display: none;
-  }
-
-  .home-hero__actions {
-    width: 100%;
-  }
-
-  .home-hero__actions > a,
-  .home-hero__actions > button {
-    flex: 1;
+    padding: 0;
   }
 
   .overview {
@@ -1185,10 +1091,6 @@ onMounted(() => {
 }
 
 @media (max-width: 480px) {
-  .home-hero__kbd {
-    display: none;
-  }
-
   .recent-item__meta {
     display: block;
     overflow: hidden;

@@ -55,19 +55,6 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
         <span v-else class="breadcrumb__current">{{ crumb.title }}</span>
       </template>
     </nav>
-
-    <button
-      type="button"
-      class="app-header__search"
-      :class="{ 'is-active': appStore.searchOpen }"
-      aria-label="打开全局搜索"
-      title="全局搜索（Ctrl + K）"
-      @click="appStore.openSearch()"
-    >
-      <AppIcon name="search" :size="16" />
-      <span class="app-header__search-label">搜索</span>
-      <kbd>Ctrl K</kbd>
-    </button>
   </header>
 </template>
 
@@ -77,44 +64,11 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
   flex: 0 0 auto;
   gap: 12px;
   align-items: center;
-  height: var(--header-height);
-  padding: 0 20px 0 14px;
+  height: 40px;
+  padding: 0 24px 0 14px;
   background: var(--color-bg);
-  border-bottom: 1px solid var(--color-border);
-}
-
-.app-header__search {
-  display: inline-flex;
-  flex: 0 0 auto;
-  gap: 7px;
-  align-items: center;
-  height: 30px;
-  padding: 0 8px;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  transition:
-    background-color var(--transition-fast),
-    border-color var(--transition-fast),
-    color var(--transition-fast),
-    transform var(--transition-fast);
-}
-
-.app-header__search:hover,
-.app-header__search.is-active {
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-  transform: translateY(-1px);
-}
-
-.app-header__search kbd {
-  height: 16px;
-  color: var(--color-text-muted);
-  font-size: 9px;
-  background: var(--color-surface-soft);
+  border: 0;
+  box-shadow: none;
 }
 
 .breadcrumb {
@@ -141,23 +95,10 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
 
 .breadcrumb__current {
   overflow: hidden;
-  color: var(--color-text);
+  color: var(--color-text-secondary);
   font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-
-@media (max-width: 900px) {
-  .app-header__search-label,
-  .app-header__search kbd {
-    display: none;
-  }
-
-  .app-header__search {
-    justify-content: center;
-    width: 32px;
-    padding: 0;
-  }
 }
 
 @media (max-width: 600px) {
