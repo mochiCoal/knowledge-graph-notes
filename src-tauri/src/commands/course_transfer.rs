@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::db::{db_error, get_connection};
@@ -21,6 +21,8 @@ use crate::models::course_transfer::{
     CoursePackage, PackageCourse, PackageKnowledgePoint, PackageNote, PackageRelation,
     PackageRelationType,
 };
+use crate::rag::hooks;
+use crate::rag::indexer::IndexService;
 
 /// 课程名称上限，与 create_course 的校验保持一致
 const COURSE_NAME_LIMIT: usize = 60;
@@ -585,8 +587,22 @@ pub fn import_course_package(app: AppHandle, source: String) -> Result<CourseImp
 
     let package = read_package(Path::new(source))?;
     let mut conn = get_connection(&app)?;
+    let service = app
+        .try_state::<IndexService>()
+        .map(|state| state.inner().clone());
+    import_package_with_hooks(&mut conn, package, service.as_ref())
+}
 
-    import_package(&mut conn, package)
+pub(crate) fn import_package_with_hooks(
+    conn: &mut Connection,
+    package: CoursePackage,
+    service: Option<&IndexService>,
+) -> Result<CourseImportResult, String> {
+    let result = import_package(conn, package)?;
+    if let Err(error) = hooks::on_course_imported(conn, service) {
+        eprintln!("索引钩子（导入课程包）失败：{error}");
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

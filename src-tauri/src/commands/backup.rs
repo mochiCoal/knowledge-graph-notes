@@ -6,13 +6,14 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::db::{
     database_path, db_error, get_connection, initialize_database, open_connection, table_counts,
 };
 use crate::models::backup::{BackupResult, DatabaseInfo, RestoreResult};
+use crate::rag::indexer::{IndexService, reconcile_after_restore};
 
 /// 恢复前必须存在的业务表；缺少任何一张都说明备份不属于本应用
 const REQUIRED_TABLES: &[&str] = &[
@@ -352,6 +353,14 @@ pub fn backup_database(app: AppHandle, destination: String) -> Result<BackupResu
 ///
 /// 恢复成功后立即重放幂等迁移，让旧版本备份补齐后续新增的表；
 /// 迁移失败时回滚到恢复前的安全副本。
+fn reconcile_index_after_restore(
+    app: &AppHandle,
+    service: Option<&IndexService>,
+) -> Result<(), String> {
+    let conn = get_connection(app)?;
+    reconcile_after_restore(&conn, service.map(|service| service.registry()))
+}
+
 #[tauri::command]
 pub fn restore_database(app: AppHandle, source: String) -> Result<RestoreResult, String> {
     let source = source.trim();
@@ -361,21 +370,56 @@ pub fn restore_database(app: AppHandle, source: String) -> Result<RestoreResult,
 
     let source = PathBuf::from(source);
     let db_path = database_path(&app)?;
-    let safety_backup = restore_from(&source, &db_path)?;
-
-    if let Err(error) = initialize_database(&app) {
-        let _ = fs::copy(&safety_backup, &db_path);
-        return Err(format!(
-            "恢复后升级数据库结构失败：{error}（已回滚到恢复前的数据）"
-        ));
+    let service = app
+        .try_state::<IndexService>()
+        .map(|state| state.inner().clone());
+    if let Some(service) = &service
+        && let Err(error) = service.quiesce_for_restore()
+    {
+        service.resume_after_restore();
+        return Err(error);
     }
 
-    Ok(RestoreResult {
-        source_path: path_display(&source),
-        safety_backup_path: path_display(&safety_backup),
-        restored_at: chrono::Utc::now().to_rfc3339(),
-        database: collect_database_info(&db_path)?,
-    })
+    let outcome: Result<RestoreResult, String> = (|| {
+        let safety_backup = match restore_from(&source, &db_path) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = initialize_database(&app);
+                let _ = reconcile_index_after_restore(&app, service.as_ref());
+                return Err(error);
+            }
+        };
+
+        if let Err(error) = initialize_database(&app) {
+            let _ = fs::copy(&safety_backup, &db_path);
+            let _ = initialize_database(&app);
+            let _ = reconcile_index_after_restore(&app, service.as_ref());
+            return Err(format!(
+                "恢复后升级数据库结构失败：{error}（已回滚到恢复前的数据）"
+            ));
+        }
+
+        if let Err(error) = reconcile_index_after_restore(&app, service.as_ref()) {
+            let _ = fs::copy(&safety_backup, &db_path);
+            let _ = initialize_database(&app);
+            let _ = reconcile_index_after_restore(&app, service.as_ref());
+            return Err(format!(
+                "恢复后索引对账失败：{error}（已回滚到恢复前的数据）"
+            ));
+        }
+
+        Ok(RestoreResult {
+            source_path: path_display(&source),
+            safety_backup_path: path_display(&safety_backup),
+            restored_at: chrono::Utc::now().to_rfc3339(),
+            database: collect_database_info(&db_path)?,
+        })
+    })();
+
+    if let Some(service) = &service {
+        service.resume_after_restore();
+    }
+    outcome
 }
 
 #[cfg(test)]
@@ -455,6 +499,59 @@ mod tests {
         validate_database_file(&backup_path).expect("备份文件应通过校验");
         assert_eq!(count_rows(&backup_path, "notes"), 2);
         assert_eq!(count_rows(&backup_path, "knowledge_points"), 1);
+    }
+
+    #[test]
+    fn backup_and_restore_keep_provider_secret_out_of_database_files() {
+        use crate::models::rag::UpsertInferenceProviderInput;
+        use crate::rag::credentials::MemoryCredentialStore;
+        use crate::rag::providers;
+
+        let dir = TempDir::new();
+        let db_path = dir.join("knowledge_graph.db");
+        create_database(&db_path, 1);
+        let conn = open_connection(&db_path).expect("打开数据库失败");
+        crate::db::run_migrations(&conn).expect("执行完整迁移失败");
+        let store = MemoryCredentialStore::new();
+        let key_ref = "kgn:provider:backup-redaction-test";
+        let secret = "sk-backup-redaction-secret-7731";
+        let provider = providers::upsert_inference_provider(
+            &conn,
+            &UpsertInferenceProviderInput {
+                id: None,
+                kind: "openai_compatible".to_string(),
+                label: "备份脱敏云端配置".to_string(),
+                base_url: "https://cloud.example.test/v1".to_string(),
+                model: "cloud-model".to_string(),
+                api_key_ref: Some(key_ref.to_string()),
+                timeout_ms: Some(5000),
+                capabilities: None,
+            },
+        )
+        .expect("创建测试推理配置失败");
+        providers::set_provider_api_key(&conn, &store, &provider.id, secret)
+            .expect("写入测试 API Key 失败");
+
+        let backup_path = dir.join("backup.db");
+        backup_to(&conn, &backup_path).expect("备份数据库失败");
+        validate_database_file(&backup_path).expect("备份文件应通过校验");
+        let bytes = fs::read(&backup_path).expect("读取备份文件失败");
+        assert!(
+            !bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes()),
+            "备份文件不得包含明文 API Key"
+        );
+        let backup_conn = Connection::open(&backup_path).expect("打开备份数据库失败");
+        let backup_ref: Option<String> = backup_conn
+            .query_row(
+                "SELECT api_key_ref FROM inference_providers WHERE id = ?1",
+                [&provider.id],
+                |row| row.get(0),
+            )
+            .expect("读取备份中的 api_key_ref 失败");
+        assert_eq!(backup_ref.as_deref(), Some(key_ref));
+        assert_eq!(store.secret_for(key_ref).as_deref(), Some(secret));
     }
 
     #[test]

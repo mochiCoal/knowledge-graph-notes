@@ -15,6 +15,7 @@ pub mod course_transfer;
 pub mod dashboard;
 pub mod knowledge_point;
 pub mod note;
+pub mod rag;
 pub mod relation;
 pub mod search;
 pub mod tag;

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::db::{db_error, get_connection};
@@ -9,6 +9,8 @@ use crate::models::knowledge_point::{
     KnowledgePoint, KnowledgePointDeletion, KnowledgePointDetail, KnowledgePointNode,
     KnowledgePointPathItem,
 };
+use crate::rag::hooks;
+use crate::rag::indexer::IndexService;
 
 /// 知识点查询统一使用的 SELECT 片段，字段顺序与 [`map_knowledge_point`] 一致。
 const POINT_SELECT: &str = "
@@ -584,6 +586,27 @@ pub fn get_knowledge_point_detail(
     load_detail(&conn, &knowledge_point_id)
 }
 
+fn note_ids_for_points(conn: &Connection, point_ids: &[String]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for point_id in point_ids {
+        let Ok(mut stmt) = conn.prepare("SELECT id FROM notes WHERE knowledge_point_id = ?1") else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map([point_id], |row| row.get::<_, String>(0)) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            notes.push(row);
+        }
+    }
+    notes
+}
+
+fn service_from_app(app: &AppHandle) -> Option<IndexService> {
+    app.try_state::<IndexService>()
+        .map(|state| state.inner().clone())
+}
+
 /// 新增知识点，可指定父知识点形成层级
 #[tauri::command]
 pub fn create_knowledge_point(
@@ -594,13 +617,18 @@ pub fn create_knowledge_point(
     description: String,
 ) -> Result<KnowledgePoint, String> {
     let conn = get_connection(&app)?;
-    create_point(
+    let point = create_point(
         &conn,
         &course_id,
         parent_id.as_deref(),
         &title,
         &description,
-    )
+    )?;
+    let service = service_from_app(&app);
+    if let Err(error) = hooks::on_point_changed(&conn, &point.id, service.as_ref()) {
+        eprintln!("索引钩子（新增知识点）失败：{error}");
+    }
+    Ok(point)
 }
 
 /// 修改知识点（名称、描述与父节点）
@@ -613,13 +641,18 @@ pub fn update_knowledge_point(
     description: String,
 ) -> Result<KnowledgePoint, String> {
     let conn = get_connection(&app)?;
-    update_point(
+    let point = update_point(
         &conn,
         &knowledge_point_id,
         parent_id.as_deref(),
         &title,
         &description,
-    )
+    )?;
+    let service = service_from_app(&app);
+    if let Err(error) = hooks::on_point_changed(&conn, &point.id, service.as_ref()) {
+        eprintln!("索引钩子（修改知识点）失败：{error}");
+    }
+    Ok(point)
 }
 
 /// 调整知识点层级（父节点为空表示提升为顶层知识点）
@@ -630,7 +663,12 @@ pub fn move_knowledge_point(
     parent_id: Option<String>,
 ) -> Result<KnowledgePoint, String> {
     let conn = get_connection(&app)?;
-    move_point(&conn, &knowledge_point_id, parent_id.as_deref())
+    let point = move_point(&conn, &knowledge_point_id, parent_id.as_deref())?;
+    let service = service_from_app(&app);
+    if let Err(error) = hooks::on_point_changed(&conn, &point.id, service.as_ref()) {
+        eprintln!("索引钩子（调整知识点层级）失败：{error}");
+    }
+    Ok(point)
 }
 
 /// 把知识点迁移到另一门课程（整棵子树跟随迁移）
@@ -641,7 +679,12 @@ pub fn move_knowledge_point_to_course(
     course_id: String,
 ) -> Result<KnowledgePoint, String> {
     let conn = get_connection(&app)?;
-    move_point_to_course(&conn, &knowledge_point_id, &course_id)
+    let point = move_point_to_course(&conn, &knowledge_point_id, &course_id)?;
+    let service = service_from_app(&app);
+    if let Err(error) = hooks::on_point_changed(&conn, &point.id, service.as_ref()) {
+        eprintln!("索引钩子（迁移知识点课程）失败：{error}");
+    }
+    Ok(point)
 }
 
 /// 删除知识点及其全部后代
@@ -651,7 +694,16 @@ pub fn delete_knowledge_point(
     knowledge_point_id: String,
 ) -> Result<KnowledgePointDeletion, String> {
     let conn = get_connection(&app)?;
-    delete_point(&conn, &knowledge_point_id)
+    let point_ids = collect_subtree_ids(&conn, &knowledge_point_id).unwrap_or_default();
+    let note_ids = note_ids_for_points(&conn, &point_ids);
+    let deletion = delete_point(&conn, &knowledge_point_id)?;
+    let service = service_from_app(&app);
+    if let Err(error) =
+        hooks::on_points_deleted(&conn, &point_ids, &note_ids, service.as_ref())
+    {
+        eprintln!("索引钩子（删除知识点）失败：{error}");
+    }
+    Ok(deletion)
 }
 
 #[cfg(test)]

@@ -48,6 +48,8 @@
   /* 状态色 */
   --color-success: #2f8f5b;
   --color-success-soft: rgba(47, 143, 91, 0.12);
+  --color-warning: #9a6a12;
+  --color-warning-soft: rgba(191, 132, 24, 0.13);
   --color-danger: #c8443f;
   --color-danger-strong: #b8403b;
   --color-danger-soft: rgba(200, 68, 63, 0.1);
@@ -113,6 +115,8 @@
 
   --color-success: #56c08d;
   --color-success-soft: rgba(86, 192, 141, 0.15);
+  --color-warning: #e0b45c;
+  --color-warning-soft: rgba(224, 180, 92, 0.16);
   --color-danger: #ef8b88;
   --color-danger-strong: #c25a56;
   --color-danger-soft: rgba(239, 139, 136, 0.14);

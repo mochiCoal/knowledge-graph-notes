@@ -2,11 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::db::{db_error, escape_like, get_connection};
 use crate::models::note::{MarkdownFile, Note, NoteSummary};
+use crate::rag::hooks;
+use crate::rag::indexer::IndexService;
 use crate::text::{count_characters, excerpt, truncate_chars};
 
 /// 笔记标题最大长度（与前端输入框限制一致）
@@ -301,19 +303,17 @@ pub fn get_note(app: AppHandle, knowledge_point_id: String) -> Result<Option<Not
     .map_err(|e| db_error("读取笔记", e))
 }
 
-/// 保存笔记：note_id 为空时新建（若该知识点已有笔记则复用最近一条）
-#[tauri::command]
-pub fn save_note(
-    app: AppHandle,
+pub(crate) fn save_note_with_hooks(
+    conn: &Connection,
     note_id: Option<String>,
     knowledge_point_id: String,
     title: String,
     content: String,
+    service: Option<&IndexService>,
 ) -> Result<Note, String> {
-    let conn = get_connection(&app)?;
     let now = chrono::Utc::now().to_rfc3339();
 
-    let default_title = point_title(&conn, &knowledge_point_id)?;
+    let default_title = point_title(conn, &knowledge_point_id)?;
     let mut note_title = title.trim().to_string();
     if note_title.is_empty() {
         note_title = default_title;
@@ -322,7 +322,7 @@ pub fn save_note(
         return Err(format!("笔记标题不能超过 {NOTE_TITLE_MAX} 个字符"));
     }
 
-    if let Some(existing_id) = note_id {
+    let note = if let Some(existing_id) = note_id {
         let affected = conn
             .execute(
                 "UPDATE notes
@@ -336,64 +336,106 @@ pub fn save_note(
             return Err("笔记不存在或已被删除，请刷新后重试".into());
         }
 
-        return load_note(&conn, &existing_id);
-    }
+        load_note(conn, &existing_id)?
+    } else {
+        // 未提供 note_id 时，优先复用该知识点已有的笔记，避免重复创建
+        let existing_id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM notes
+                 WHERE knowledge_point_id = ?1
+                 ORDER BY updated_at DESC
+                 LIMIT 1",
+                [&knowledge_point_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| db_error("读取笔记", e))?;
 
-    // 未提供 note_id 时，优先复用该知识点已有的笔记，避免重复创建
-    let existing_id: Option<String> = conn
-        .query_row(
-            "SELECT id FROM notes
-             WHERE knowledge_point_id = ?1
-             ORDER BY updated_at DESC
-             LIMIT 1",
-            [&knowledge_point_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| db_error("读取笔记", e))?;
+        if let Some(id) = existing_id {
+            conn.execute(
+                "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
+                params![note_title, content, now, id],
+            )
+            .map_err(|e| db_error("保存笔记", e))?;
+            load_note(conn, &id)?
+        } else {
+            let note = Note {
+                id: Uuid::new_v4().to_string(),
+                knowledge_point_id,
+                title: note_title,
+                content,
+                created_at: now.clone(),
+                updated_at: now,
+            };
 
-    if let Some(id) = existing_id {
-        conn.execute(
-            "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
-            params![note_title, content, now, id],
-        )
-        .map_err(|e| db_error("保存笔记", e))?;
-        return load_note(&conn, &id);
-    }
-
-    let note = Note {
-        id: Uuid::new_v4().to_string(),
-        knowledge_point_id,
-        title: note_title,
-        content,
-        created_at: now.clone(),
-        updated_at: now,
+            conn.execute(
+                "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    note.id,
+                    note.knowledge_point_id,
+                    note.title,
+                    note.content,
+                    note.created_at,
+                    note.updated_at
+                ],
+            )
+            .map_err(|e| db_error("创建笔记", e))?;
+            note
+        }
     };
 
-    conn.execute(
-        "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            note.id,
-            note.knowledge_point_id,
-            note.title,
-            note.content,
-            note.created_at,
-            note.updated_at
-        ],
-    )
-    .map_err(|e| db_error("创建笔记", e))?;
+    if let Err(error) = hooks::on_note_saved(conn, &note.id, service) {
+        eprintln!("索引钩子（保存笔记）失败：{error}");
+    }
 
     Ok(note)
+}
+
+/// 保存笔记：note_id 为空时新建（若该知识点已有笔记则复用最近一条）
+#[tauri::command]
+pub fn save_note(
+    app: AppHandle,
+    note_id: Option<String>,
+    knowledge_point_id: String,
+    title: String,
+    content: String,
+) -> Result<Note, String> {
+    let conn = get_connection(&app)?;
+    let service = app
+        .try_state::<IndexService>()
+        .map(|state| state.inner().clone());
+    save_note_with_hooks(
+        &conn,
+        note_id,
+        knowledge_point_id,
+        title,
+        content,
+        service.as_ref(),
+    )
+}
+
+pub(crate) fn delete_note_with_hooks(
+    conn: &Connection,
+    note_id: &str,
+    service: Option<&IndexService>,
+) -> Result<(), String> {
+    conn.execute("DELETE FROM notes WHERE id = ?1", [note_id])
+        .map_err(|e| db_error("删除笔记", e))?;
+    if let Err(error) = hooks::on_note_deleted(conn, note_id, service) {
+        eprintln!("索引钩子（删除笔记）失败：{error}");
+    }
+    Ok(())
 }
 
 /// 删除笔记
 #[tauri::command]
 pub fn delete_note(app: AppHandle, note_id: String) -> Result<(), String> {
     let conn = get_connection(&app)?;
-    conn.execute("DELETE FROM notes WHERE id = ?1", [&note_id])
-        .map_err(|e| db_error("删除笔记", e))?;
-    Ok(())
+    let service = app
+        .try_state::<IndexService>()
+        .map(|state| state.inner().clone());
+    delete_note_with_hooks(&conn, &note_id, service.as_ref())
 }
 
 /// 查询全部笔记（笔记库列表，按更新时间倒序，可按标签筛选）

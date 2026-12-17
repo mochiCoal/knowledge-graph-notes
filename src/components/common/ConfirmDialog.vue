@@ -7,10 +7,12 @@ withDefaults(
     title: string
     message: string
     confirmText?: string
+    confirmTone?: 'danger' | 'primary'
     busy?: boolean
   }>(),
   {
     confirmText: '删除',
+    confirmTone: 'danger',
     busy: false,
   },
 )
@@ -24,7 +26,12 @@ const emit = defineEmits<{ cancel: []; confirm: [] }>()
 
     <template #footer>
       <button type="button" class="ghost-button" @click="emit('cancel')">取消</button>
-      <button type="button" class="danger-button" :disabled="busy" @click="emit('confirm')">
+      <button
+        type="button"
+        :class="confirmTone === 'primary' ? 'primary-button' : 'danger-button'"
+        :disabled="busy"
+        @click="emit('confirm')"
+      >
         {{ busy ? '处理中…' : confirmText }}
       </button>
     </template>

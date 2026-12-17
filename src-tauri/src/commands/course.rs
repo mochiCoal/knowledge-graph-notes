@@ -1,9 +1,11 @@
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 use crate::db::{db_error, get_connection};
 use crate::models::course::Course;
+use crate::rag::hooks;
+use crate::rag::indexer::IndexService;
 
 /// 课程查询统一使用的 SELECT 片段，附带知识点 / 笔记数量聚合。
 const COURSE_SELECT: &str = "
@@ -98,6 +100,35 @@ pub fn get_course(app: AppHandle, course_id: String) -> Result<Course, String> {
     find_course(&conn, &course_id)?.ok_or_else(|| "课程不存在或已被删除".into())
 }
 
+fn service_from_app(app: &AppHandle) -> Option<IndexService> {
+    app.try_state::<IndexService>()
+        .map(|state| state.inner().clone())
+}
+
+fn course_child_ids(conn: &Connection, course_id: &str) -> (Vec<String>, Vec<String>) {
+    let mut point_ids = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT id FROM knowledge_points WHERE course_id = ?1") {
+        if let Ok(rows) = stmt.query_map([course_id], |row| row.get::<_, String>(0)) {
+            for row in rows.flatten() {
+                point_ids.push(row);
+            }
+        }
+    }
+    let mut note_ids = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT n.id FROM notes n
+         JOIN knowledge_points k ON k.id = n.knowledge_point_id
+         WHERE k.course_id = ?1",
+    ) {
+        if let Ok(rows) = stmt.query_map([course_id], |row| row.get::<_, String>(0)) {
+            for row in rows.flatten() {
+                note_ids.push(row);
+            }
+        }
+    }
+    (point_ids, note_ids)
+}
+
 /// 新增课程
 #[tauri::command]
 pub fn create_course(app: AppHandle, name: String, description: String) -> Result<Course, String> {
@@ -129,6 +160,11 @@ pub fn create_course(app: AppHandle, name: String, description: String) -> Resul
         ],
     )
     .map_err(|e| db_error("创建课程", e))?;
+
+    let service = service_from_app(&app);
+    if let Err(error) = hooks::on_course_changed(&conn, &course.id, &[], &[], service.as_ref()) {
+        eprintln!("索引钩子（创建课程）失败：{error}");
+    }
 
     Ok(course)
 }
@@ -166,6 +202,11 @@ pub fn update_course(
         return Err("课程不存在或已被删除，请刷新后重试".into());
     }
 
+    let service = service_from_app(&app);
+    if let Err(error) = hooks::on_course_changed(&conn, &course_id, &[], &[], service.as_ref()) {
+        eprintln!("索引钩子（修改课程）失败：{error}");
+    }
+
     find_course(&conn, &course_id)?.ok_or_else(|| "课程不存在或已被删除".into())
 }
 
@@ -176,12 +217,20 @@ pub fn update_course(
 #[tauri::command]
 pub fn delete_course(app: AppHandle, course_id: String) -> Result<(), String> {
     let conn = get_connection(&app)?;
+    let (point_ids, note_ids) = course_child_ids(&conn, &course_id);
     let changed = conn
         .execute("DELETE FROM courses WHERE id = ?1", [&course_id])
         .map_err(|e| db_error("删除课程", e))?;
 
     if changed == 0 {
         return Err("课程不存在或已被删除，请刷新后重试".into());
+    }
+
+    let service = service_from_app(&app);
+    if let Err(error) =
+        hooks::on_course_deleted(&conn, &course_id, &point_ids, &note_ids, service.as_ref())
+    {
+        eprintln!("索引钩子（删除课程）失败：{error}");
     }
 
     Ok(())
