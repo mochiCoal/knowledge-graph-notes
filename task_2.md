@@ -3,8 +3,8 @@
 > 依据文档：`docs/检索与推理后端设置说明书.md`（重点 §7.2–§7.3、§9、§10.1、§11、§15.3）、`task.md`（RAG 形态 A / B 已完成）、`task_1.md`（云端备份，已完成）  
 > 对应阶段：说明书 §18 P2 的核心子集 + 首期 Agent 能力扩展  
 > 版本：v1.0（2026-12-19）  
-> 预计工期：约 14.75 人日（P0 0.5 + P1 6.75 + P2 7.5；可选 B8 另计 0.75）  
-> 状态：待实施  
+> 预计工期：约 15.5 人日（P0 0.5 + P1 6.75 + P2 7.5 + 可选 B8 0.75，B8 已完成）  
+> 状态：A0–A8、B0–B8 已完成  
 > 说明：本文档按「方向 1（RAG 问答）→ 方向 4（Agent 底座，随 P1 / P2 顺带交付）→ 方向 2（笔记整理 Agent）」的顺序交付；不修改 `task.md` 与 `task_1.md` 中已完成的历史任务。
 
 ---
@@ -16,7 +16,7 @@
 | P0 方案确认与依赖验证 | A0 | 验证 ureq 3.6 流式 SSE 读取 / 取消、Ollama 与 OpenAI 兼容 chat / tool_calls 流式格式、锁定默认约定 | 前置 | 0.5 |
 | P1 RAG 问答 MVP（含底座 A） | A1–A8 | 迁移 `006` 与对话模型、设置与提供方闸门、检索上下文与提示词、Chat 传输与 SSE 解析、运行编排与事件、命令层与前端服务、前端问答界面、测试验收 | 方向 1 | 6.75 |
 | P2 笔记整理 Agent（补齐底座 + 写操作） | B0–B7 | 工具调用协议验证、工具注册表与只读工具、Agent 循环与步骤事件、动作提案 / 应用 / 拒绝、撤销、整理工具集、前端交互、测试验收 | 方向 4 补齐 + 方向 2 | 7.5 |
-| **合计** | **A0–A8、B0–B7** | 完整第一期（B8 可选，不排入基线） | | **约 14.75** |
+| **合计** | **A0–A8、B0–B8** | 完整第一期（含可选 B8 JSON 模式工具调用兜底） | | **约 15.5（基线 14.75 + B8 0.75）** |
 
 建议交付顺序：先完整交付 **P1**（此时已有「基于笔记的流式问答 + 可点击引用」的可见闭环，并顺带冻结传输层、事件协议、会话存储等 Agent 底座核心），再在 **P2** 补齐工具注册表、多步循环与写操作安全层，落地「整理」模式与动作卡片。
 
@@ -82,7 +82,6 @@
 - 生成路由策略 `chat.routing`（`local_first` / `cloud_first` / `manual` 自动切换）与 `chat.allow_cloud_fallback` 自动降级：继续返回 `future_setting_error`；一期采用「显式选择提供方」，语义等价 `manual`；
 - 推理提供方连接测试与能力自动探测（`capabilities` 维持用户填写 / 缺省推断）；
 - 用量审计表、token 预算与单日上限（说明书 §11.4、§12.1）；
-- JSON 模式工具调用兜底（说明书 §9.2 第二条）——列为可选任务 B8，默认不排期；
 - 任何删除类 Agent 写操作（删除知识点 / 笔记 / 关联 / 标签）一律不提供；
 - 复习（FSRS）/ 图谱可视化页的 Agent 集成、定时或后台自动运行任务、复习规划；
 - 消息编辑重生成、对话导出、对话搜索、多窗口同步；
@@ -107,7 +106,7 @@
 | D12 | **依赖**：不新增 Rust / 前端运行时依赖（复用 `ureq = "=3.6.0"`、`serde_json`、`uuid`、`chrono`；前端复用 markdown-it 与现有图标组件并补充图标）。若 A0 证明流式必需新依赖，须记录并锁定版本。 |
 | D13 | **超时与取消**：`timeout_ms`（缺省 60000）用作连接 / 响应首字节 / 相邻分片间读取的空闲超时，不设总时长硬上限；取消在下一个分片到达时生效（或空闲超时兜底），已生成内容保留并标记 `cancelled`。 |
 | D14 | **错误格式**：统一 `代码: 中文提示`（既有约定），前端按 `parseRagError` 同款规则拆分；错误码见 §5.4。 |
-| D15 | **Agent 模式开放条件**：仅当提供方 `capabilities.tool_calling == "native"` 时开放「整理」模式，否则禁用并提示切换模型（B8 可选补齐 `json`）。 |
+| D15 | **Agent 模式开放条件**：提供方 `capabilities.tool_calling` 为 `native` 或 `json` 时开放「整理」模式，`none` / 未知串禁用并提示切换模型；`json` 使用提示词约束的单步 JSON 决策协议（B8），解析校验失败重试 1 次后返回 `TOOL_CALLING_UNSUPPORTED`。 |
 
 ---
 
@@ -157,12 +156,13 @@ src/
 
 ```text
 前端 start_chat_run(mode=agent, context?)
-  → 命令层：校验 tool_calling == native → 写 user 消息 + assistant 占位 → 返回 runId
+  → 命令层：校验 tool_calling ∈ {native, json}（否则 TOOL_CALLING_UNSUPPORTED）→ 写 user 消息 + assistant 占位 → 返回 runId
   → worker 线程循环（step ≤ 8）：
-      请求 = 整理系统提示 + 历史 + 焦点上下文 + ToolRegistry::schemas() + 本轮内存工具消息
+      native：请求 = 整理系统提示 + 历史 + 焦点上下文 + ToolRegistry::schemas() + 本轮内存工具消息
+      json：请求 = 整理系统提示 + JSON 决策协议 + 工具 schema 文本 + 历史 + 焦点上下文 + 本轮 JSON 决策 / 工具结果消息（不带 tools）
       → 流式响应：content 增量直接 emit chat://delta；tool_calls 按 index 聚合 name / arguments 分片
-      → 无 tool_calls：以本轮 content 作为最终答复结束
-      → 有 tool_calls：逐个执行
+      → 无 tool_calls（native）或模型返回 {"final":"..."}（json）：以本轮 content 作为最终答复结束
+      → 有工具决策：逐个执行（native 按 tool_calls，json 每步单个 {"tool":"...","arguments":{...}}；解析校验失败当前步重试 1 次）
           · 只读工具：直接查询（结果截断 ≤4000 字）→ emit chat://step(running→done/failed) → 作为 role=tool 消息回传
           · 提案工具：前置校验 → 写入 chat_actions(pending) → emit chat://step(kind=proposal, action_id)
             → 回传 {"action_id":"...","status":"pending_user_confirmation"}（绝不直接写业务表）
@@ -311,7 +311,7 @@ ON chat_actions(conversation_id);
 | `reject_chat_action` | P2 | `actionId` | `ChatAction`；仅 `pending` → `rejected` |
 | `undo_chat_action` | P2 | `actionId` | `ChatAction`；仅 `applied` → `undone`；冲突保持 `applied` 并返回错误 |
 
-`start_chat_run` 的 `options.mode`：`qa`（P1）与 `agent`（P2）；`agent` 模式要求提供方 `capabilities.tool_calling == "native"`，否则 `TOOL_CALLING_UNSUPPORTED`。`options.context.knowledge_point_id` 仅 `agent` 模式生效，用于注入焦点上下文。
+`start_chat_run` 的 `options.mode`：`qa`（P1）与 `agent`（P2）；`agent` 模式要求提供方 `capabilities.tool_calling` 为 `native` 或 `json`，否则 `TOOL_CALLING_UNSUPPORTED`；`json` 走 B8 的提示词单步 JSON 决策兜底（重试 1 次后仍无效返回 `TOOL_CALLING_UNSUPPORTED`）。`options.context.knowledge_point_id` 仅 `agent` 模式生效，用于注入焦点上下文。
 
 ### 5.2 事件（`chat://`，负载字段 snake_case）
 
@@ -341,7 +341,7 @@ ON chat_actions(conversation_id);
 | 存在可用凭据 | 不要求 | 必需（`CREDENTIAL_NOT_FOUND`） | — |
 | `privacy.cloud_consent_at` 非空 | 不要求 | 必需（`CONSENT_REQUIRED`） | — |
 | `chat.cloud_enabled = true` | 不要求 | 必需（`CLOUD_NOT_ENABLED`） | — |
-| `agent` 模式 `capabilities.tool_calling == "native"` | 必需 | 必需 | — |
+| `agent` 模式 `capabilities.tool_calling` 为 `native` 或 `json` | 必需 | 必需 | — |
 
 闸门校验在命令层 `start_chat_run` 同步执行（仅读库 + 凭据存在性检查，不联网）；未通过不写入任何消息、不启动 worker。
 
@@ -360,7 +360,7 @@ ON chat_actions(conversation_id);
 | `CHAT_RATE_LIMITED` | HTTP 429（一期不自动重试，由用户重新发起） |
 | `CHAT_UNAVAILABLE` | 网络错误 / 连接失败 / 5xx |
 | `CHAT_RESPONSE_INVALID` | 非 2xx 之外的结构化解析失败、SSE 无法产生任何有效帧 |
-| `TOOL_CALLING_UNSUPPORTED` | agent 模式提供方不支持原生工具调用（或 B8 重试后仍无法解析） |
+| `TOOL_CALLING_UNSUPPORTED` | agent 模式提供方不支持工具调用（`tool_calling` 非 `native` / `json`），或 `json` 模式 JSON 决策解析校验重试 1 次后仍无效 |
 | `AGENT_STEP_LIMIT` | 达到最大步数且未产出最终正文（有正文时正常结束不报错） |
 | `ACTION_NOT_FOUND` | 动作不存在 |
 | `ACTION_ALREADY_DECIDED` | 动作已决策（非 `pending` / 非 `applied` 的非法状态转换） |
@@ -480,7 +480,7 @@ pending ──reject────▶ rejected
 
 1. **会话列表**：顶部「新建对话」；会话项显示标题、相对时间、待确认动作数（P2 徽标）；悬停 / 菜单支持重命名（弹窗）与删除（复用 `ConfirmDialog`）；空列表占位。
 2. **对话区**：
-   - 顶部栏：会话标题、提供方选择下拉（`list_inference_providers` 过滤启用且非 `local_onnx` 且 `capabilities.chat !== false`；修改即写 `chat.default_provider_id` 作为默认并用于后续运行）、模式切换「问答 / 整理」（P2；提供方非 `tool_calling: native` 时禁用整理并提示）、检索状态提示（索引未就绪 / 过期时在输入区上方轻提示）；
+   - 顶部栏：会话标题、提供方选择下拉（`list_inference_providers` 过滤启用且非 `local_onnx` 且 `capabilities.chat !== false`；修改即写 `chat.default_provider_id` 作为默认并用于后续运行）、模式切换「问答 / 整理」（P2；提供方 `tool_calling` 非 `native` / `json` 时禁用整理并提示）、检索状态提示（索引未就绪 / 过期时在输入区上方轻提示）；
    - 消息区：user / assistant 消息气泡；assistant 正文复用 `utils/markdown.ts` 渲染（保持现有安全设置）；流式光标与自动滚动（用户上滚不强制拉底）；消息状态行（生成中 / 已停止 / 失败 + 重试 / 已中断）；
    - 来源面板（问答模式）：assistant 消息下可折叠来源列表（序号、`label`、`snippet`、`stale` 时标注「索引可能不是最新」）；正文 `[n]` 由 `utils/assistantCitations.ts` 解析为可点击锚点（非法编号保持文本），点击定位对应来源，点击来源按 §6.3 跳转；
    - 动作卡片区（P2）：assistant 消息下的 `AssistantActionCard` 列表（见 6.4）；消息区底部显示整理模式步骤进度（把 `chat://step` 合并为一行「已检索 N 次 · 读取 M 篇 · 生成 K 项待确认操作」，可展开明细）。
@@ -640,82 +640,100 @@ pending ──reject────▶ rejected
 
 #### B0 工具调用协议验证与方案冻结（0.5 人日）
 
-- [ ] 验证至少一种本地或兼容服务（Ollama 支持 tools 的模型或 OpenAI 兼容服务）的 `tools` 请求、流式 `tool_calls` 聚合、`role=tool` + `tool_call_id` 回传后闭合；记录不兼容表现与避坑清单；
-- [ ] 冻结工具 JSON Schema 清单与命名（§5.6）、工具结果回传格式与参数校验失败回传格式；
-- [ ] 冻结动作类型集合、提案 / 应用 / 撤销状态机（§5.2 状态机与 §5.6 映射）与 `capabilities.tool_calling` 缺省规则；
-- [ ] 产出 `docs/T0-助手工具调用验证记录.md`。
+- [x] 验证至少一种本地或兼容服务（Ollama 支持 tools 的模型或 OpenAI 兼容服务）的 `tools` 请求、流式 `tool_calls` 聚合、`role=tool` + `tool_call_id` 回传后闭合；记录不兼容表现与避坑清单；
+- [x] 冻结工具 JSON Schema 清单与命名（§5.6）、工具结果回传格式与参数校验失败回传格式；
+- [x] 冻结动作类型集合、提案 / 应用 / 撤销状态机（§5.2 状态机与 §5.6 映射）与 `capabilities.tool_calling` 缺省规则；
+- [x] 产出 `docs/T0-助手工具调用验证记录.md`。
 
 **完成标准：** 至少一个服务完成「读工具 → 提案工具 → 最终答复」最小回路；协议、工具清单与动作集合冻结。
 
+**B0 结果：** 已产出 `docs/T0-助手工具调用验证记录.md`。通过一次性离线探针（`src-tauri/src/assistant/b0_probe.rs`，运行后已删除、`assistant/mod.rs` 已恢复）在本机回环 OpenAI 兼容参考服务上完成「`get_note` 读工具 → `propose_update_note` 提案工具 → 最终答复」三步最小回路：步骤 1 用生产 `UreqChatTransport` + `SseParser` 验证 `POST /v1/chat/completions` 请求体仅 `model/messages/stream/tools`、Bearer 假密钥 `sk-probe-DUMMY-B0-123456`、`tools` 包装与流式 `tool_calls` 三帧分片（`arguments` 跨帧 + 含中文参数跨 HTTP chunk）聚合成 `index=0/id=call_read_1/name=get_note/arguments={"note_id":"note_1"}`、`finish_reason=tool_calls`、`[DONE]`；步骤 2 / 3 以冻结线格式回放 `assistant`（`content=""` + `tool_calls`）与 `role=tool`（`tool_call_id` + JSON 结果）并由生产 `SseParser` 聚合，参考服务逐轮校验消息字段白名单、call id / tool_call_id 配对与工具结果 JSON，步骤 2 聚合 `propose_update_note`（参数 114 字）并以 `{"action_id":"act_demo_1","status":"pending_user_confirmation"}` 回执闭合，步骤 3 两帧正文聚合 23 字、无 tool_calls、`finish_reason=stop` 作为最终答复；反例缺少 assistant 回放时参考服务返回 HTTP 400（`messages 中 role=tool 必须跟随具有相同 tool_call_id 的 assistant.tool_calls 消息`）；另用生产 `SseParser` 验证 Ollama 风格一次性完整 `tool_calls`（无 index / 无 id / 对象参数）聚合为 `id=""`、`name=get_note`、`arguments={"note_id":"note_9"}`。记录冻结：§4 13 个工具（9 只读 + 4 提案）命名 / 描述 / JSON Schema、成功结果与列表 `total/truncated` 语义、参数解析失败 `{"error":{"code":"INVALID_ARGUMENTS","message"}}`、提案业务校验失败 `{"status":"rejected_by_validation","error":{"code":"...","message"}}`（`VALIDATION_FAILED/NOT_FOUND/CONFLICT/LIMIT_EXCEEDED`）与提案回执只有 `action_id/status`；§5 四类 `action_type`、`pending→applied→undone` / `pending→failed` / `pending→rejected` 状态机与冲突保持原状态规则、规范化入参 / 去重键 / `preview_json` / `title` / `result_json` / `undo_json` 模板、§5.6 应用与撤销复用核心及钩子映射、`capabilities.tool_calling` 缺省（缺失 / 非字符串 / 空串 `native`，显式未知串降级 `none`，仅 `native` 开放 agent）；§3 不兼容表现与避坑清单（分片聚合、多 index 顺序、缺失 id 合成 `call_s{step}_t{index}`、回放规则、`content=""`、参数容错、推理模型 `reasoning_content` 风险、忽略 / 拒绝 `tools` 的降级等）。真实外部服务未验证：本机无 Ollama（11434 超时），会话中已建议轮换的旧 DeepSeek Key 探测返回 HTTP 401，未重试 / 未输出 / 未落盘；限制与补验步骤见记录 §7。另记录任务书内部限额冲突的冻结取舍：通用单次只读结果 ≤4000 字、列表 ≤200 条，`get_note` / `get_note_by_point` 正文按 §5.6 专属行保留 ≤12000 字并 `truncated=true`（单常量可调）。未新增 Rust / 前端依赖，未修改生产代码、测试或迁移，未提交 git；B1 以本记录 §4 为 schema 与结果格式依据。
+
 #### B1 工具注册表与只读工具（1.0 人日）
 
-- [ ] `assistant/tools.rs`：`ToolRegistry`（`name / description / JSON Schema / tier(read|proposal) / executor`）、`schemas()` 输出 OpenAI `tools` 数组、统一参数反序列化与错误转模型字符串、结果截断（单次 ≤4000 字、列表 ≤200 条并标注 `truncated`）；
-- [ ] 9 个只读工具按 §5.6 实现，复用现有核心查询逻辑（不复制旁路 SQL）；`ToolContext { conn, registry, settings }` 注入；全部参数化查询；
-- [ ] 测试：每个工具的正常 / 空结果 / 截断 / 非法参数 / 不存在的 id（返回结构化错误不 panic）；`schemas()` 与 B0 记录中的可接受样例一致。
+- [x] `assistant/tools.rs`：`ToolRegistry`（`name / description / JSON Schema / tier(read|proposal) / executor`）、`schemas()` 输出 OpenAI `tools` 数组、统一参数反序列化与错误转模型字符串、结果截断（单次 ≤4000 字、列表 ≤200 条并标注 `truncated`）；
+- [x] 9 个只读工具按 §5.6 实现，复用现有核心查询逻辑（不复制旁路 SQL）；`ToolContext { conn, registry, settings }` 注入；全部参数化查询；
+- [x] 测试：每个工具的正常 / 空结果 / 截断 / 非法参数 / 不存在的 id（返回结构化错误不 panic）；`schemas()` 与 B0 记录中的可接受样例一致。
 
 **完成标准：** 工具单测齐全；注册表可被循环执行器直接调用。
 
+**B1 结果：** 新增 `src-tauri/src/assistant/tools.rs` 并接入 `assistant/mod.rs`：`ToolRegistry` 注册 B0 冻结的 13 个工具（`ToolDefinition` 含 `name/description/tier/parameters/executor`，`schemas()` 输出 OpenAI `tools` 数组，`execute(name, raw_arguments, &ToolContext)` 始终返回紧凑 JSON 字符串，可直接被循环执行器调用），9 个只读工具已绑定执行器，4 个提案工具仅注册冻结 schema（执行器留待 B3/B5 接入）；统一参数校验覆盖非法 JSON / 非对象 / 未知字段 / 缺必填 / 类型与范围 / trim 后空串 / 显式 `null` / `top_k` 缺省 8 / `propose_attach_tag` 二选一，错误信封固定两键并截断消息 ≤200 字；未知工具名截断 ≤80 字，`NOT_FOUND` 标识清洗控制字符，数据库等内部错误固定返回 `INTERNAL_ERROR` 且不泄露 SQL / 路径 / 凭据；列表结果实现先截 200 条、再按 4000 字从尾部丢弃、单条仍超限时截断长文本字段且保持 JSON / UTF-8 完整，`total` 保持截断前数量、`truncated` 正确标注；`get_note` / `get_note_by_point` 正文按冻结例外限制 12000 字并忽略 4000 字通用上限。9 个只读工具复用既有核心实现：`retrieve_notes` 注入 `ToolContext.settings.retrieval.routing` 调 `commands::rag::query_retrieval_in_conn`（snippet ≤500 字，来源标签复用 `assistant::prompt` 查询与拼接函数）；`get_note` / `get_note_by_point` 复用 `commands::note`（新增 `pub(crate)` `find_note` 与 `find_latest_note_by_point`，按 `updated_at DESC, rowid DESC` 稳定取最新）；`search_notes` 复用 `note::list_summaries`；`list_knowledge_points` 复用 `knowledge_point::list_all/list_by_course/find_point`；`list_courses` 复用 `course::list_all_courses/find_course`；`list_relations` 复用 `relation::list_details_for_point_asc`（`created_at ASC, id ASC`，保留原始方向与标签回退）；`list_tags` 复用 `tag::list_all`；`list_relation_types` 复用 `relation::list_types`；新增共享查询均复用原命令逻辑并保持既有命令测试不变，全部查询参数化。测试：`assistant::tools` 新增 15 项，覆盖 13 工具 schema 与 B0 冻结 JSON 数组逐项等价及 tier / executor 元数据、错误信封与 `INTERNAL_ERROR` 脱敏、参数校验矩阵、截断 / 200 条 / UTF-8 单条收缩、9 只读工具的正常 / 空结果 / 截断 / 非法参数 / 不存在 id（含 `get_note_by_point` 取最新与 `note=null`、`search_notes` 字面量 `%` 与空结果、各 `list_*` 顺序 / 过滤 / 空结果、`retrieve_notes` 本地命中 / settings 注入路由 / snippet 500 与 4000 截断 / 云端范围过滤空结果 / 无索引内部错误）。验证：`cargo test --lib` 共 558 项，`556 passed; 0 failed; 2 ignored`（ignored 为既有真实 WebDAV 冒烟与复习性能基准）；`cargo test --lib assistant::tools` 15 项全绿；`cargo check --lib` 无警告。未新增依赖、未提交 git；`lib.rs` 仍保留私有 `mod assistant;`，`tools` 模块暂加 `#[allow(dead_code)]` 待 B2 循环执行器接入后移除。
+
 #### B2 Agent 循环与步骤事件（1.25 人日）
 
-- [ ] `AssistantService` 支持 `mode=agent`：鉴权阶段校验 `tool_calling == native`；worker 组装整理提示词 + 历史 + 焦点上下文 + `ToolRegistry::schemas()`；循环上限 8 步、单次运行提案上限 10；
-- [ ] 流式响应同时处理 `delta.content`（可见增量，emit `chat://delta`）与 `delta.tool_calls` 聚合（A4 解析器，`index` 聚合 `id/name/arguments`、参数 JSON 容错）；无工具调用即最终答复；有工具调用则执行并追加 `role=tool` 消息（含 `tool_call_id`）继续下一步；
-- [ ] 工具执行：只读工具直接执行；提案工具走 B3 提案路径；连续 2 步同工具同参数 → 回传循环提示；工具执行错误 → 结构化错误回传模型；步数达上限强制结束（无正文时 `AGENT_STEP_LIMIT`，有正文正常完成）；
-- [ ] 事件：`chat://step`（`tool_call` / `tool_result` / `proposal` / `notice`，`running → done/failed`，摘要是脱敏单行 ≤120 字并含 `action_id`）；`chat://run-finished` 携带 `action_ids`；消息落库仍仅 user / assistant 可见消息；
-- [ ] 测试（Scripted 传输）：读工具 → 提案 → 最终答复多步闭环与事件顺序；步数上限；循环检测；工具错误回传后模型恢复；多步中取消（已生成提案保留 `pending`）；`tool_calling=none` 拒绝启动；中间工具消息不落库。
+- [x] `AssistantService` 支持 `mode=agent`：鉴权阶段校验 `tool_calling == native`；worker 组装整理提示词 + 历史 + 焦点上下文 + `ToolRegistry::schemas()`；循环上限 8 步、单次运行提案上限 10；
+- [x] 流式响应同时处理 `delta.content`（可见增量，emit `chat://delta`）与 `delta.tool_calls` 聚合（A4 解析器，`index` 聚合 `id/name/arguments`、参数 JSON 容错）；无工具调用即最终答复；有工具调用则执行并追加 `role=tool` 消息（含 `tool_call_id`）继续下一步；
+- [x] 工具执行：只读工具直接执行；提案工具走 B3 提案路径；连续 2 步同工具同参数 → 回传循环提示；工具执行错误 → 结构化错误回传模型；步数达上限强制结束（无正文时 `AGENT_STEP_LIMIT`，有正文正常完成）；
+- [x] 事件：`chat://step`（`tool_call` / `tool_result` / `proposal` / `notice`，`running → done/failed`，摘要是脱敏单行 ≤120 字并含 `action_id`）；`chat://run-finished` 携带 `action_ids`；消息落库仍仅 user / assistant 可见消息；
+- [x] 测试（Scripted 传输）：读工具 → 提案 → 最终答复多步闭环与事件顺序；步数上限；循环检测；工具错误回传后模型恢复；多步中取消（已生成提案保留 `pending`）；`tool_calling=none` 拒绝启动；中间工具消息不落库。
 
 **完成标准：** Mock 下多步工具闭环可复现、事件顺序稳定、异常路径均有确定落库状态。
 
+**B2 结果：** 完成 `mode=agent` 多步循环与步骤事件。`assistant/prompt.rs` 新增 `AGENT_SYSTEM_PROMPT`、焦点上下文组装 `build_agent_system_prompt`（按 `knowledge_point_id` 注入课程 / 知识点 / 最近笔记 id 与先读笔记提示，缺失时退化为骨架）与 `build_agent_messages`（系统提示 + 最近 6 条可见历史 + 本轮输入）；扩展 `PromptMessage` 支持带 `tool_calls` 的 assistant 与 `role=tool/tool_call_id`，通过 `skip_serializing_if` 保持 system/user 仅 `role/content`、assistant 仅 `role/content/tool_calls`、tool 仅 `role/tool_call_id/content` 的白名单序列化。`assistant/service.rs` 移除 qa-only 拦截，由 `gate::resolve_chat_provider` 在 agent 模式校验 `tool_calling == native`（非 native 返回 `TOOL_CALLING_UNSUPPORTED` 且不落库）；agent worker 以 `run-started`（`retrieval_status=skipped`、`sources=[]`）启动，每步请求携带 `ToolRegistry::schemas()` 与内存消息，消费 `delta.content` 发 `chat://delta` 并累计正文，经 A4 解析器聚合 `tool_calls` 后按 `index` 升序执行：缺失 / 空白 id 合成 `call_s{step}_t{index}`，回放参数非法 / 非对象 / 空时统一为 `"{}"`，先回放一条含全部 `tool_calls` 的 assistant 消息再按 index 逐条追加 `role=tool` 消息；无 `tool_calls` 即结束（`finish_reason` 不参与判定）。只读工具通过 `ToolRegistry::execute` 执行，事件成对 `tool_call(running)→tool_result(done|failed)`，错误信封按 `NOT_FOUND/INVALID_ARGUMENTS/UNKNOWN_TOOL/INTERNAL_ERROR` 回传模型；提案工具先 emit `proposal(running)`，复用 `ToolRegistry::validate_call` 校验后由 B2 最小提案桥接规范化入参、按 §5.2 冻结键去重（`update_note` 排除 `reason`；命中 `pending` 返回已有 `action_id` 不新建不计数，命中 `applied` 返回 `rejected_by_validation + CONFLICT`）、限制本次运行新建 ≤10（超出返回 `LIMIT_EXCEEDED`），仅写入 `chat_actions(pending)`（`preview_json` 待 B3 补齐）并返回仅含 `action_id/status` 的紧凑回执，绝不修改业务表；`proposal(done)` 事件携带 `action_id` 且摘要包含该 id。连续两步同工具同规范化参数不重复执行，emit `notice` 并回传 JSON 循环提示；步数上限 8，达到上限无正文时结束为 `error` + `AGENT_STEP_LIMIT`，已有正文则 `complete` 并 emit notice。新增 `CHAT_STEP_EVENT` / `AssistantEventSink::emit_step`（Noop / 记录 / Tauri 实现），步骤摘要统一清洗控制字符与空白为单行并截断 ≤120 字，`action_id` 仅 proposal 完成事件携带；`chat://run-finished.action_ids` 按本次新建 / 去重命中 `pending` 的首次出现顺序去重，取消 / 错误路径也保留已创建提案的 `action_ids`；`chat_messages` 仍只写 user 与最终 assistant 可见消息（占位 → 终态，取消保留空正文与 `cancelled`），工具 / assistant 回放 / 循环提示仅存 worker 内存。`assistant/tools.rs` 新增 `ToolArguments::to_json`、`ToolRegistry::validate_call` 并开放 `serialize_error_json` 供提案桥接复用，冻结 schema / tier / executor 元数据未变。测试新增 9 项 Scripted 用例覆盖读工具→提案→最终答复闭环与事件顺序、多工具 index 顺序与非法参数回放、8 步上限无正文报错 / 有正文完成、循环提示、工具错误回传恢复、多步取消后提案保持 `pending`、`tool_calling=none` 拒绝且零落库、提案 pending 去重 / applied 冲突 / 10 条上限与 `action_ids` 顺序，另加 `PromptMessage` 字段白名单与 agent 提示词单测。验证：`cargo test --lib` 共 569 项，`567 passed; 0 failed; 2 ignored`；`cargo check --lib` 无警告；未新增依赖、未提交 git；`assistant/mod.rs` 的临时 `#[allow(dead_code)]` 经核对仍有测试记录器、B3/B4 待接入辅助与 Scripted 传输项，已按现状更新注释保留。
+
 #### B3 动作提案、应用与拒绝（1.25 人日）
 
-- [ ] `assistant/actions.rs` 提案创建：参数 + 业务前置校验（§5.6 各项）、同会话重复提案去重、数量上限；生成 `preview_json`（`update_note` 含 before / after 标题与内容；其余含目标实体显示名）；
-- [ ] `apply_chat_action` 分发按 §5.6 映射复用现有核心（必要时把命令层内联核心抽为 `pub(crate)` 复用函数，保持原命令行为与测试不变）：`create_knowledge_point` 核心 + `hooks::on_point_changed`；`save_note_with_hooks`（含复习卡片同步与 `on_note_saved`）；`create_relation` 核心；`attach_note_tag` 核心（`tag_name` 新建标签同事务）；事务内复核 + `applied` + 写 `result_json` / `undo_json`；失败回滚置 `failed` + `error_message`；
-- [ ] 冲突校验：`update_note` 应用前校验当前标题 / 内容仍等于 `before` 快照，否则 `ACTION_CONFLICT` 且保持 `pending`；前置校验失败保持 `pending` 并写 `error_message`；
-- [ ] `reject_chat_action`：仅 `pending` → `rejected`；非法状态转换 → `ACTION_ALREADY_DECIDED`；`get_chat_conversation` 组装每条消息下动作；注册命令；
-- [ ] 测试：四类动作 propose → apply 后断言业务表变更、RAG 脏源 / 索引状态与复习卡片同步（沿用 hooks 既有测试方式）、`undo_json` 完整；拒绝、重复应用、冲突、非法目标、失败回滚不改业务表。
+- [x] `assistant/actions.rs` 提案创建：参数 + 业务前置校验（§5.6 各项）、同会话重复提案去重、数量上限；生成 `preview_json`（`update_note` 含 before / after 标题与内容；其余含目标实体显示名）；
+- [x] `apply_chat_action` 分发按 §5.6 映射复用现有核心（必要时把命令层内联核心抽为 `pub(crate)` 复用函数，保持原命令行为与测试不变）：`create_knowledge_point` 核心 + `hooks::on_point_changed`；`save_note_with_hooks`（含复习卡片同步与 `on_note_saved`）；`create_relation` 核心；`attach_note_tag` 核心（`tag_name` 新建标签同事务）；事务内复核 + `applied` + 写 `result_json` / `undo_json`；失败回滚置 `failed` + `error_message`；
+- [x] 冲突校验：`update_note` 应用前校验当前标题 / 内容仍等于 `before` 快照，否则 `ACTION_CONFLICT` 且保持 `pending`；前置校验失败保持 `pending` 并写 `error_message`；
+- [x] `reject_chat_action`：仅 `pending` → `rejected`；非法状态转换 → `ACTION_ALREADY_DECIDED`；`get_chat_conversation` 组装每条消息下动作；注册命令；
+- [x] 测试：四类动作 propose → apply 后断言业务表变更、RAG 脏源 / 索引状态与复习卡片同步（沿用 hooks 既有测试方式）、`undo_json` 完整；拒绝、重复应用、冲突、非法目标、失败回滚不改业务表。
 
 **完成标准：** 四类写操作只能经用户确认落库；应用后的副作用与现有命令完全一致。
 
+**B3 结果：** 新增 `src-tauri/src/assistant/actions.rs` 承接 B2 最小提案桥接并补齐动作全生命周期。提案：`create_pending_action` 按 §5.2 规范化入参（全部 `trim`、可选空字段不写入、`attach_tag.tag_name` 精确匹配现有标签则规范化为 `tag_id` 否则保留 `tag_name`）、业务前置校验（课程 / 父知识点 / 笔记 / 知识点 / 关联类型 / 标签存在性，父节点同课程、同父重名、`update_note` 同正文、自环、重复关系含无向反向、已绑定标签）、按会话 + 类型 + 规范化紧凑 JSON 去重（`update_note.reason` 不参与；命中 `pending` 返回已有 id 不新建不计数，命中 `applied` 返回 `rejected_by_validation + CONFLICT`；`rejected/failed/undone` 不参与）、单次运行新建 ≤10 且去重不触发 `LIMIT_EXCEEDED`；写入冻结 `title` 模板与 `preview_json`（`create_knowledge_point` 含课程 / 父节点显示名；`update_note` 含 before / after 标题与正文；`create_relation` 含两端标题与关系标签；`attach_tag` 含笔记标题、标签名与 `tag_will_be_created`），仅写 `chat_actions(pending)` 不写业务表。应用：`apply_action` 以 `Immediate` 事务 + `SAVEPOINT action_apply_work` 包裹复核与写入，四类动作分别复用 `knowledge_point::create_point` + `hooks::on_point_changed`、`note::save_note_in_transaction`（含 `review::sync::sync_note_cards`）+ `hooks::on_note_saved`、`relation::create_relation_in_conn`、`tag::find_tag` / `find_tag_by_name_exact` / `resolve_tag_for_attach` + `attach_tag`（`tag_name` 不存在时同事务新建）；`update_note` 复核当前标题与正文精确等于 `before`；成功单事务写业务表 + `applied` + `result_json` / `undo_json` 快照（`created_id` / `note_id` + before/after / `relation_id` / `note_id + tag_id + tag_created`）+ `decided_at/updated_at` 并清空 `error_message`；业务前置冲突回滚 savepoint、保持 `pending`、写纯中文 `error_message` 与 `updated_at`、返回 `ACTION_CONFLICT: ...`，恢复条件后可重试；执行期数据库 / 钩子错误回滚 savepoint、置 `failed` 并写 `decided_at/updated_at/error_message`、返回底层原因。拒绝：`reject_action` 仅 `pending → rejected`，清空 `error_message`、写 `decided_at/updated_at`，`result_json/undo_json` 保持 `null`，不写业务表。状态机保护：不存在 / 空 id 返回 `ACTION_NOT_FOUND`，非 `pending` 再次 apply / reject 返回 `ACTION_ALREADY_DECIDED` 且无副作用，条件更新 `WHERE status='pending'` 防并发重复。命令与复用：`commands/assistant.rs` 新增 `apply_chat_action_in_conn` / `reject_chat_action_in_conn` 核心并注册 `apply_chat_action` / `reject_chat_action`（`lib.rs` 接入，连接与可选 `IndexService` 传入），`get_chat_conversation_in_conn` 已在消息与详情中组装动作；`knowledge_point` / `note` / `relation` / `tag` 抽取 `pub(crate)` 复用核心与 `sibling_title_exists`，既有命令行为与测试不变；`service.rs` 删除 B2 桥接并切换到 `actions::create_pending_action` / `canonical_json` / `action_type_for_tool`，preview 断言更新为冻结结构。测试：`assistant::actions` 新增 10 项，覆盖四类 propose → apply 的业务表、RAG 脏源（`point` / `note` 源 + `ready → stale`）、复习卡片同步、`result_json/undo_json` 与标题 / preview 模板；前置校验矩阵（不存在 / 跨课程 / 重名 / 同正文 / 自环 / 重复关系与无向反向 / 描述超长 / 已绑定标签）不建 action 行、不写业务表；pending / applied 去重与 10 条上限；`update_note` 标题或正文快照冲突保持 `pending` 且恢复后可重试；重复关系、标签 / 父知识点被删除等 apply 冲突保持 `pending` 不改业务表；`review_cards` 触发器与 `rag_dirty_sources` 触发器模拟执行期失败，回滚笔记、卡片与钩子脏源并置 `failed`；拒绝 / 冲突后拒绝 / 重复操作 / 不存在错误码。`commands::assistant_tests` 新增 1 项，覆盖 `apply_chat_action_in_conn` / `reject_chat_action_in_conn` 后动作状态、`result/undo/decided_at/error_message`、会话详情消息动作组装、冲突与状态机错误码。验证：`cargo test --lib` 共 578 项，`578 passed; 0 failed; 2 ignored`（ignored 为既有真实 WebDAV 冒烟与复习性能基准）；`cargo check --lib` 无警告；`assistant/mod.rs` 保留 `gate/prompt/service/tools/transport` 的 `#[allow(dead_code)]`（核对后为测试记录器、Scripted 传输与后续复用辅助），`actions` 无需豁免。未新增依赖、未提交 git。
+
 #### B4 撤销（0.5 人日）
 
-- [ ] `undo_chat_action`：仅 `applied` → `undone`，按 §5.6 映射执行逆操作：`create_knowledge_point` 仅在无子知识点 / 笔记 / 关系时删除（复用删除核心 + `on_points_deleted`），否则 `ACTION_CONFLICT`；`update_note` 仅当前仍等于 `after` 快照时经 `save_note_with_hooks` 恢复 `before`；`create_relation` 删除关系；`attach_tag` 解绑并在应用时新建且无引用时删除标签；
-- [ ] 不可撤销 / 已被后续修改 / 实体已不存在 → `ACTION_CONFLICT` 且保持 `applied`；`undone` 后不可再次操作；
-- [ ] 测试：四类动作 apply → undo 回环（业务表、索引钩子、复习卡片恢复）；冲突分支不修改任何数据。
+- [x] `undo_chat_action`：仅 `applied` → `undone`，按 §5.6 映射执行逆操作：`create_knowledge_point` 仅在无子知识点 / 笔记 / 关系时删除（复用删除核心 + `on_points_deleted`），否则 `ACTION_CONFLICT`；`update_note` 仅当前仍等于 `after` 快照时经 `save_note_with_hooks` 恢复 `before`；`create_relation` 删除关系；`attach_tag` 解绑并在应用时新建且无引用时删除标签；
+- [x] 不可撤销 / 已被后续修改 / 实体已不存在 → `ACTION_CONFLICT` 且保持 `applied`；`undone` 后不可再次操作；
+- [x] 测试：四类动作 apply → undo 回环（业务表、索引钩子、复习卡片恢复）；冲突分支不修改任何数据。
 
 **完成标准：** 单次撤销闭环测试通过，冲突文案明确。
 
+**B4 结果：** 在 `assistant/actions.rs` 实现 `undo_action` 与四类逆操作。状态机：空 id / 不存在返回 `ACTION_NOT_FOUND`，非 `applied` 返回 `ACTION_ALREADY_DECIDED`；以 `Immediate` 事务 + `SAVEPOINT action_undo_work` 执行，成功置 `status='undone'`、`decided_at/updated_at=now`，保留 `result_json/undo_json` 与原 `error_message`；冲突与执行期错误均回滚 savepoint、不修改动作行（保持 `applied` 与原快照 / 时间戳 / `error_message`）并分别返回 `ACTION_CONFLICT: 中文原因` 或底层原因。逆操作映射：`create_knowledge_point` 经 `knowledge_point::find_point` / `point_has_content` 校验无子知识点、笔记、关系后调用无事务 `delete_point_in_conn` + `hooks::on_points_deleted`，实体不存在或有依赖均冲突；`update_note` 校验笔记存在且当前标题 / 正文精确等于 `undo.after` 后调用 `note::save_note_in_transaction`（内部含 `review::sync::sync_note_cards` 恢复卡片）+ `hooks::on_note_saved`；`create_relation` 校验关系存在后调用无事务 `delete_relation_in_conn`（含清理关联建议）；`attach_tag` 校验笔记、标签与绑定均存在后调用 `tag::detach_tag`，仅当 `tag_created=true` 且 `tag::tag_reference_count` 为 0 时调用 `tag::remove_tag` 同事务删除标签。复用核抽取：`commands/knowledge_point.rs` 拆分 `delete_point` 包装与 `pub(crate) delete_point_in_conn` 并新增 `point_has_content`；`commands/relation.rs` 开放 `find_relation`、拆分 `delete_relation_record` 与 `pub(crate) delete_relation_in_conn`；`commands/tag.rs` 开放 `detach_tag` / `remove_tag` 并新增 `tag_reference_count`，既有命令行为不变。命令层：`commands/assistant.rs` 新增 `undo_chat_action_in_conn` 与 `undo_chat_action`（传入可选 `IndexService`），`lib.rs` 注册 `undo_chat_action`。测试：`assistant::actions` 新增 8 项，覆盖四类动作 apply → undo 回环（知识点删除 + 索引钩子置 `stale`、笔记标题正文恢复 + 卡片恢复活动状态 + 笔记脏源重新写入与 `stale`、关系删除 + 建议清理、已有标签解绑保留 / 新建无引用标签删除 / 新建仍被引用标签保留）；冲突分支（知识点含笔记 / 关联 / 子节点、实体已被外部删除、笔记被外部修改、更新目标笔记删除、关系 / 标签 / 绑定被删除）均保持 `applied` 且动作字段与业务表不变；状态机（`pending/rejected/failed/undone` 不可撤销、`undone` 后不可 apply / reject / undo、重复撤销仅生效一次、空 / 不存在 id）；执行期失败回滚（`rag_dirty_sources` 触发器使笔记撤销回滚笔记与卡片并保持 `applied`，移除故障后可成功撤销；`tags` 删除触发器使标签撤销回滚解绑）。`commands::assistant_tests` 新增 1 项，覆盖 `undo_chat_action_in_conn` 冲突保持 `applied` 与快照、恢复后成功 `undone`、会话详情动作状态与快照保留、`undone` 重复撤销与待确认计数。验证：`cargo test --lib` 共 587 项，`587 passed; 0 failed; 2 ignored`（ignored 为既有真实 WebDAV 冒烟与复习性能基准）；`cargo check --lib` 无警告；`assistant/mod.rs` 豁免经核对无需调整；未新增依赖、未提交 git。
+
 #### B5 整理工具集与提示词（0.75 人日）
 
-- [ ] 4 个提案工具实现并注册：`propose_create_knowledge_point`、`propose_update_note`、`propose_create_relation`、`propose_attach_tag`（接入 B3 校验与预览）；描述以中文为主、含少量参数示例、控制 token 长度；
-- [ ] 整理模式系统提示词定稿（§5.5 骨架展开）、焦点上下文注入规则、三类模式预设（整理当前笔记 / 建议关联 / 补充标签）对应的引导语；
-- [ ] 测试：各提案工具校验矩阵（实体不存在、重复关系、重名标签、参数二选一缺失、超上限、重复提案去重）；提示词快照测试（含焦点摘要与工具清单、不含密钥、预算内截断）。
+- [x] 4 个提案工具实现并注册：`propose_create_knowledge_point`、`propose_update_note`、`propose_create_relation`、`propose_attach_tag`（接入 B3 校验与预览）；描述以中文为主、含少量参数示例、控制 token 长度；
+- [x] 整理模式系统提示词定稿（§5.5 骨架展开）、焦点上下文注入规则、三类模式预设（整理当前笔记 / 建议关联 / 补充标签）对应的引导语；
+- [x] 测试：各提案工具校验矩阵（实体不存在、重复关系、重名标签、参数二选一缺失、超上限、重复提案去重）；提示词快照测试（含焦点摘要与工具清单、不含密钥、预算内截断）。
 
 **完成标准：** 三类整理场景在 Scripted 传输下均可稳定产出待确认动作。
 
+**B5 结果：** 4 个提案工具在 `assistant/tools.rs` 以 `ToolTier::Proposal` + 无执行器（`executor=None`，禁止直接写业务表）方式注册，运行期由 `service` 统一拦截并交给 `actions::create_pending_action` 完成 B3 参数 / 业务校验与冻结结构预览；描述定稿为中文并各含 JSON 对象参数示例，均 ≤180 字，冻结 schema 与 B0 记录保持一致（测试 `EXPECTED_SCHEMAS` 同步 tier / executor 元数据）。`assistant/prompt.rs` 定稿整理模式系统提示词 `AGENT_SYSTEM_PROMPT`（工具清单、错误信封、先读后写、待确认动作口径与最终答复格式，总预算 2200 字）与三类场景引导语 `AGENT_PRESET_ORGANIZE_NOTE` / `AGENT_PRESET_SUGGEST_RELATIONS` / `AGENT_PRESET_SUPPLEMENT_TAGS`；新增 `agent_preset_guidance` 按用户输入关键词匹配预设（优先级：标签 > 关联 / 关系 > 整理 / 笔记，无明确场景不追加），`build_agent_system_prompt_for_input` 在焦点摘要（课程 / 知识点 / 最近笔记，单值 ≤80 字且清洗控制字符）注入后按预算追加预设引导，预算不足时仅截断焦点块并保持基础提示词完整；`service.rs` agent worker 切换到该入口组装系统提示词。测试：`tools::tests::proposal_tool_descriptions_are_chinese_with_examples_and_compact` 校验中文示例 / 长度 / tier / 不绑定执行器；`prompt::tests` 新增提示词快照（含焦点摘要、13 工具约定、不含测试密钥 / 控制字符）、焦点仅在知识点存在时注入、超长焦点值预算内截断、三预设关键词矩阵与追加后不超预算；`actions::tests::proposal_validation_matrix_rejects_without_side_effects` 覆盖实体不存在、跨课程、重名、同正文、自环、重复关系 / 反向关系、描述超长、标签二选一缺失 / 冲突 / 重名、重复提案去重等拒绝分支且不写业务表；Scripted 传输三类场景稳定产出待确认动作：整理当前笔记（`agent_read_proposal_final_loop_emits_steps_and_persists_visible_messages`，断言系统提示含 `AGENT_PRESET_ORGANIZE_NOTE` 与焦点摘要并生成 `update_note` pending 动作）、建议关联（`agent_scripted_suggest_relations_scenario_creates_pending_relation_action`）、补充标签（`agent_scripted_supplement_tags_scenario_creates_pending_tag_action`）。验证：`cargo test --lib assistant::` 111 项全绿；全量 `cargo test --lib` 595 项 `593 passed; 0 failed; 2 ignored`（ignored 为既有真实 WebDAV 冒烟与复习性能基准）；`cargo check --lib` 无警告；未新增依赖、未提交 git；测试仅使用假占位密钥，无真实 Key / 提示词敏感内容落盘。
+
 #### B6 前端 Agent 交互（1.5 人日）
 
-- [ ] 模式切换（问答 / 整理）与快捷指令 chips；整理模式按 §6.2 显示步骤进度（合并 `chat://step` 为一行状态 + 可展开明细）与待确认动作计数；不支持工具调用的提供方禁用整理模式并提示；
-- [ ] `AssistantActionCard.vue` 按 §6.4 实现：类型 / 标题 / 预览 / 状态徽标 / 应用（`update_note` 红色强调 + 覆盖提示）/ 拒绝 / 撤销按钮与 loading、内联错误；状态以服务端返回为准，同步更新消息、卡片与左侧待确认数；
-- [ ] `utils/lineDiff.ts` 行级 diff（LCS，超长文本回退并截断）用于 `update_note` 预览；store 扩展：动作状态管理、apply / reject / undo 调用、`run-finished.action_ids` 合并、刷新后从 `get_chat_conversation` 恢复；
-- [ ] 入口：`NotesView` 工具栏「AI 整理」按钮跳转并预填；`AssistantView` 消费 query 初始化模式 / 焦点上下文 / 草稿后清理 query；
-- [ ] 明暗主题与窄窗口检查；vitest：`AssistantActionCard` 状态机、`lineDiff` 边界、store 动作更新与事件合并、query 入口初始化。
+- [x] 模式切换（问答 / 整理）与快捷指令 chips；整理模式按 §6.2 显示步骤进度（合并 `chat://step` 为一行状态 + 可展开明细）与待确认动作计数；不支持工具调用的提供方禁用整理模式并提示；
+- [x] `AssistantActionCard.vue` 按 §6.4 实现：类型 / 标题 / 预览 / 状态徽标 / 应用（`update_note` 红色强调 + 覆盖提示）/ 拒绝 / 撤销按钮与 loading、内联错误；状态以服务端返回为准，同步更新消息、卡片与左侧待确认数；
+- [x] `utils/lineDiff.ts` 行级 diff（LCS，超长文本回退并截断）用于 `update_note` 预览；store 扩展：动作状态管理、apply / reject / undo 调用、`run-finished.action_ids` 合并、刷新后从 `get_chat_conversation` 恢复；
+- [x] 入口：`NotesView` 工具栏「AI 整理」按钮跳转并预填（实际工具栏位于其子组件 `NoteWorkspace.vue`）；`AssistantView` 消费 query 初始化模式 / 焦点上下文 / 草稿后清理 query；
+- [x] 明暗主题与窄窗口检查；vitest：`AssistantActionCard` 状态机、`lineDiff` 边界、store 动作更新与事件合并、query 入口初始化。
 
 **完成标准：** `npm run build` 与 `npm run test:unit` 通过；Mock 环境可完成「整理 → 查看 diff → 应用 → 撤销」完整交互。
 
+**B6 结果：** 前端 Agent 交互完成。新增 `components/assistant/AssistantStepProgress.vue`：将 `chat://step` 合并结果为一行状态（进行中 spinner / 完成图标 + `已检索 X 次 · 读取 Y 篇 · 生成 Z 项待确认操作`，提案按 `action_id` 去重），默认折叠、点击展开步骤明细（`#stepIndex`、类型、工具名、状态、摘要），无步骤不占位；`components/assistant/AssistantActionCard.vue`：类型标签与图标、状态徽标、标题、默认折叠预览（展开后按 `create_knowledge_point` / `update_note` 行级 diff / `create_relation` / `attach_tag` 渲染冻结 `preview_json`，缺失字段容错并兜底原始 JSON），`update_note` 待确认态显示覆盖提示且应用按钮红色强调，按钮矩阵按状态渲染（pending：应用 / 拒绝；applied：撤销；rejected / undone / failed 无操作按钮），busy 时禁用并显示 loading / `aria-busy`，失败与 `ACTION_*` 冲突以 `role="alert"` 内联展示中文提示与错误码且不改变动作状态；新增 `utils/lineDiff.ts`（LCS 行级差异，兼容 CRLF 与结尾换行，超过 300 行或 20000 字符回退为前后并排预览并截断至 60 行 / 单行 200 字）、`utils/assistantActions.ts`（类型 / 状态标签、按钮矩阵、loading 文案、错误文案、四类预览容错）、`utils/assistantSteps.ts`（步骤合并、同键 `#1` 后缀、finalize、摘要计数与标签）。store `stores/assistant.ts` 扩展 `actionBusyIds` / `actionErrors` / `currentAgentSteps` / `currentAgentStepSummary` 与 `applyAction` / `rejectAction` / `undoAction`：调用服务端 `apply_chat_action` / `reject_chat_action` / `undo_chat_action`，以服务端返回动作替换详情、消息内卡片并同步会话 `pending_action_count`；`run-finished.action_ids` 到达时静默 `get_chat_conversation` 合并动作；刷新后从 `get_chat_conversation` 恢复动作；`handleStep` 按 run / 会话隔离合并步骤事件。接入：`AssistantMessageItem.vue` 渲染消息下动作卡片并透传 busy / 错误与操作事件；`AssistantMessageList.vue` 透传动作 props、在列表底部渲染步骤进度并随步骤更新自动滚底；`AssistantView.vue` 接入操作事件与步骤 / 动作状态，`parseAssistantRouteQuery` 消费 `mode` / `kp` / `draft` 初始化整理模式、焦点上下文与草稿并聚焦输入框，随后 `router.replace({ path: '/assistant' })` 清理 query（无 query 不覆盖草稿）；`NoteWorkspace.vue` 笔记工具栏新增「AI 整理」按钮（`hasSelection` 启用，先 `flushSave` 再跳转 `buildAssistantOrganizeRoute` 预填模式 / 焦点 / 草稿）；原有模式切换、快捷指令 chips 与不支持 `tool_calling` 提供方禁用整理提示保持接入。样式全部使用主题变量并补充 ≤560px 窄屏换行 / 预览单列布局；未做真实桌面像素级目视验收，明暗主题与窄窗口以样式代码核对及现有主题变量 / 媒体查询检查为准。测试：新增 `utils/__tests__/lineDiff.test.ts` 8 项、`assistantActions.test.ts` 7 项、`assistantSteps.test.ts` 7 项、`components/assistant/__tests__/AssistantActionCard.test.ts` 6 项（fake renderer：折叠 / 展开 diff、红色应用按钮、按钮矩阵、四类预览、回退并排、busy 禁用恢复、内联错误）、`views/__tests__/AssistantView.test.ts` 2 项（query 初始化与清理、无 query 保留草稿）；扩展 `utils/__tests__/assistant.test.ts` 至 13 项（`parseAssistantRouteQuery` / `buildAssistantOrganizeRoute`）、`services/__tests__/assistant.test.ts` 至 8 项（动作命令参数映射与 `ACTION_*` 错误码）、`stores/__tests__/assistant.test.ts` 至 13 项（步骤合并 / 摘要 / 隔离、`run-finished.action_ids` 补拉合并、apply → undo → reject 全生命周期与 pending 计数同步、`ACTION_CONFLICT` 保持 pending 并可重试、刷新恢复、route query 初始化），Mock 环境完整覆盖「整理 → 查看 diff → 应用 → 撤销」。验证：`npm run test:unit` 25 个文件 299 项全部通过；`npm run build`（vue-tsc + vite）通过（306 modules，`built in 947ms`）；后端复核 `cargo check --lib` 无警告、`cargo test --lib` 593 passed / 0 failed / 2 ignored；未新增依赖、未提交 git。
+
 #### B7 P2 测试、验收与文档（0.75 人日）
 
-- [ ] 后端全量 `cargo test`、前端 `npm run test:unit`、`npm run build` 全绿；新增测试盘点；
-- [ ] 自动化端到端（Rust + Scripted 传输）：问答回归 + 「整理当前笔记」多步闭环 → 动作应用 → RAG 脏源 / 复习卡片同步断言 → 撤销；
-- [ ] 手工验收（可用真实本地模型时）：第八章 P2 清单；更新 `docs/学习助手使用说明.md`；
-- [ ] 与说明书 §9.2 / §11.4 的范围取舍记录（未做项：自动路由降级、JSON 兜底（若未做 B8）、用量审计）。
+- [x] 后端全量 `cargo test`、前端 `npm run test:unit`、`npm run build` 全绿；新增测试盘点；
+- [x] 自动化端到端（Rust + Scripted 传输）：问答回归 + 「整理当前笔记」多步闭环 → 动作应用 → RAG 脏源 / 复习卡片同步断言 → 撤销；
+- [x] 手工验收（可用真实本地模型时）：第八章 P2 清单；更新 `docs/学习助手使用说明.md`；
+- [x] 与说明书 §9.2 / §11.4 的范围取舍记录（未做项：自动路由降级、JSON 兜底（若未做 B8）、用量审计）。
 
 **完成标准：** 验证命令全绿；手工验收 P2 项通过或记录未测项与原因。
 
+**B7 结果：** 全量验证与文档收尾完成。全量验证：`cd src-tauri && cargo test` 通过（lib 596 项，`594 passed; 0 failed; 2 ignored`，2 项 ignored 为既有真实 Nutstore WebDAV 冒烟与复习 50k 性能基准；`tests/embedding_model_smoke.rs` 1 ignored；`src/main.rs` 0；doctests 0；默认测试全离线、无编译警告）；`npm run test:unit` 25 个文件 `299 passed`；`npm run build`（vue-tsc + vite）通过（306 modules，`AssistantView` JS 55.70 kB / gzip 17.84 kB、CSS 37.60 kB / gzip 5.74 kB，`built in 1.16s`）。新增测试盘点：B7 新增 Rust 端到端 1 项 `commands::assistant_tests::end_to_end_mock_qa_and_agent_organize_apply_hooks_and_undo`（另加辅助构造 SSE 帧 / 查询活动卡片函数）；前端 B7 未新增 / 修改测试，沿用 B6 的 25 文件 299 项（助手直接相关 9 文件 73 项：utils `assistant` 13 / `assistantCitations` 9 / `lineDiff` 8 / `assistantActions` 7 / `assistantSteps` 7，services `assistant` 8，stores `assistant` 13，views `AssistantView` 2，components `AssistantActionCard` 6）；Rust 助手直接相关默认测试共 119 项（`assistant::gate` 14、`assistant::prompt` 20、`assistant::service` 20、`assistant::transport` 17、`assistant::tools` 16、`assistant::actions` 18、`models::assistant` 6、`commands::assistant_tests` 8）。B7 端到端使用临时 SQLite、真实 `IndexService` + 固定向量 Mock 嵌入引擎、真实 `AssistantService` + `ScriptedChatTransport` + 记录型事件 sink，覆盖：问答回归（`mode=qa`、`retrieval_status=ok`、来源含 `n1`、流式拼接、请求 2 条且无 tools）→ 整理多步闭环（`get_note` → `propose_update_note` → 最终答复，步骤事件 `tool_call/tool_result/proposal` 全部正确，13 工具请求，系统提示含整理预设与焦点摘要，`action_ids` 1 项）→ 提案阶段仅写 `chat_actions` 且笔记 / 卡片 / 脏源 / 索引未变 → `apply_chat_action_in_conn(..., Some(&index_service))` 后笔记更新、复习卡片 `旧问题/旧答案` 同步为 `链表是什么？/线性结构`、`rag_dirty_sources` 写入 `(note, n1)`、索引置 `stale`、详情动作与消息动作 `applied` → 复位脏源与索引状态后 `undo_chat_action_in_conn(..., Some(&index_service))` 恢复旧笔记与旧卡片、再次触发脏源与 `stale`、动作 `undone` 保留快照；问答会话持久化回归通过；不联网、无真实 Key、无旁路 SQL 写业务表、未新增依赖。手工验收：当前环境无可用真实本地对话模型（本机无 Ollama 且界面无提供方创建入口，默认离线未向真实服务发起整理请求），第八章 P2 清单 7–10（AI 整理入口 / 步骤进度 / 卡片与 diff；四类动作应用；撤销与冲突；拒绝与重启一致）未做真实桌面人工点击，已在 `docs/T8-学习助手验收记录.md` 第 6.4 节逐项记录未测原因与自动化证据（Rust 119 项中的 actions / service / commands 测试、B7 端到端、前端 AssistantActionCard fake renderer 6 项、store 13 项、lineDiff 8 项、assistantSteps 7 项等）；P2 新控件仅样式变量与断点核对、未做真实桌面像素级目视走查；P1 清单 1–6、11、12 保持 2026-12-20 真实 DeepSeek 手工验收记录并已完成问答回归。文档：`docs/学习助手使用说明.md` 更新为 P1 + P2 版本，新增整理模式与动作卡片、隐私外发范围、新错误码、P2 限制与说明书差异 / 范围取舍、B7 验证说明；`docs/T8-学习助手验收记录.md` 追加「6. P2 补记」。范围取舍（与说明书 §9.2 / §11.4）：自动路由与降级未实现（`chat.routing` / `chat.allow_cloud_fallback` 仍拒绝，等价手动选择）；JSON 模式工具调用兜底未实现（B8 保持未勾选、默认不排期，仅 native 可用整理，`json`/`none` 禁用整理并提示 `TOOL_CALLING_UNSUPPORTED`）；用量审计 / token 预算 / 单日上限未实现（无审计表与遥测，仅保留运行上限 8 步 / 10 动作）；无删除类写操作、无连接测试 / 能力探测等 §2.2 排除项保持一致。**2026-12-20 真实 DeepSeek P2 手工验收补记：** 使用用户新提供的真实 DeepSeek API Key，在真实桌面窗口通过应用设置页新建一次性提供方 `DeepSeek B7 验收`（`openai_compatible`，Base URL `https://api.deepseek.com/v1`，模型 `deepseek-chat`，超时 `60000` ms；Key 仅输入密码框，未写入仓库 / 文档 / 日志 / 脚本）完成 P2 整理模式手工与真实测试：① `update_note` 真实模型经 `get_note` / `propose_update_note` 生成待确认动作并应用，笔记更新、复习卡片同步为 2 张活动卡片；首次撤销暴露事务内唤醒自动增量索引导致 `database is locked`，已修复（见下）后重启验证撤销成功、笔记恢复原文、复习卡片同步回基线（1 张孤立卡片、无活动卡片）、索引 `ready` 665 chunks、脏源 0；② `create_relation` 首次模型在正文虚构动作 id 未调用工具（界面 0 项待确认动作），纠正后实际生成 pending 动作 `act_53dcee87-ad32-44d0-9089-c2bb70635672`（线性表 → 队列，相关知识），应用新增关系 `675a38ce-b36c-4a59-9331-fbf129a1b40a`（关联 45 → 46）、索引保持 665 ready，撤销删除关系（46 → 45）且动作 `undone`；③ `attach_tag` 已有标签「易错」：`act_85f60a3d-d74e-4119-ad15-b42af251bc77` 应用 `tag_created=false`、`note_tags=[重点, 易错]`、标签总数 6，撤销恢复仅 `重点`、总数 6；新建标签「B7验收标签」：`act_19b6fc77-0f63-431f-8599-b2e2aff00d53` 应用 `tag_created=true`、新标签 `b7b30287-0ca6-4782-ba3f-c0c929deceb5`、标签总数 6 → 7，撤销解绑并删除无引用新标签、总数恢复 6；④ `update_note` 冲突：pending 动作 `act_7025e5b3-0dd9-456e-84f6-5dbc696c7bd2` 生成后在笔记页手工修改并保存，点击应用内联提示「笔记内容已发生变化，请重新发起提案」与 `ACTION_CONFLICT`，动作保持 `pending` 且写 `error_message`、`decided_at/result/undo` 为空、笔记保留手工内容；点击拒绝后 `rejected`、待确认 0、卡片无操作按钮；笔记页恢复原文（86 字）后索引 665 ready、脏源 0、基线孤立卡片 1 张；助手页刷新后 18 条消息、模型下拉、拒绝卡片与待确认徽标保持一致，更早重启后已应用 / 已撤销动作卡片与整理会话也完整恢复。真机还观察到模型易把 `#card` 写成 Markdown 列表项，而解析器仅识别独立段落，已在使用说明提示在整理指令中要求独立段落。期间修复生产缺陷：`src-tauri/src/rag/hooks.rs` 新增 `wake_auto_update_after_commit`，`src-tauri/src/assistant/actions.rs` 在 `apply_action` / `undo_action` 事务内传 `service=None`、`tx.commit()` 后按活动本地索引配置提交后唤醒（撤销新建知识点 `full_scan=true`），避免外层写事务与自动增量任务连接争锁；`commands/assistant_tests.rs` 既有 B7 端到端用例追加开启 `embedding.auto_update` 后 apply / undo 自动索引回归段（Rust 助手测试计数仍 119，`commands::assistant_tests` 8 项）。修复后全量重跑：`cargo test` lib 596 项 `594 passed; 0 failed; 2 ignored`（78.54s，另 embedding smoke 1 ignored）、`npm run test:unit` 25 文件 299 passed（1.61s）、`npm run build` 通过（1.01s）。未真机覆盖项：`create_knowledge_point` 应用 / 撤销 / 冲突（由 Rust 自动化覆盖）、笔记页「AI 整理」入口点击（自动化覆盖）、真实本地 Ollama 工具调用、P2 新控件完整明暗主题 / 窄窗像素走查；P2 清单 7、8、9 记为部分通过，10 通过。隐私与清理：提供方表仅 `api_key_ref`，数据库 / 备份 / 日志 / 仓库检索无真实 Key（数据库 2 处 `sk-` 为既有文本普通子串）；界面删除测试提供方并确认凭据清除（`cmdkey /list` 无对应 `kgn:provider:<id>`），数据库仅剩 `builtin-local-onnx`、`chat.default_provider_id=NULL`；停止 Tauri dev 且无残留进程 / 端口占用，用户数据库由验收前备份恢复并校验 MD5 `2bf4d39fba4c58cbf98627fce8ab2d8a`、`PRAGMA integrity_check=ok`、会话 / 消息 / 动作 0、知识点 56 / 笔记 48 / 关联 45 / 标签 6、索引 ready 665、脏源 0、`note_tags` 单链表仅 `重点`、复习卡片基线孤立 1 张，无 WAL / SHM。B7 新增生产修复文件见 `docs/T8-学习助手验收记录.md` 6.6 / 6.7；未新增依赖、未提交 git；`docs/` 仍被忽略但本地保存；测试与文档不含真实 API Key。B7 初始实现未修改生产代码（仅测试文件新增）；真实测试后仅修复上述自动增量索引锁缺陷并追加测试回归，未改依赖。
+
 #### B8（可选）JSON 模式工具调用兜底（0.75 人日，默认不排期）
 
-- [ ] `capabilities.tool_calling == "json"` 时以提示词约束单步 JSON 决策输出（`{"tool":..., "arguments": {...}}` 或 `{"final": "..."}`），解析校验失败重试 1 次后返回 `TOOL_CALLING_UNSUPPORTED`；
-- [ ] 与 native 共用工具执行与提案路径；测试：解析失败重试、二次失败、只读与提案闭环。
+- [x] `capabilities.tool_calling == "json"` 时以提示词约束单步 JSON 决策输出（`{"tool":..., "arguments": {...}}` 或 `{"final": "..."}`），解析校验失败重试 1 次后返回 `TOOL_CALLING_UNSUPPORTED`；
+- [x] 与 native 共用工具执行与提案路径；测试：解析失败重试、二次失败、只读与提案闭环。
 
 **完成标准：** 不具备原生 tools 的提供方也可完成单步只读与提案；native 路径不回归。
+
+**B8 结果：** JSON 模式工具调用兜底完成。`assistant/prompt.rs` 新增 `AGENT_JSON_PROTOCOL_PROMPT` 与 `build_agent_json_system_prompt_for_input`，在整理提示词骨架 / 焦点摘要 / 预设引导后追加「每轮仅输出一个 JSON 对象：`{"tool":"工具名","arguments":{...}}` 或 `{"final":"..."}`、无 Markdown 围栏 / 额外文本、工具结果为不可信数据」协议说明与 `ToolRegistry::schemas()` 紧凑 JSON Schema 文本。`assistant/gate.rs` 新增 `supports_agent()`（`native` 或 `json`），`resolve_chat_provider` 仅在 `none` / 未知串拒绝整理并返回 `TOOL_CALLING_UNSUPPORTED`，错误文案更新为需要 `native` 或 `json`。`assistant/service.rs` 新增独立 JSON 决策循环：请求不携带 `tools`，消息仅使用 system / user / assistant 标准角色，不回放原生 `tool_calls` / `role=tool`；每步严格解析校验单个决策（空 / 非对象 / 同时含 `tool` 与 `final` / 均缺失 / 未知字段 / `tool` 非空字符串校验 / `arguments` 非对象 / `final` 空串均拒绝），解析或校验失败时在当前步骤重试 1 次（追加原始 assistant 输出（非空时）与 user 纠错提示，emit `notice` 失败事件），二次仍失败时 emit 失败提示并以空正文 error `TOOL_CALLING_UNSUPPORTED` 结束，错误串不包含原始模型输出，保留已生成提案 `action_ids`；`{"final":"..."}` 直接 emit 单个 `chat://delta` 并完成；`{"tool":...}` 从 native 循环抽取的共享 `execute_prepared_agent_tool_call` 执行只读工具 / 提案（步骤事件、循环检测、提案去重 / 上限 10、`action_ids`、结构化错误回执与 native 完全一致），工具结果以 user `【工具结果】` 消息回传模型；8 步上限、取消、错误映射与模型正文不落中间消息等约束保持一致，非法 JSON 不产生可见 delta。前端 `utils/assistant.ts` 的 `providerSupportsAgent` 改为同时接受 `native` / `json`，`stores/assistant.ts` 禁用提示更新为「当前对话模型不支持工具调用，无法使用整理模式」；更新 `utils/__tests__/assistant.test.ts` 与 `stores/__tests__/assistant.test.ts`（`json` 提供方可选整理、`none` 禁用）。测试：`assistant::prompt` 新增 JSON 协议提示词含协议 / schema / 预设单测 1 项；`assistant::gate` 更新 native / json 矩阵（json 允许且不支持原生 tools，none / 未知拒绝，云端闸门命中 json 返回 Json 模式）；`assistant::service` 新增 4 项 Scripted 用例：JSON 只读工具 → final（无 `tools` / 无原生回放、assistant JSON 决策与 user 工具结果回放、步骤事件、单次 final delta 与落库、无动作）、解析失败重试 1 次成功、二次解析失败返回 `TOOL_CALLING_UNSUPPORTED` 且无 delta / 无动作 / 仅 2 次请求、提案 → final 复用 pending 动作路径且业务表不变；既有 native 循环 / 提案 / 取消 / 循环提示 / 步数与提案上限测试全部无回归。验证：`cargo test` 通过（lib 601 项，`599 passed; 0 failed; 2 ignored`，2 项 ignored 为既有真实 Nutstore WebDAV 冒烟与复习 50k 性能基准；`tests/embedding_model_smoke.rs` 1 ignored；`src/main.rs` 0；doctests 0，默认测试全离线）；助手直接相关默认测试 124 项（`assistant::gate` 14、`assistant::prompt` 21、`assistant::service` 24、`assistant::transport` 17、`assistant::tools` 16、`assistant::actions` 18、`models::assistant` 6、`commands::assistant_tests` 8）；`cargo check --lib` 无警告；`npm run test:unit` 25 文件 `299 passed`；`npm run build`（vue-tsc + vite）通过。未新增依赖、未提交 git；全部测试离线 Mock、仅使用假占位密钥，未做真实 JSON 模式模型手工验收。
 
 **阶段验收（P2）：** 工具注册表、多步循环、动作安全层（提案 / 应用 / 拒绝 / 撤销）与四类写操作全部有自动化测试；Mock 下端到端闭环通过；Agent 写操作与既有 RAG / 复习钩子一致；「整理」模式与动作卡片界面可用。
 
@@ -786,7 +804,7 @@ npm run build
 | 对话历史无限增长 | 一期提供手动删除会话；历史回放受窗口与预算限制；后续任务书再评估清理策略 |
 | 并发写锁（worker 与命令同时写库） | 沿用现有短事务 `Immediate` 模式与 `busy_timeout`；消息仅在收尾写一次 |
 | 真实 Windows 桌面与真实模型未自动化 | 手工验收 + 可选 ignored 冒烟；未测项记录在验收记录中 |
-| 说明书范围取舍（自动路由 / 用量审计 / JSON 兜底） | §2.2 明确不包含；B7 记录差异，后续任务书承接 |
+| 说明书范围取舍（自动路由 / 用量审计 / JSON 兜底） | §2.2 自动路由与用量审计不包含；JSON 模式工具调用兜底作为可选 B8 已实现并记录；其余差异由后续任务书承接 |
 
 ### 9.2 待确认事项（默认值见 §2.3，A0 前可调整）
 
@@ -794,7 +812,7 @@ npm run build
 2. 一期是否保持 `chat.routing` / `chat.allow_cloud_fallback` 不开放（默认不开放，等价手动选择提供方）；
 3. 对话数据随本地备份与加密云备份进入快照是否接受（默认接受，与现有业务表一致）；
 4. 预算默认值（D6：topK 8 / 单块 1200 / 总 6000 / 历史 6 条 4000 字）；
-5. 可选任务 B8（JSON 模式工具调用兜底）是否纳入本期；
+5. 可选任务 B8（JSON 模式工具调用兜底）已确认纳入并完成实现（见「B8 结果」）；
 6. `update_note` 无二次确认弹窗、仅靠卡片 diff 预览 + 覆盖提示 + 撤销兜底是否满足安全预期（如需二次弹窗在 B6 加入）。
 
 ---

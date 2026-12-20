@@ -2,9 +2,11 @@
 import { nextTick, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import AssistantMessageItem from '@/components/assistant/AssistantMessageItem.vue'
+import AssistantStepProgress from '@/components/assistant/AssistantStepProgress.vue'
 import type { ActiveChatRun } from '@/stores/assistant'
 import type { ChatMessage, ChatSource } from '@/types/assistant'
 import { ASSISTANT_SAMPLE_QUESTIONS } from '@/utils/assistant'
+import type { AgentStepEntry, AgentStepSummary } from '@/utils/assistantSteps'
 
 const props = defineProps<{
   messages: ChatMessage[]
@@ -12,6 +14,10 @@ const props = defineProps<{
   loading?: boolean
   error?: string
   activeRun?: ActiveChatRun | null
+  actionBusyIds?: Record<string, boolean>
+  actionErrors?: Record<string, { code: string | null; message: string }>
+  steps?: AgentStepEntry[]
+  stepSummary?: AgentStepSummary
 }>()
 
 const emit = defineEmits<{
@@ -19,6 +25,9 @@ const emit = defineEmits<{
   'navigate-source': [source: ChatSource]
   'sample-prompt': [text: string]
   reload: []
+  'apply-action': [actionId: string]
+  'reject-action': [actionId: string]
+  'undo-action': [actionId: string]
 }>()
 
 const scroller = ref<HTMLElement | null>(null)
@@ -62,6 +71,14 @@ function handleMessagesChange() {
 }
 
 watch(() => props.messages, handleMessagesChange, { deep: true })
+
+watch(
+  () => props.steps,
+  () => {
+    if (pinnedToBottom.value) void nextTick(() => scrollToBottom('auto'))
+  },
+  { deep: true },
+)
 
 watch(
   () => props.conversationId,
@@ -142,11 +159,22 @@ function isStopping(message: ChatMessage): boolean {
           :key="message.id"
           :message="message"
           :stopping="isStopping(message)"
+          :action-busy-ids="props.actionBusyIds"
+          :action-errors="props.actionErrors"
           @retry="emit('retry', $event)"
           @navigate-source="emit('navigate-source', $event)"
+          @apply-action="emit('apply-action', $event)"
+          @reject-action="emit('reject-action', $event)"
+          @undo-action="emit('undo-action', $event)"
         />
       </template>
     </div>
+
+    <AssistantStepProgress
+      v-if="props.stepSummary?.hasSteps"
+      :steps="props.steps ?? []"
+      :summary="props.stepSummary"
+    />
 
     <button
       v-if="!pinnedToBottom && props.messages.length > 0"

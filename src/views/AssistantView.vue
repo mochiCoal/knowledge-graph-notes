@@ -10,7 +10,7 @@ import AssistantMessageList from '@/components/assistant/AssistantMessageList.vu
 import AssistantTopBar from '@/components/assistant/AssistantTopBar.vue'
 import { useAssistantStore } from '@/stores/assistant'
 import type { ChatConversationSummary, ChatMode, ChatSource } from '@/types/assistant'
-import { getAssistantIndexNotice } from '@/utils/assistant'
+import { getAssistantIndexNotice, parseAssistantRouteQuery } from '@/utils/assistant'
 import { resolveSourceNavigation } from '@/utils/assistantCitations'
 
 const route = useRoute()
@@ -66,22 +66,20 @@ const deleteMessage = computed(() => {
   return deleteError.value ? `删除失败：${deleteError.value}\n${base}` : base
 })
 
-function queryValue(value: unknown): string | null {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
-  return null
-}
-
 let consumingQuery = false
 
 async function consumeRouteQuery() {
   if (consumingQuery) return
-  const modeValue = queryValue(route.query.mode)
-  const pointValue = queryValue(route.query.kp)
-  if (!modeValue && !pointValue) return
+  const parsed = parseAssistantRouteQuery(route.query as Record<string, unknown>)
+  if (!parsed.hasAny) return
   consumingQuery = true
   try {
-    assistant.applyRouteQuery(modeValue, pointValue)
+    assistant.applyRouteQuery(parsed.mode, parsed.knowledgePointId)
+    if (parsed.draft !== null) {
+      draft.value = parsed.draft
+      mobilePane.value = 'chat'
+      void nextTick(() => composerRef.value?.focus())
+    }
     await router.replace({ path: '/assistant' })
   } finally {
     consumingQuery = false
@@ -155,6 +153,18 @@ function handleSourceNavigate(source: ChatSource) {
   if (target) void router.push(target)
 }
 
+function handleApplyAction(actionId: string) {
+  void assistant.applyAction(actionId)
+}
+
+function handleRejectAction(actionId: string) {
+  void assistant.rejectAction(actionId)
+}
+
+function handleUndoAction(actionId: string) {
+  void assistant.undoAction(actionId)
+}
+
 function openRename(conversation: ChatConversationSummary) {
   renameTarget.value = conversation
   renameTitle.value = conversation.title
@@ -219,7 +229,7 @@ onMounted(async () => {
 })
 
 watch(
-  () => [route.query.mode, route.query.kp],
+  () => [route.query.mode, route.query.kp, route.query.draft],
   () => {
     if (!assistant.initialized) return
     void consumeRouteQuery()
@@ -311,10 +321,17 @@ watch(
         :loading="assistant.detailLoading"
         :error="assistant.detailError"
         :active-run="assistant.activeRun"
+        :action-busy-ids="assistant.actionBusyIds"
+        :action-errors="assistant.actionErrors"
+        :steps="assistant.currentAgentSteps"
+        :step-summary="assistant.currentAgentStepSummary"
         @retry="handleRetry"
         @navigate-source="handleSourceNavigate"
         @sample-prompt="fillSamplePrompt"
         @reload="reloadDetail"
+        @apply-action="handleApplyAction"
+        @reject-action="handleRejectAction"
+        @undo-action="handleUndoAction"
       />
 
       <div class="assistant-page__composer">

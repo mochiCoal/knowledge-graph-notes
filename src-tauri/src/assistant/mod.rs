@@ -1,11 +1,14 @@
 //! 学习助手后端模块（P1 RAG 问答 / P2 笔记整理）。
 
-#[allow(dead_code)] // 闸门解析结果在 A4–A6 接入运行编排与命令层
+pub mod actions;
+#[allow(dead_code)] // 能力查询与枚举辅助仍有 B4 及测试未接入项
 pub mod gate;
-#[allow(dead_code)] // 提示词与检索上下文在 A5 接入运行编排
+#[allow(dead_code)] // 部分提示词便捷封装当前仅供测试与后续复用
 pub mod prompt;
 pub mod recovery;
-#[allow(dead_code)] // 服务入口待 A6 命令层与测试全面接入
+#[allow(dead_code)] // 事件记录器、空实现与部分服务入口供测试 / 后续命令接入
 pub mod service;
-#[allow(dead_code)] // 传输层与 SSE 解析器在 A5 接入运行编排
+#[allow(dead_code)] // 部分工具元数据访问器与参数序列化当前仅供测试 / 后续复用
+pub mod tools;
+#[allow(dead_code)] // Scripted 测试传输与部分请求 / 快照辅助当前仅测试使用
 pub mod transport;

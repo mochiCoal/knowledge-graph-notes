@@ -9,8 +9,8 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::assistant::{
-    get_chat_conversation_in_conn, list_chat_conversations_in_conn,
-    rename_chat_conversation_in_conn,
+    apply_chat_action_in_conn, get_chat_conversation_in_conn, list_chat_conversations_in_conn,
+    reject_chat_action_in_conn, rename_chat_conversation_in_conn, undo_chat_action_in_conn,
 };
 use crate::assistant::service::{
     AssistantEventSink, AssistantService, CHAT_RUN_ACTIVE, CHAT_RUN_NOT_FOUND,
@@ -20,7 +20,7 @@ use crate::assistant::transport::{
     ChatTransport, ScriptedChatTransport, ScriptedResponse, ScriptedStep,
 };
 use crate::db;
-use crate::models::assistant::{ChatRunOptions, ChatSource};
+use crate::models::assistant::{ChatRunContext, ChatRunOptions, ChatSource};
 use crate::models::rag::CreateEmbeddingProfileInput;
 use crate::rag::credentials::{CredentialStore, MemoryCredentialStore};
 use crate::rag::embedding::{
@@ -844,4 +844,976 @@ fn end_to_end_mock_index_build_run_stream_events_and_restore_detail() {
         Some(answer)
     );
     assert_eq!(summaries[0].pending_action_count, 0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert_full_action(
+    conn: &Connection,
+    id: &str,
+    conversation_id: &str,
+    message_id: &str,
+    action_type: &str,
+    title: &str,
+    input: serde_json::Value,
+    preview: serde_json::Value,
+    created_at: &str,
+) {
+    conn.execute(
+        "INSERT INTO chat_actions
+            (id, conversation_id, message_id, action_type, title,
+             input_json, preview_json, status, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?8)",
+        params![
+            id,
+            conversation_id,
+            message_id,
+            action_type,
+            title,
+            input.to_string(),
+            preview.to_string(),
+            created_at
+        ],
+    )
+    .expect("写入测试动作失败");
+}
+
+#[test]
+fn apply_and_reject_action_core_updates_detail_and_enforces_state_machine() {
+    let (_dir, db_path) = setup_db();
+    let conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+    conn.execute_batch(
+        "
+        INSERT INTO courses (id, name, description, created_at, updated_at)
+        VALUES ('c1', '数据结构', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO knowledge_points
+            (id, course_id, parent_id, title, description, created_at, updated_at)
+        VALUES ('kp1', 'c1', NULL, '线性表', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+        VALUES ('n1', 'kp1', '旧标题', '旧内容', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO tags (id, name) VALUES ('t1', '考研');
+        ",
+    )
+    .expect("写入测试业务数据失败");
+    insert_conversation(&conn, "c-act", "动作会话", "2026-01-01T00:00:00Z");
+    insert_message(
+        &conn,
+        "m-act",
+        "c-act",
+        "assistant",
+        "提案回复",
+        "complete",
+        "2026-01-01T00:00:01Z",
+        None,
+    );
+    insert_full_action(
+        &conn,
+        "a-apply",
+        "c-act",
+        "m-act",
+        "update_note",
+        "改写笔记：新标题",
+        json!({ "note_id": "n1", "title": "新标题", "content": "新内容" }),
+        json!({
+            "before": { "title": "旧标题", "content": "旧内容" },
+            "after": { "title": "新标题", "content": "新内容" }
+        }),
+        "2026-01-01T00:00:02Z",
+    );
+    insert_full_action(
+        &conn,
+        "a-reject",
+        "c-act",
+        "m-act",
+        "attach_tag",
+        "给笔记「旧标题」贴标签：考研",
+        json!({ "note_id": "n1", "tag_id": "t1" }),
+        json!({
+            "note": { "id": "n1", "title": "旧标题" },
+            "tag": { "id": "t1", "name": "考研" },
+            "tag_will_be_created": false
+        }),
+        "2026-01-01T00:00:03Z",
+    );
+    insert_full_action(
+        &conn,
+        "a-conflict",
+        "c-act",
+        "m-act",
+        "update_note",
+        "改写笔记：另一标题",
+        json!({ "note_id": "n1", "title": "另一标题", "content": "另一正文" }),
+        json!({
+            "before": { "title": "旧标题", "content": "旧内容" },
+            "after": { "title": "另一标题", "content": "另一正文" }
+        }),
+        "2026-01-01T00:00:04Z",
+    );
+
+    let applied = apply_chat_action_in_conn(&conn, "a-apply", None).expect("应用动作失败");
+    assert_eq!(applied.status, "applied");
+    assert_eq!(applied.result, json!({ "note_id": "n1" }));
+    assert_eq!(applied.undo["before"], json!({ "title": "旧标题", "content": "旧内容" }));
+    assert_eq!(applied.undo["after"], json!({ "title": "新标题", "content": "新内容" }));
+    assert!(applied.decided_at.is_some());
+    assert_eq!(applied.error_message, None);
+    let (title, content): (String, String) = conn
+        .query_row(
+            "SELECT title, content FROM notes WHERE id = 'n1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("读取笔记失败");
+    assert_eq!((title.as_str(), content.as_str()), ("新标题", "新内容"));
+
+    let rejected = reject_chat_action_in_conn(&conn, "a-reject").expect("拒绝动作失败");
+    assert_eq!(rejected.status, "rejected");
+    assert_eq!(rejected.result, serde_json::Value::Null);
+    assert_eq!(rejected.undo, serde_json::Value::Null);
+    assert!(rejected.decided_at.is_some());
+    assert_eq!(count_rows(&conn, "note_tags"), 0);
+
+    let error = apply_chat_action_in_conn(&conn, "a-conflict", None)
+        .expect_err("快照不一致应冲突");
+    assert!(error.starts_with("ACTION_CONFLICT:"), "{error}");
+
+    let error = apply_chat_action_in_conn(&conn, "a-apply", None)
+        .expect_err("已应用动作不可重复应用");
+    assert!(error.starts_with("ACTION_ALREADY_DECIDED:"), "{error}");
+    let error = reject_chat_action_in_conn(&conn, "a-apply")
+        .expect_err("已应用动作不可拒绝");
+    assert!(error.starts_with("ACTION_ALREADY_DECIDED:"), "{error}");
+    let error = reject_chat_action_in_conn(&conn, "a-reject")
+        .expect_err("已拒绝动作不可重复拒绝");
+    assert!(error.starts_with("ACTION_ALREADY_DECIDED:"), "{error}");
+    for missing in ["missing", "  "] {
+        assert!(
+            apply_chat_action_in_conn(&conn, missing, None)
+                .expect_err("不存在应报错")
+                .starts_with("ACTION_NOT_FOUND:")
+        );
+        assert!(
+            reject_chat_action_in_conn(&conn, missing)
+                .expect_err("不存在应报错")
+                .starts_with("ACTION_NOT_FOUND:")
+        );
+    }
+
+    let detail =
+        get_chat_conversation_in_conn(&conn, "c-act").expect("读取会话详情失败");
+    let action_ids: Vec<&str> = detail.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(action_ids, vec!["a-apply", "a-reject", "a-conflict"]);
+    let message = &detail.messages[0];
+    assert_eq!(message.id, "m-act");
+    assert_eq!(message.actions.len(), 3);
+
+    let applied_action = &message.actions[0];
+    assert_eq!(applied_action.id, "a-apply");
+    assert_eq!(applied_action.status, "applied");
+    assert_eq!(applied_action.result, json!({ "note_id": "n1" }));
+    assert_eq!(applied_action.undo["note_id"], json!("n1"));
+    assert!(applied_action.decided_at.is_some());
+    assert_eq!(applied_action.error_message, None);
+
+    let rejected_action = &message.actions[1];
+    assert_eq!(rejected_action.id, "a-reject");
+    assert_eq!(rejected_action.status, "rejected");
+    assert_eq!(rejected_action.result, serde_json::Value::Null);
+    assert_eq!(rejected_action.undo, serde_json::Value::Null);
+    assert!(rejected_action.decided_at.is_some());
+
+    let conflict_action = &message.actions[2];
+    assert_eq!(conflict_action.id, "a-conflict");
+    assert_eq!(conflict_action.status, "pending");
+    assert_eq!(conflict_action.decided_at, None);
+    assert!(
+        conflict_action
+            .error_message
+            .as_deref()
+            .is_some_and(|message| message.contains("笔记内容已发生变化")),
+        "{:?}",
+        conflict_action.error_message
+    );
+    assert_eq!(conflict_action.result, serde_json::Value::Null);
+    assert_eq!(conflict_action.undo, serde_json::Value::Null);
+
+    let summaries = list_chat_conversations_in_conn(&conn).expect("读取会话列表失败");
+    assert_eq!(summaries[0].pending_action_count, 1);
+}
+
+#[test]
+fn undo_action_core_restores_snapshot_preserves_action_and_enforces_state_machine() {
+    let (_dir, db_path) = setup_db();
+    let conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+    conn.execute_batch(
+        "
+        INSERT INTO courses (id, name, description, created_at, updated_at)
+        VALUES ('c1', '数据结构', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO knowledge_points
+            (id, course_id, parent_id, title, description, created_at, updated_at)
+        VALUES ('kp1', 'c1', NULL, '线性表', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+        VALUES ('n1', 'kp1', '旧标题', '旧内容', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        ",
+    )
+    .expect("写入测试业务数据失败");
+    insert_conversation(&conn, "c-undo", "撤销会话", "2026-01-01T00:00:00Z");
+    insert_message(
+        &conn,
+        "m-undo",
+        "c-undo",
+        "assistant",
+        "提案回复",
+        "complete",
+        "2026-01-01T00:00:01Z",
+        None,
+    );
+    insert_full_action(
+        &conn,
+        "a-undo",
+        "c-undo",
+        "m-undo",
+        "update_note",
+        "改写笔记：新标题",
+        json!({ "note_id": "n1", "title": "新标题", "content": "新内容" }),
+        json!({
+            "before": { "title": "旧标题", "content": "旧内容" },
+            "after": { "title": "新标题", "content": "新内容" }
+        }),
+        "2026-01-01T00:00:02Z",
+    );
+    insert_full_action(
+        &conn,
+        "a-pending",
+        "c-undo",
+        "m-undo",
+        "update_note",
+        "改写笔记：其他标题",
+        json!({ "note_id": "n1", "title": "其他标题", "content": "其他内容" }),
+        json!({
+            "before": { "title": "旧标题", "content": "旧内容" },
+            "after": { "title": "其他标题", "content": "其他内容" }
+        }),
+        "2026-01-01T00:00:03Z",
+    );
+
+    let pending_error = undo_chat_action_in_conn(&conn, "a-pending", None)
+        .expect_err("pending 动作不可撤销");
+    assert!(
+        pending_error.starts_with("ACTION_ALREADY_DECIDED:"),
+        "{pending_error}"
+    );
+    for missing in ["missing", "  "] {
+        assert!(
+            undo_chat_action_in_conn(&conn, missing, None)
+                .expect_err("不存在应报错")
+                .starts_with("ACTION_NOT_FOUND:")
+        );
+    }
+
+    let applied = apply_chat_action_in_conn(&conn, "a-undo", None).expect("应用动作失败");
+    conn.execute("UPDATE notes SET content = '外部修改' WHERE id = 'n1'", [])
+        .expect("模拟外部修改失败");
+    let conflict = undo_chat_action_in_conn(&conn, "a-undo", None)
+        .expect_err("快照不一致应冲突");
+    assert!(conflict.starts_with("ACTION_CONFLICT:"), "{conflict}");
+    let still_applied =
+        get_chat_conversation_in_conn(&conn, "c-undo").expect("读取会话详情失败");
+    let conflict_action = still_applied
+        .actions
+        .iter()
+        .find(|action| action.id == "a-undo")
+        .expect("动作应存在");
+    assert_eq!(conflict_action.status, "applied");
+    assert_eq!(conflict_action.result, applied.result);
+    assert_eq!(conflict_action.undo, applied.undo);
+    assert_eq!(conflict_action.error_message, None);
+
+    conn.execute_batch(
+        "UPDATE notes SET title = '新标题', content = '新内容' WHERE id = 'n1';",
+    )
+    .expect("恢复应用后内容失败");
+    let undone = undo_chat_action_in_conn(&conn, "a-undo", None).expect("撤销动作失败");
+    assert_eq!(undone.status, "undone");
+    assert!(undone.decided_at.is_some());
+    assert_eq!(undone.updated_at, undone.decided_at.clone().unwrap());
+    assert_eq!(undone.result, applied.result);
+    assert_eq!(undone.undo, applied.undo);
+    assert_eq!(undone.error_message, None);
+    let (title, content): (String, String) = conn
+        .query_row(
+            "SELECT title, content FROM notes WHERE id = 'n1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("读取笔记失败");
+    assert_eq!((title.as_str(), content.as_str()), ("旧标题", "旧内容"));
+
+    let error = undo_chat_action_in_conn(&conn, "a-undo", None)
+        .expect_err("undone 不可重复撤销");
+    assert!(error.starts_with("ACTION_ALREADY_DECIDED:"), "{error}");
+    assert_eq!(count_rows(&conn, "chat_actions"), 2);
+
+    let detail = get_chat_conversation_in_conn(&conn, "c-undo").expect("读取会话详情失败");
+    let undone_action = detail
+        .actions
+        .iter()
+        .find(|action| action.id == "a-undo")
+        .expect("动作应存在");
+    assert_eq!(undone_action.status, "undone");
+    assert_eq!(undone_action.result, applied.result);
+    assert_eq!(undone_action.undo, applied.undo);
+    assert_eq!(undone_action.decided_at, undone.decided_at);
+    let message_action = detail.messages[0]
+        .actions
+        .iter()
+        .find(|action| action.id == "a-undo")
+        .expect("消息应关联动作");
+    assert_eq!(message_action.status, "undone");
+    assert_eq!(message_action.undo, applied.undo);
+
+    let summaries = list_chat_conversations_in_conn(&conn).expect("读取会话列表失败");
+    assert_eq!(summaries[0].pending_action_count, 1);
+}
+
+fn e2e_delta_frame(content: &str) -> String {
+    json!({ "choices": [{ "index": 0, "delta": { "content": content } }] }).to_string()
+}
+
+fn e2e_tool_call_frame(index: usize, id: Option<&str>, name: &str, arguments: &str) -> String {
+    let mut call = json!({
+        "index": index,
+        "type": "function",
+        "function": { "name": name, "arguments": arguments }
+    });
+    if let Some(id) = id {
+        call["id"] = json!(id);
+    }
+    json!({ "choices": [{ "index": 0, "delta": { "tool_calls": [call] } }] }).to_string()
+}
+
+fn e2e_stream_response(
+    deltas: &[&str],
+    calls: &[(usize, Option<&str>, &str, &str)],
+) -> ScriptedResponse {
+    let mut steps: Vec<ScriptedStep> = deltas
+        .iter()
+        .map(|delta| ScriptedStep::frame(e2e_delta_frame(delta)))
+        .collect();
+    for (index, id, name, arguments) in calls {
+        steps.push(ScriptedStep::frame(e2e_tool_call_frame(
+            *index, *id, name, arguments,
+        )));
+    }
+    let finish_reason = if calls.is_empty() { "stop" } else { "tool_calls" };
+    steps.push(ScriptedStep::frame(
+        json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": finish_reason }] })
+            .to_string(),
+    ));
+    steps.push(ScriptedStep::frame("[DONE]"));
+    ScriptedResponse::Stream(steps)
+}
+
+fn active_cards_for_note(conn: &Connection, note_id: &str) -> Vec<(String, String)> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT front_md, back_md FROM review_cards
+             WHERE note_id = ?1 AND status = 'active'
+             ORDER BY block_index, kind, cloze_index",
+        )
+        .expect("准备卡片查询失败");
+    let rows = stmt
+        .query_map(params![note_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("查询卡片失败");
+    rows.map(|row| row.expect("读取卡片失败")).collect()
+}
+
+#[test]
+fn end_to_end_mock_qa_and_agent_organize_apply_hooks_and_undo() {
+    let dir = TempDir::new();
+    let db_path = dir.join("assistant-p2-e2e.db");
+    let old_content = "旧问题 :: 旧答案 #card";
+    let new_title = "链表笔记（整理）";
+    let new_content = "链表是什么？ :: 线性结构 #card";
+
+    let profile = {
+        let mut conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+        db::run_migrations(&conn).expect("执行迁移失败");
+        ensure_defaults(&conn).expect("初始化默认设置失败");
+        conn.execute_batch(
+            "
+            INSERT INTO courses (id, name, description, created_at, updated_at)
+            VALUES ('c1', '数据结构', '课程简介', '2026-01-01T00:00:01Z', '2026-01-01T00:00:01Z');
+            INSERT INTO knowledge_points
+                (id, course_id, parent_id, title, description, created_at, updated_at)
+            VALUES ('kp1', 'c1', NULL, '线性表', '线性表定义', '2026-01-01T00:00:02Z', '2026-01-01T00:00:02Z');
+            INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+            VALUES ('n1', 'kp1', '链表笔记', '旧问题 :: 旧答案 #card',
+                    '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z');
+            ",
+        )
+        .expect("写入测试业务数据失败");
+        insert_ollama_provider(&conn);
+        create_embedding_profile(
+            &mut conn,
+            &CreateEmbeddingProfileInput {
+                label: "Mock 本地索引".to_string(),
+                provider_id: None,
+                model: Some("mock-local".to_string()),
+                normalize: Some(true),
+                chunk_size: Some(100),
+                chunk_overlap: Some(0),
+                allowed_course_ids: None,
+                allowed_tag_ids: None,
+            },
+            |_| Ok(512),
+        )
+        .expect("创建索引配置失败")
+        .profile
+    };
+
+    {
+        let conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+        crate::review::sync::sync_note_cards(&conn, "n1", old_content, chrono::Utc::now())
+            .expect("同步初始复习卡片失败");
+        assert_eq!(
+            active_cards_for_note(&conn, "n1"),
+            vec![("旧问题".to_string(), "旧答案".to_string())]
+        );
+    }
+
+    let registry = Arc::new(EmbeddingEngineRegistry::with_env_override(
+        Some(dir.join("missing-model")),
+        None,
+        None,
+    ));
+    let mut vector = vec![0.0f32; 512];
+    vector[0] = 1.0;
+    let engine: SharedEmbeddingEngine = Arc::new(Mutex::new(Box::new(FixedEmbeddingEngine {
+        model_id: profile.model.clone(),
+        dimension: 512,
+        vector,
+    })));
+    registry
+        .register_engine(&profile, engine)
+        .expect("注册 Mock 嵌入引擎失败");
+
+    let opener: DbOpener = {
+        let path = db_path.clone();
+        Arc::new(move || {
+            crate::db::open_connection(&path).map_err(|error| format!("打开测试数据库失败：{error}"))
+        })
+    };
+    let index_service = IndexService::with_opener(
+        opener,
+        Arc::clone(&registry),
+        Arc::new(NoopEventSink),
+        Duration::ZERO,
+    )
+    .expect("创建索引服务失败");
+    let task = index_service
+        .start_index_build(&profile.id, "full")
+        .expect("启动索引构建失败");
+    assert_eq!(task.profile_id, profile.id);
+    assert!(
+        index_service.wait_until_idle(Duration::from_secs(10)),
+        "等待 Mock 索引构建完成超时"
+    );
+    {
+        let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+        let (status, chunk_count): (String, i64) = conn
+            .query_row(
+                "SELECT status, chunk_count FROM rag_index_status WHERE profile_id = ?1",
+                params![profile.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("读取索引状态失败");
+        assert_eq!(status, "ready");
+        assert!(chunk_count > 0);
+        assert_eq!(count_rows(&conn, "rag_dirty_sources"), 0);
+        conn.execute(
+            "UPDATE app_settings SET value = 'false' WHERE key = 'embedding.auto_update'",
+            [],
+        )
+        .expect("关闭自动增量更新失败");
+    }
+
+    let transport = Arc::new(ScriptedChatTransport::new());
+    let sink = Arc::new(RecordingAssistantEventSink::new());
+    let credentials: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::new());
+    let transport_trait: Arc<dyn ChatTransport> = transport.clone();
+    let sink_trait: Arc<dyn AssistantEventSink> = sink.clone();
+    let service = AssistantService::new(
+        db_path.clone(),
+        Arc::clone(&registry),
+        credentials,
+        transport_trait,
+        sink_trait,
+    );
+
+    let qa_answer = "链表笔记中的旧问题答案是旧答案[1]。";
+    transport.push_response(e2e_stream_response(
+        &["链表笔记中的旧问题", "答案是旧答案", "[1]。"],
+        &[],
+    ));
+    let qa_question = "链表笔记里的旧问题是什么？";
+    let qa_result = service
+        .start_chat_run(None, qa_question, &ChatRunOptions::default())
+        .expect("启动问答运行失败");
+    assert!(
+        wait_for(Duration::from_secs(5), || sink.finished_events().len() == 1),
+        "等待问答运行结束超时"
+    );
+    {
+        let events = sink.events();
+        let started = match &events[0] {
+            RecordedAssistantEvent::RunStarted(event) => event.clone(),
+            other => panic!("首个事件应为 run-started：{other:?}"),
+        };
+        assert_eq!(started.mode, "qa");
+        assert_eq!(started.retrieval_status, "ok");
+        assert!(!started.sources.is_empty());
+        let note_source = started
+            .sources
+            .iter()
+            .find(|source| source.note_id.as_deref() == Some("n1"))
+            .expect("问答来源应包含目标笔记");
+        assert!(!note_source.stale);
+        let streamed: String = events[1..events.len() - 1]
+            .iter()
+            .map(|event| match event {
+                RecordedAssistantEvent::Delta(delta) => delta.delta.as_str(),
+                other => panic!("问答事件应为增量：{other:?}"),
+            })
+            .collect();
+        assert_eq!(streamed, qa_answer);
+        let finished = match events.last() {
+            Some(RecordedAssistantEvent::RunFinished(event)) => event.clone(),
+            other => panic!("末个事件应为 run-finished：{other:?}"),
+        };
+        assert_eq!(finished.status, "complete");
+        assert_eq!(finished.run_id, qa_result.run_id);
+        assert!(finished.action_ids.is_empty());
+    }
+    {
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].messages.len(), 2);
+        assert!(requests[0].messages[0].content.contains("【参考资料】"));
+        assert!(requests[0].messages[0].content.contains("旧问题"));
+        assert!(requests[0].tools.is_none());
+    }
+
+    let update_args = json!({
+        "note_id": "n1",
+        "title": new_title,
+        "content": new_content,
+        "reason": "整理结构并补充卡片"
+    })
+    .to_string();
+    transport.push_response(e2e_stream_response(
+        &[],
+        &[(
+            0,
+            Some("call_read_1"),
+            "get_note",
+            r#"{"note_id":"n1"}"#,
+        )],
+    ));
+    transport.push_response(e2e_stream_response(
+        &[],
+        &[(0, None, "propose_update_note", update_args.as_str())],
+    ));
+    transport.push_response(e2e_stream_response(
+        &["已生成 1 项待确认操作", "，请在下方卡片中确认。"],
+        &[],
+    ));
+
+    let agent_options = ChatRunOptions {
+        mode: "agent".to_string(),
+        use_retrieval: true,
+        context: Some(ChatRunContext {
+            knowledge_point_id: Some("kp1".to_string()),
+        }),
+        ..ChatRunOptions::default()
+    };
+    let agent_result = service
+        .start_chat_run(None, "请整理当前笔记", &agent_options)
+        .expect("启动整理运行失败");
+    assert!(
+        wait_for(Duration::from_secs(5), || sink.finished_events().len() == 2),
+        "等待整理运行结束超时"
+    );
+
+    let action_id = {
+        let finished_events = sink.finished_events();
+        let finished = finished_events[1].clone();
+        assert_eq!(finished.run_id, agent_result.run_id);
+        assert_eq!(finished.status, "complete");
+        assert_eq!(finished.error_code, None);
+        assert_eq!(finished.action_ids.len(), 1);
+        finished.action_ids[0].clone()
+    };
+    {
+        let events = sink.events();
+        let started = events
+            .iter()
+            .filter_map(|event| match event {
+                RecordedAssistantEvent::RunStarted(event)
+                    if event.run_id == agent_result.run_id =>
+                {
+                    Some(event)
+                }
+                _ => None,
+            })
+            .next()
+            .expect("缺少整理运行开始事件");
+        assert_eq!(started.mode, "agent");
+        assert_eq!(started.retrieval_status, "skipped");
+        assert!(started.sources.is_empty());
+    }
+    {
+        let steps = sink.step_events();
+        let agent_steps: Vec<_> = steps
+            .iter()
+            .filter(|step| step.run_id == agent_result.run_id)
+            .collect();
+        let sequence: Vec<(&str, &str, &str)> = agent_steps
+            .iter()
+            .map(|step| (step.kind.as_str(), step.name.as_str(), step.status.as_str()))
+            .collect();
+        assert_eq!(
+            sequence,
+            vec![
+                ("tool_call", "get_note", "running"),
+                ("tool_result", "get_note", "done"),
+                ("proposal", "propose_update_note", "running"),
+                ("proposal", "propose_update_note", "done"),
+            ]
+        );
+        let proposal = agent_steps
+            .iter()
+            .find(|step| step.kind == "proposal" && step.status == "done")
+            .expect("缺少提案完成事件");
+        assert_eq!(proposal.action_id.as_deref(), Some(action_id.as_str()));
+        assert!(proposal.summary.chars().count() <= 120);
+        assert!(proposal.summary.contains(&action_id));
+    }
+    {
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 4);
+        for request in &requests[1..] {
+            let tools = request.tools.as_ref().expect("agent 请求应携带工具列表");
+            assert_eq!(tools.len(), 13);
+        }
+        let system = &requests[1].messages[0].content;
+        assert!(system.contains("【场景引导｜整理当前笔记】"));
+        assert!(system.contains("数据结构 / 线性表"));
+        assert!(system.contains("knowledge_point_id=kp1"));
+        assert!(system.contains("其笔记：n1"));
+        assert_eq!(requests[1].messages.len(), 2);
+    }
+
+    {
+        let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+        let detail = get_chat_conversation_in_conn(&conn, &agent_result.conversation_id)
+            .expect("读取整理会话详情失败");
+        assert_eq!(detail.messages.len(), 2, "工具消息不应落库");
+        assert_eq!(detail.messages[0].role, "user");
+        assert_eq!(detail.messages[0].mode, "agent");
+        assert_eq!(detail.messages[0].content, "请整理当前笔记");
+        assert_eq!(detail.messages[1].role, "assistant");
+        assert_eq!(detail.messages[1].mode, "agent");
+        assert_eq!(
+            detail.messages[1].content,
+            "已生成 1 项待确认操作，请在下方卡片中确认。"
+        );
+        assert_eq!(detail.actions.len(), 1);
+        let action = &detail.actions[0];
+        assert_eq!(action.id, action_id);
+        assert_eq!(action.status, "pending");
+        assert_eq!(action.action_type, "update_note");
+        assert_eq!(action.title, "改写笔记：链表笔记（整理）");
+        assert_eq!(
+            action.preview,
+            json!({
+                "before": { "title": "链表笔记", "content": old_content },
+                "after": { "title": new_title, "content": new_content }
+            })
+        );
+        assert_eq!(detail.messages[1].actions.len(), 1);
+        assert_eq!(detail.messages[1].actions[0].id, action_id);
+        let summaries = list_chat_conversations_in_conn(&conn).expect("读取会话列表失败");
+        assert_eq!(summaries.len(), 2);
+        let agent_summary = summaries
+            .iter()
+            .find(|summary| summary.conversation.id == agent_result.conversation_id)
+            .expect("缺少整理会话摘要");
+        assert_eq!(agent_summary.pending_action_count, 1);
+        assert_eq!(agent_summary.message_count, 2);
+        let qa_summary = summaries
+            .iter()
+            .find(|summary| summary.conversation.id == qa_result.conversation_id)
+            .expect("缺少问答会话摘要");
+        assert_eq!(qa_summary.pending_action_count, 0);
+        assert_eq!(qa_summary.message_count, 2);
+
+        let (title, content): (String, String) = conn
+            .query_row(
+                "SELECT title, content FROM notes WHERE id = 'n1'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("读取笔记失败");
+        assert_eq!((title.as_str(), content.as_str()), ("链表笔记", old_content));
+        assert_eq!(
+            active_cards_for_note(&conn, "n1"),
+            vec![("旧问题".to_string(), "旧答案".to_string())]
+        );
+        assert_eq!(count_rows(&conn, "rag_dirty_sources"), 0);
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM rag_index_status WHERE profile_id = ?1",
+                params![profile.id],
+                |row| row.get(0),
+            )
+            .expect("读取索引状态失败");
+        assert_eq!(status, "ready");
+    }
+
+    let conn = db::open_connection(&db_path).expect("打开应用连接失败");
+    let applied = apply_chat_action_in_conn(&conn, &action_id, Some(&index_service))
+        .expect("应用整理动作失败");
+    assert_eq!(applied.status, "applied");
+    assert_eq!(applied.result, json!({ "note_id": "n1" }));
+    assert_eq!(
+        applied.undo,
+        json!({
+            "note_id": "n1",
+            "before": { "title": "链表笔记", "content": old_content },
+            "after": { "title": new_title, "content": new_content }
+        })
+    );
+    assert!(applied.decided_at.is_some());
+    assert_eq!(applied.error_message, None);
+
+    let (title, content): (String, String) = conn
+        .query_row(
+            "SELECT title, content FROM notes WHERE id = 'n1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("读取更新后的笔记失败");
+    assert_eq!((title.as_str(), content.as_str()), (new_title, new_content));
+    assert_eq!(
+        active_cards_for_note(&conn, "n1"),
+        vec![("链表是什么？".to_string(), "线性结构".to_string())]
+    );
+    let (dirty_kind, dirty_id): (String, String) = conn
+        .query_row(
+            "SELECT source_kind, source_id FROM rag_dirty_sources WHERE profile_id = ?1",
+            params![profile.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("应用后应写入笔记脏源");
+    assert_eq!((dirty_kind.as_str(), dirty_id.as_str()), ("note", "n1"));
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM rag_index_status WHERE profile_id = ?1",
+            params![profile.id],
+            |row| row.get(0),
+        )
+        .expect("读取索引状态失败");
+    assert_eq!(status, "stale");
+
+    let detail = get_chat_conversation_in_conn(&conn, &agent_result.conversation_id)
+        .expect("读取会话详情失败");
+    assert_eq!(detail.actions.len(), 1);
+    assert_eq!(detail.actions[0].status, "applied");
+    assert_eq!(detail.actions[0].result, json!({ "note_id": "n1" }));
+    let message_action = detail
+        .messages
+        .iter()
+        .flat_map(|message| message.actions.iter())
+        .find(|action| action.id == action_id)
+        .expect("消息应关联已应用动作");
+    assert_eq!(message_action.status, "applied");
+    let summaries = list_chat_conversations_in_conn(&conn).expect("读取会话列表失败");
+    let agent_summary = summaries
+        .iter()
+        .find(|summary| summary.conversation.id == agent_result.conversation_id)
+        .expect("缺少整理会话摘要");
+    assert_eq!(agent_summary.pending_action_count, 0);
+
+    conn.execute_batch("DELETE FROM rag_dirty_sources;")
+        .expect("清理脏源失败");
+    conn.execute(
+        "UPDATE rag_index_status SET status = 'ready' WHERE profile_id = ?1",
+        params![profile.id],
+    )
+    .expect("重置索引状态失败");
+    let undone = undo_chat_action_in_conn(&conn, &action_id, Some(&index_service))
+        .expect("撤销整理动作失败");
+    assert_eq!(undone.status, "undone");
+    assert_eq!(undone.result, applied.result);
+    assert_eq!(undone.undo, applied.undo);
+    assert_eq!(undone.error_message, None);
+
+    let (title, content): (String, String) = conn
+        .query_row(
+            "SELECT title, content FROM notes WHERE id = 'n1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("读取撤销后的笔记失败");
+    assert_eq!((title.as_str(), content.as_str()), ("链表笔记", old_content));
+    assert_eq!(
+        active_cards_for_note(&conn, "n1"),
+        vec![("旧问题".to_string(), "旧答案".to_string())]
+    );
+    let (dirty_kind, dirty_id): (String, String) = conn
+        .query_row(
+            "SELECT source_kind, source_id FROM rag_dirty_sources WHERE profile_id = ?1",
+            params![profile.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("撤销后应重新写入笔记脏源");
+    assert_eq!((dirty_kind.as_str(), dirty_id.as_str()), ("note", "n1"));
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM rag_index_status WHERE profile_id = ?1",
+            params![profile.id],
+            |row| row.get(0),
+        )
+        .expect("读取索引状态失败");
+    assert_eq!(status, "stale");
+
+    let detail = get_chat_conversation_in_conn(&conn, &agent_result.conversation_id)
+        .expect("读取会话详情失败");
+    assert_eq!(detail.actions[0].status, "undone");
+    assert_eq!(detail.actions[0].result, applied.result);
+    assert_eq!(detail.actions[0].undo, applied.undo);
+    assert!(detail.actions[0].decided_at.is_some());
+    let summaries = list_chat_conversations_in_conn(&conn).expect("读取会话列表失败");
+    let agent_summary = summaries
+        .iter()
+        .find(|summary| summary.conversation.id == agent_result.conversation_id)
+        .expect("缺少整理会话摘要");
+    assert_eq!(agent_summary.pending_action_count, 0);
+
+    let qa_detail = get_chat_conversation_in_conn(&conn, &qa_result.conversation_id)
+        .expect("读取问答会话详情失败");
+    assert_eq!(qa_detail.messages.len(), 2);
+    assert_eq!(qa_detail.messages[0].role, "user");
+    assert_eq!(qa_detail.messages[0].content, qa_question);
+    assert_eq!(qa_detail.messages[1].role, "assistant");
+    assert_eq!(qa_detail.messages[1].content, qa_answer);
+    assert_eq!(qa_detail.messages[1].status, "complete");
+    assert_eq!(qa_detail.messages[1].retrieval_status.as_deref(), Some("ok"));
+    let qa_sources = qa_detail.messages[1]
+        .sources
+        .as_ref()
+        .expect("问答消息应保存来源");
+    assert!(!qa_sources.is_empty());
+    assert!(qa_sources
+        .iter()
+        .any(|source| source.note_id.as_deref() == Some("n1")));
+    assert!(qa_detail.actions.is_empty());
+
+    let auto_new_content = "自动索引问题 :: 自动索引答案 #card";
+    insert_conversation(&conn, "conv-auto", "自动索引动作会话", "2026-01-01T00:00:10Z");
+    insert_message(
+        &conn,
+        "msg-auto",
+        "conv-auto",
+        "assistant",
+        "提案回复",
+        "complete",
+        "2026-01-01T00:00:11Z",
+        None,
+    );
+    insert_full_action(
+        &conn,
+        "act-auto",
+        "conv-auto",
+        "msg-auto",
+        "update_note",
+        "改写笔记：链表笔记",
+        json!({
+            "note_id": "n1",
+            "title": "链表笔记",
+            "content": auto_new_content,
+            "reason": "验证自动增量更新开启时的动作钩子"
+        }),
+        json!({
+            "before": { "title": "链表笔记", "content": old_content },
+            "after": { "title": "链表笔记", "content": auto_new_content }
+        }),
+        "2026-01-01T00:00:12Z",
+    );
+    conn.execute_batch(
+        "DELETE FROM rag_dirty_sources;
+         UPDATE rag_index_status SET status = 'ready';
+         UPDATE app_settings SET value = 'true' WHERE key = 'embedding.auto_update';",
+    )
+    .expect("重置自动索引基线失败");
+    let auto_applied = apply_chat_action_in_conn(&conn, "act-auto", Some(&index_service))
+        .expect("开启自动增量更新后应用动作应触发提交后唤醒而非锁库");
+    assert_eq!(auto_applied.status, "applied");
+    assert!(
+        index_service.wait_until_idle(Duration::from_secs(10)),
+        "等待自动增量索引完成超时"
+    );
+    let (title, content): (String, String) = conn
+        .query_row(
+            "SELECT title, content FROM notes WHERE id = 'n1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("读取自动索引后的笔记失败");
+    assert_eq!((title.as_str(), content.as_str()), ("链表笔记", auto_new_content));
+    assert_eq!(
+        active_cards_for_note(&conn, "n1"),
+        vec![("自动索引问题".to_string(), "自动索引答案".to_string())]
+    );
+    assert_eq!(count_rows(&conn, "rag_dirty_sources"), 0);
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM rag_index_status WHERE profile_id = ?1",
+            params![profile.id],
+            |row| row.get(0),
+        )
+        .expect("读取自动索引状态失败");
+    assert_eq!(status, "ready");
+
+    let auto_undone = undo_chat_action_in_conn(&conn, "act-auto", Some(&index_service))
+        .expect("开启自动增量更新后撤销动作应触发提交后唤醒而非锁库");
+    assert_eq!(auto_undone.status, "undone");
+    assert!(
+        index_service.wait_until_idle(Duration::from_secs(10)),
+        "等待撤销后的自动增量索引完成超时"
+    );
+    let (title, content): (String, String) = conn
+        .query_row(
+            "SELECT title, content FROM notes WHERE id = 'n1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("读取撤销并自动索引后的笔记失败");
+    assert_eq!((title.as_str(), content.as_str()), ("链表笔记", old_content));
+    assert_eq!(
+        active_cards_for_note(&conn, "n1"),
+        vec![("旧问题".to_string(), "旧答案".to_string())]
+    );
+    assert_eq!(count_rows(&conn, "rag_dirty_sources"), 0);
+    let status: String = conn
+        .query_row(
+            "SELECT status FROM rag_index_status WHERE profile_id = ?1",
+            params![profile.id],
+            |row| row.get(0),
+        )
+        .expect("读取撤销后自动索引状态失败");
+    assert_eq!(status, "ready");
+
+    drop(conn);
+    index_service.shutdown();
 }

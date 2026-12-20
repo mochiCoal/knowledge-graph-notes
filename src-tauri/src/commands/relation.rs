@@ -104,7 +104,10 @@ fn relation_write_error(context: &str, error: rusqlite::Error) -> String {
     }
 }
 
-fn find_relation(conn: &Connection, relation_id: &str) -> Result<Option<KnowledgeRelation>, String> {
+pub(crate) fn find_relation(
+    conn: &Connection,
+    relation_id: &str,
+) -> Result<Option<KnowledgeRelation>, String> {
     let sql = format!("{RELATION_SELECT} WHERE id = ?1");
     conn.query_row(&sql, [relation_id], map_relation)
         .optional()
@@ -135,6 +138,53 @@ fn ensure_point_exists(conn: &Connection, point_id: &str) -> Result<(), String> 
     .ok_or_else(|| "知识点不存在或已被删除，请刷新后重试".to_string())
 }
 
+/// 读取关联类型名称与有向标记；不存在时返回 `None`
+pub(crate) fn find_relation_type_info(
+    conn: &Connection,
+    type_id: &str,
+) -> Result<Option<(String, bool)>, String> {
+    conn.query_row(
+        "SELECT label, directed FROM relation_types WHERE id = ?1",
+        [type_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0)),
+    )
+    .optional()
+    .map_err(|e| db_error("读取关联类型", e))
+}
+
+/// 是否已存在同类型关联（无向类型同时检查反向）
+pub(crate) fn relation_pair_exists(
+    conn: &Connection,
+    source_id: &str,
+    target_id: &str,
+    type_id: &str,
+    directed: bool,
+    exclude_relation_id: Option<&str>,
+) -> Result<bool, String> {
+    let exclude_id = exclude_relation_id.unwrap_or("");
+    let duplicated: i64 = if directed {
+        conn.query_row(
+            "SELECT COUNT(*) FROM knowledge_relations
+             WHERE source_id = ?1 AND target_id = ?2 AND relation_type = ?3 AND id <> ?4",
+            params![source_id, target_id, type_id, exclude_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("检查重复关联", e))?
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM knowledge_relations
+             WHERE relation_type = ?1
+               AND ((source_id = ?2 AND target_id = ?3) OR (source_id = ?3 AND target_id = ?2))
+               AND id <> ?4",
+            params![type_id, source_id, target_id, exclude_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("检查重复关联", e))?
+    };
+
+    Ok(duplicated > 0)
+}
+
 /// 读取关联类型的有向标记，同时完成「类型是否存在」的校验
 fn require_type_directed(conn: &Connection, type_id: &str) -> Result<bool, String> {
     conn.query_row(
@@ -148,7 +198,7 @@ fn require_type_directed(conn: &Connection, type_id: &str) -> Result<bool, Strin
     .ok_or_else(|| "关联类型不存在，请重新选择".to_string())
 }
 
-fn normalize_description(description: &str) -> Result<String, String> {
+pub(crate) fn normalize_description(description: &str) -> Result<String, String> {
     let description = description.trim();
 
     if description.chars().count() > 500 {
@@ -221,29 +271,8 @@ fn validate_relation_targets(
     ensure_point_exists(conn, target_id)?;
 
     let directed = require_type_directed(conn, type_id)?;
-    let exclude_id = exclude_relation_id.unwrap_or("");
 
-    let duplicated: i64 = if directed {
-        conn.query_row(
-            "SELECT COUNT(*) FROM knowledge_relations
-             WHERE source_id = ?1 AND target_id = ?2 AND relation_type = ?3 AND id <> ?4",
-            params![source_id, target_id, type_id, exclude_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| db_error("检查重复关联", e))?
-    } else {
-        conn.query_row(
-            "SELECT COUNT(*) FROM knowledge_relations
-             WHERE relation_type = ?1
-               AND ((source_id = ?2 AND target_id = ?3) OR (source_id = ?3 AND target_id = ?2))
-               AND id <> ?4",
-            params![type_id, source_id, target_id, exclude_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| db_error("检查重复关联", e))?
-    };
-
-    if duplicated > 0 {
+    if relation_pair_exists(conn, source_id, target_id, type_id, directed, exclude_relation_id)? {
         return Err("这两个知识点之间已存在该类型的关联，请勿重复创建".into());
     }
 
@@ -317,7 +346,7 @@ SELECT t.id, t.label, t.color, t.directed, t.description, t.is_builtin, t.sort_o
 FROM relation_types t
 ";
 
-fn list_types(conn: &Connection) -> Result<Vec<RelationType>, String> {
+pub(crate) fn list_types(conn: &Connection) -> Result<Vec<RelationType>, String> {
     let sql = format!("{TYPE_SELECT} ORDER BY t.sort_order ASC, t.label ASC");
     let mut stmt = conn
         .prepare(&sql)
@@ -492,6 +521,26 @@ fn list_details_for_point(
         .map_err(|e| db_error("读取知识点关联", e))
 }
 
+/// 查询与某知识点相关的全部关联，按 `created_at ASC, id ASC` 稳定排序
+pub(crate) fn list_details_for_point_asc(
+    conn: &Connection,
+    point_id: &str,
+) -> Result<Vec<RelationDetail>, String> {
+    let sql = format!(
+        "{RELATION_DETAIL_SELECT}
+         WHERE r.source_id = ?1 OR r.target_id = ?1
+         ORDER BY r.created_at ASC, r.id ASC"
+    );
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| db_error("读取知识点关联", e))?;
+
+    stmt.query_map([point_id], map_relation_detail)
+        .map_err(|e| db_error("读取知识点关联", e))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| db_error("读取知识点关联", e))
+}
+
 fn list_details_by_course(
     conn: &Connection,
     course_id: &str,
@@ -523,6 +572,26 @@ fn list_details_by_course(
         .map_err(|e| db_error("读取课程关联", e))
 }
 
+/// 在调用方事务中创建关联并清理建议（不自行开启事务）
+pub(crate) fn create_relation_in_conn(
+    conn: &Connection,
+    source_id: &str,
+    target_id: &str,
+    type_id: &str,
+    description: &str,
+) -> Result<KnowledgeRelation, String> {
+    let description = normalize_description(description)?;
+    let now = chrono::Utc::now().to_rfc3339();
+
+    let (source_id, target_id) =
+        validate_relation_targets(conn, source_id, target_id, type_id, None)?;
+    let relation = insert_relation(conn, &source_id, &target_id, type_id, &description, &now)?;
+
+    clear_suggestion_pair(conn, &source_id, &target_id)?;
+
+    Ok(relation)
+}
+
 fn create_relation_record(
     conn: &Connection,
     source_id: &str,
@@ -530,18 +599,12 @@ fn create_relation_record(
     type_id: &str,
     description: &str,
 ) -> Result<RelationDetail, String> {
-    let description = normalize_description(description)?;
-    let now = chrono::Utc::now().to_rfc3339();
-
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| db_error("创建知识点关联", e))?;
 
-    let (source_id, target_id) =
-        validate_relation_targets(&tx, source_id, target_id, type_id, None)?;
-    let relation = insert_relation(&tx, &source_id, &target_id, type_id, &description, &now)?;
-
-    clear_suggestion_pair(&tx, &source_id, &target_id)?;
+    let relation =
+        create_relation_in_conn(&tx, source_id, target_id, type_id, description)?;
 
     tx.commit()
         .map_err(|e| db_error("创建知识点关联", e))?;
@@ -576,20 +639,30 @@ fn update_relation_record(
 }
 
 fn delete_relation_record(conn: &Connection, relation_id: &str) -> Result<(), String> {
-    let existing = require_relation(conn, relation_id)?;
-
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| db_error("删除知识点关联", e))?;
 
-    tx.execute("DELETE FROM knowledge_relations WHERE id = ?1", [relation_id])
-        .map_err(|e| db_error("删除知识点关联", e))?;
-
-    // 删除正式关联后允许再次被推荐
-    clear_suggestion_pair(&tx, &existing.source_id, &existing.target_id)?;
+    delete_relation_in_conn(&tx, relation_id)?;
 
     tx.commit()
         .map_err(|e| db_error("删除知识点关联", e))?;
+
+    Ok(())
+}
+
+/// 在调用方事务中删除关联并清理建议（不自行开启事务）
+pub(crate) fn delete_relation_in_conn(
+    conn: &Connection,
+    relation_id: &str,
+) -> Result<(), String> {
+    let existing = require_relation(conn, relation_id)?;
+
+    conn.execute("DELETE FROM knowledge_relations WHERE id = ?1", [relation_id])
+        .map_err(|e| db_error("删除知识点关联", e))?;
+
+    // 删除正式关联后允许再次被推荐
+    clear_suggestion_pair(conn, &existing.source_id, &existing.target_id)?;
 
     Ok(())
 }

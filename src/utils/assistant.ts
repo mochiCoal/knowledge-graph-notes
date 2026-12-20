@@ -1,4 +1,4 @@
-import type { ChatMessage } from '@/types/assistant'
+import type { ChatMessage, ChatMode } from '@/types/assistant'
 import type { BackendSettingsView, InferenceProvider } from '@/types/rag'
 
 export const MAX_ASSISTANT_MESSAGE_CHARS = 4000
@@ -10,6 +10,69 @@ export const ASSISTANT_SAMPLE_QUESTIONS = [
 ] as const
 
 export const AGENT_QUICK_PROMPTS = ['整理当前笔记', '建议知识点关联', '补充标签'] as const
+
+export const AI_ORGANIZE_DRAFT = '整理当前笔记'
+
+export interface ParsedAssistantRouteQuery {
+  mode: ChatMode | null
+  knowledgePointId: string | null
+  draft: string | null
+  hasAny: boolean
+}
+
+function normalizeRouteQueryValue(value: unknown): string | null {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
+  return null
+}
+
+function truncateCharacters(text: string, max: number): string {
+  const chars = [...text]
+  if (chars.length <= max) return text
+  return chars.slice(0, max).join('')
+}
+
+export function parseAssistantRouteQuery(
+  query: Record<string, unknown>,
+): ParsedAssistantRouteQuery {
+  const modeRaw = normalizeRouteQueryValue(query.mode)
+  const pointRaw = normalizeRouteQueryValue(query.kp)
+  const draftRaw = normalizeRouteQueryValue(query.draft)
+  const mode = modeRaw === 'agent' || modeRaw === 'qa' ? modeRaw : null
+  const knowledgePointId = pointRaw?.trim() || null
+  const draftTrimmed = draftRaw?.trim() ?? ''
+  const draft = draftTrimmed ? truncateCharacters(draftTrimmed, MAX_ASSISTANT_MESSAGE_CHARS) : null
+  return {
+    mode,
+    knowledgePointId,
+    draft,
+    hasAny: modeRaw !== null || pointRaw !== null || draftRaw !== null,
+  }
+}
+
+export interface AssistantOrganizeRoute {
+  path: '/assistant'
+  query: {
+    mode: 'agent'
+    kp: string
+    draft: string
+  }
+}
+
+export function buildAssistantOrganizeRoute(
+  knowledgePointId: string | null | undefined,
+): AssistantOrganizeRoute | null {
+  const kp = knowledgePointId?.trim() ?? ''
+  if (!kp) return null
+  return {
+    path: '/assistant',
+    query: {
+      mode: 'agent',
+      kp,
+      draft: AI_ORGANIZE_DRAFT,
+    },
+  }
+}
 
 export type ToolCallingMode = 'native' | 'json' | 'none'
 
@@ -37,7 +100,8 @@ export function getProviderToolCallingMode(provider: InferenceProvider): ToolCal
 }
 
 export function providerSupportsAgent(provider: InferenceProvider): boolean {
-  return getProviderToolCallingMode(provider) === 'native'
+  const mode = getProviderToolCallingMode(provider)
+  return mode === 'native' || mode === 'json'
 }
 
 export interface CloudChatGate {

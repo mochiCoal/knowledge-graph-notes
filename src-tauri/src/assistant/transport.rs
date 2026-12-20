@@ -1372,10 +1372,7 @@ mod tests {
     }
 
     fn prompt_message(role: &str, content: &str) -> PromptMessage {
-        PromptMessage {
-            role: role.to_string(),
-            content: content.to_string(),
-        }
+        PromptMessage::new(role, content)
     }
 
     fn make_request(bearer: Option<&str>) -> ChatTransportRequest {

@@ -119,7 +119,7 @@ fn attach_tag_names(conn: &Connection, summaries: &mut [NoteSummary]) -> Result<
 }
 
 /// 查询笔记摘要列表；`keyword` 与 `tag_id` 均可选，同时提供时取交集
-fn list_summaries(
+pub(crate) fn list_summaries(
     conn: &Connection,
     keyword: Option<&str>,
     tag_id: Option<&str>,
@@ -179,12 +179,31 @@ fn point_title(conn: &Connection, knowledge_point_id: &str) -> Result<String, St
     .ok_or_else(|| "知识点不存在，无法保存笔记".to_string())
 }
 
-fn load_note(conn: &Connection, note_id: &str) -> Result<Note, String> {
+pub(crate) fn find_note(conn: &Connection, note_id: &str) -> Result<Option<Note>, String> {
     let sql = format!("{NOTE_SELECT} WHERE id = ?1");
     conn.query_row(&sql, [note_id], map_note)
         .optional()
-        .map_err(|e| db_error("读取笔记", e))?
+        .map_err(|e| db_error("读取笔记", e))
+}
+
+fn load_note(conn: &Connection, note_id: &str) -> Result<Note, String> {
+    find_note(conn, note_id)?
         .ok_or_else(|| "笔记不存在或已被删除，请刷新后重试".to_string())
+}
+
+/// 读取知识点下最新一篇笔记（`updated_at DESC, rowid DESC` 稳定排序）
+pub(crate) fn find_latest_note_by_point(
+    conn: &Connection,
+    knowledge_point_id: &str,
+) -> Result<Option<Note>, String> {
+    let sql = format!(
+        "{NOTE_SELECT} WHERE knowledge_point_id = ?1
+         ORDER BY updated_at DESC, rowid DESC
+         LIMIT 1"
+    );
+    conn.query_row(&sql, [knowledge_point_id], map_note)
+        .optional()
+        .map_err(|e| db_error("读取笔记", e))
 }
 
 /// 导出 Markdown 时的文件内容：正文没有一级标题时自动补上笔记标题
@@ -289,34 +308,21 @@ fn ensure_markdown_extension(path: PathBuf) -> PathBuf {
 #[tauri::command]
 pub fn get_note(app: AppHandle, knowledge_point_id: String) -> Result<Option<Note>, String> {
     let conn = get_connection(&app)?;
-
-    conn.query_row(
-        "SELECT id, knowledge_point_id, title, content, created_at, updated_at
-         FROM notes
-         WHERE knowledge_point_id = ?1
-         ORDER BY updated_at DESC
-         LIMIT 1",
-        [&knowledge_point_id],
-        map_note,
-    )
-    .optional()
-    .map_err(|e| db_error("读取笔记", e))
+    find_latest_note_by_point(&conn, &knowledge_point_id)
 }
 
-pub(crate) fn save_note_with_hooks(
+/// 在调用方已开启的事务中保存笔记并同步复习卡片（不开启 / 提交事务、不触发索引钩子）。
+pub(crate) fn save_note_in_transaction(
     conn: &Connection,
     note_id: Option<String>,
     knowledge_point_id: String,
     title: String,
     content: String,
-    service: Option<&IndexService>,
 ) -> Result<Note, String> {
     let now_at = chrono::Utc::now();
     let now = now_at.to_rfc3339();
-    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
-        .map_err(|e| db_error("开始保存笔记事务", e))?;
 
-    let default_title = point_title(&transaction, &knowledge_point_id)?;
+    let default_title = point_title(conn, &knowledge_point_id)?;
     let mut note_title = title.trim().to_string();
     if note_title.is_empty() {
         note_title = default_title;
@@ -326,7 +332,7 @@ pub(crate) fn save_note_with_hooks(
     }
 
     let note = if let Some(existing_id) = note_id {
-        let affected = transaction
+        let affected = conn
             .execute(
                 "UPDATE notes
                  SET title = ?1, content = ?2, updated_at = ?3
@@ -339,10 +345,10 @@ pub(crate) fn save_note_with_hooks(
             return Err("笔记不存在或已被删除，请刷新后重试".into());
         }
 
-        load_note(&transaction, &existing_id)?
+        load_note(conn, &existing_id)?
     } else {
         // 未提供 note_id 时，优先复用该知识点已有的笔记，避免重复创建
-        let existing_id: Option<String> = transaction
+        let existing_id: Option<String> = conn
             .query_row(
                 "SELECT id FROM notes
                  WHERE knowledge_point_id = ?1
@@ -355,13 +361,12 @@ pub(crate) fn save_note_with_hooks(
             .map_err(|e| db_error("读取笔记", e))?;
 
         if let Some(id) = existing_id {
-            transaction
-                .execute(
-                    "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
-                    params![note_title, content, now, id],
-                )
-                .map_err(|e| db_error("保存笔记", e))?;
-            load_note(&transaction, &id)?
+            conn.execute(
+                "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
+                params![note_title, content, now, id],
+            )
+            .map_err(|e| db_error("保存笔记", e))?;
+            load_note(conn, &id)?
         } else {
             let note = Note {
                 id: Uuid::new_v4().to_string(),
@@ -372,25 +377,45 @@ pub(crate) fn save_note_with_hooks(
                 updated_at: now,
             };
 
-            transaction
-                .execute(
-                    "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        note.id,
-                        note.knowledge_point_id,
-                        note.title,
-                        note.content,
-                        note.created_at,
-                        note.updated_at
-                    ],
-                )
-                .map_err(|e| db_error("创建笔记", e))?;
+            conn.execute(
+                "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    note.id,
+                    note.knowledge_point_id,
+                    note.title,
+                    note.content,
+                    note.created_at,
+                    note.updated_at
+                ],
+            )
+            .map_err(|e| db_error("创建笔记", e))?;
             note
         }
     };
 
-    crate::review::sync::sync_note_cards(&transaction, &note.id, &note.content, now_at)?;
+    crate::review::sync::sync_note_cards(conn, &note.id, &note.content, now_at)?;
+
+    Ok(note)
+}
+
+pub(crate) fn save_note_with_hooks(
+    conn: &Connection,
+    note_id: Option<String>,
+    knowledge_point_id: String,
+    title: String,
+    content: String,
+    service: Option<&IndexService>,
+) -> Result<Note, String> {
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始保存笔记事务", e))?;
+    let note = save_note_in_transaction(
+        &transaction,
+        note_id,
+        knowledge_point_id,
+        title,
+        content,
+    )?;
     transaction
         .commit()
         .map_err(|e| db_error("提交保存笔记事务", e))?;

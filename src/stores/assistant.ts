@@ -11,6 +11,7 @@ import {
 } from '@/services/assistant'
 import { ragApi } from '@/services/rag'
 import type {
+  ChatAction,
   ChatConversationDetail,
   ChatConversationSummary,
   ChatDeltaEvent,
@@ -30,6 +31,14 @@ import {
   providerSupportsAgent,
   validateAssistantDraft,
 } from '@/utils/assistant'
+import {
+  agentStepKey,
+  finalizeAgentSteps,
+  mergeAgentStepEvent,
+  summarizeAgentSteps,
+  type AgentStepEntry,
+  type AgentStepSummary,
+} from '@/utils/assistantSteps'
 
 export interface ActiveChatRun {
   runId: string
@@ -80,6 +89,9 @@ export const useAssistantStore = defineStore('assistant', () => {
   const sending = ref(false)
   const deletingConversationId = ref<string | null>(null)
   const actionError = ref<AssistantErrorInfo | null>(null)
+  const actionBusyIds = ref<Record<string, boolean>>({})
+  const actionErrors = ref<Record<string, AssistantErrorInfo>>({})
+  const stepsByMessage = ref<Record<string, AgentStepEntry[]>>({})
 
   let listenersPromise: Promise<void> | null = null
   const unlisteners: Array<() => void> = []
@@ -98,7 +110,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     if (!selectedProvider.value) {
       return eligibleProviders.value.length === 0 ? '尚未配置对话模型' : '请先选择对话模型'
     }
-    if (!canUseAgent.value) return '当前对话模型不支持原生工具调用，无法使用整理模式'
+    if (!canUseAgent.value) return '当前对话模型不支持工具调用，无法使用整理模式'
     return ''
   })
   const cloudGate = computed(() =>
@@ -125,6 +137,29 @@ export const useAssistantStore = defineStore('assistant', () => {
     if (!currentConversationId.value) return '新对话'
     return currentDetail.value?.conversation.title ?? '新对话'
   })
+  const currentAgentSteps = computed<AgentStepEntry[]>(() => {
+    const detail = currentDetail.value
+    const conversationId = currentConversationId.value
+    if (!detail || !conversationId || detail.conversation.id !== conversationId) return []
+    const active = activeRun.value
+    let messageId: string | null = active?.assistantMessageId ?? null
+    if (!messageId) {
+      let lastAssistant: (typeof detail.messages)[number] | null = null
+      for (let index = detail.messages.length - 1; index >= 0; index -= 1) {
+        const candidate = detail.messages[index]
+        if (candidate?.role === 'assistant') {
+          lastAssistant = candidate
+          break
+        }
+      }
+      if (!lastAssistant || lastAssistant.mode !== 'agent') return []
+      messageId = lastAssistant.id
+    }
+    return stepsByMessage.value[agentStepKey(conversationId, messageId)] ?? []
+  })
+  const currentAgentStepSummary = computed<AgentStepSummary>(() =>
+    summarizeAgentSteps(currentAgentSteps.value, activeRun.value !== null),
+  )
 
   function setActiveRun(run: ActiveChatRun) {
     activeRuns.value = { ...activeRuns.value, [run.conversationId]: run }
@@ -206,7 +241,20 @@ export const useAssistantStore = defineStore('assistant', () => {
     const matchingRun = run && run.runId === event.run_id ? run : null
     if (matchingRun) removeActiveRun(event.conversation_id, event.run_id)
 
+    const stepKey = agentStepKey(event.conversation_id, event.message_id)
+    const currentSteps = stepsByMessage.value[stepKey]
+    if (currentSteps) {
+      const finalized = finalizeAgentSteps(
+        currentSteps,
+        event.status === 'complete' ? 'done' : 'failed',
+      )
+      if (finalized !== currentSteps) {
+        stepsByMessage.value = { ...stepsByMessage.value, [stepKey]: finalized }
+      }
+    }
+
     const detail = currentDetail.value
+    let needsDetailReload = false
     if (detail?.conversation.id === event.conversation_id) {
       const message = detail.messages.find((item) => item.id === event.message_id)
       if (message) {
@@ -221,15 +269,36 @@ export const useAssistantStore = defineStore('assistant', () => {
             message.sources = [...matchingRun.sources]
           }
         }
-      } else if (!detailLoading.value) {
-        void loadDetail(event.conversation_id, { silent: true })
+        if (event.action_ids.length > 0) {
+          const knownIds = new Set(
+            (detail.actions ?? [])
+              .filter((action) => action.message_id === event.message_id)
+              .map((action) => action.id),
+          )
+          if (event.action_ids.some((actionId) => !knownIds.has(actionId))) {
+            needsDetailReload = true
+          }
+        }
+      } else {
+        needsDetailReload = true
       }
+    }
+    if (needsDetailReload && !detailLoading.value) {
+      void loadDetail(event.conversation_id, { silent: true })
     }
     void loadConversations(true)
   }
 
-  // A7 仅使用 run-started/delta/run-finished；step 事件留待操作卡片阶段消费
-  function handleStep(_event: ChatStepEvent) {}
+  function handleStep(event: ChatStepEvent) {
+    const run = activeRuns.value[event.conversation_id]
+    if (run && run.runId !== event.run_id) return
+    const key = agentStepKey(event.conversation_id, event.message_id)
+    const existing = stepsByMessage.value[key] ?? []
+    stepsByMessage.value = {
+      ...stepsByMessage.value,
+      [key]: mergeAgentStepEvent(existing, event),
+    }
+  }
 
   function ensureListeners(): Promise<void> {
     if (!listenersPromise) {
@@ -269,6 +338,28 @@ export const useAssistantStore = defineStore('assistant', () => {
     }
   }
 
+  function normalizeDetailActions(detail: ChatConversationDetail): ChatConversationDetail {
+    const allActions: ChatAction[] = []
+    const seen = new Set<string>()
+    const pushUnique = (action: ChatAction) => {
+      if (!action || typeof action.id !== 'string' || seen.has(action.id)) return
+      seen.add(action.id)
+      allActions.push(action)
+    }
+    for (const action of detail.actions ?? []) pushUnique(action)
+    for (const message of detail.messages) {
+      for (const action of message.actions ?? []) pushUnique(action)
+    }
+    return {
+      ...detail,
+      actions: allActions,
+      messages: detail.messages.map((message) => ({
+        ...message,
+        actions: allActions.filter((action) => action.message_id === message.id),
+      })),
+    }
+  }
+
   async function loadDetail(conversationId: string, options: LoadOptions = {}) {
     if (currentConversationId.value !== conversationId) return
     const token = ++detailRequestToken
@@ -277,8 +368,9 @@ export const useAssistantStore = defineStore('assistant', () => {
       detailError.value = ''
     }
     try {
-      const detail = await assistantApi.getConversation(conversationId)
+      const rawDetail = await assistantApi.getConversation(conversationId)
       if (token !== detailRequestToken || currentConversationId.value !== conversationId) return
+      const detail = normalizeDetailActions(rawDetail)
       applyActiveRunToDetail(detail, activeRuns.value[conversationId])
       currentDetail.value = detail
     } catch (error) {
@@ -294,6 +386,84 @@ export const useAssistantStore = defineStore('assistant', () => {
         detailLoading.value = false
       }
     }
+  }
+
+  function syncConversationPendingCount(conversationId: string, actions: ChatAction[]) {
+    const pendingCount = actions.filter(
+      (action) => action.conversation_id === conversationId && action.status === 'pending',
+    ).length
+    conversations.value = conversations.value.map((item) =>
+      item.id === conversationId ? { ...item, pending_action_count: pendingCount } : item,
+    )
+  }
+
+  function replaceActionInDetail(updated: ChatAction) {
+    const detail = currentDetail.value
+    if (!detail || detail.conversation.id !== updated.conversation_id) return
+    const actions = detail.actions.some((action) => action.id === updated.id)
+      ? detail.actions.map((action) => (action.id === updated.id ? updated : action))
+      : [...detail.actions, updated]
+    const messages = detail.messages.map((message) => {
+      if (message.id !== updated.message_id) return message
+      const existing = message.actions ?? []
+      const nextActions = existing.some((action) => action.id === updated.id)
+        ? existing.map((action) => (action.id === updated.id ? updated : action))
+        : [...existing, updated]
+      return { ...message, actions: nextActions }
+    })
+    currentDetail.value = { ...detail, actions, messages }
+    syncConversationPendingCount(updated.conversation_id, actions)
+  }
+
+  function setActionBusy(actionId: string, busy: boolean) {
+    const next = { ...actionBusyIds.value }
+    if (busy) next[actionId] = true
+    else delete next[actionId]
+    actionBusyIds.value = next
+  }
+
+  function clearActionInlineError(actionId: string) {
+    if (!(actionId in actionErrors.value)) return
+    const next = { ...actionErrors.value }
+    delete next[actionId]
+    actionErrors.value = next
+  }
+
+  async function runActionCommand(
+    actionId: string,
+    operation: 'apply' | 'reject' | 'undo',
+  ): Promise<boolean> {
+    const id = actionId.trim()
+    if (!id || actionBusyIds.value[id]) return false
+    setActionBusy(id, true)
+    clearActionInlineError(id)
+    try {
+      const updated =
+        operation === 'apply'
+          ? await assistantApi.applyChatAction(id)
+          : operation === 'reject'
+            ? await assistantApi.rejectChatAction(id)
+            : await assistantApi.undoChatAction(id)
+      replaceActionInDetail(updated)
+      return true
+    } catch (error) {
+      actionErrors.value = { ...actionErrors.value, [id]: parseAssistantError(error) }
+      return false
+    } finally {
+      setActionBusy(id, false)
+    }
+  }
+
+  function applyAction(actionId: string): Promise<boolean> {
+    return runActionCommand(actionId, 'apply')
+  }
+
+  function rejectAction(actionId: string): Promise<boolean> {
+    return runActionCommand(actionId, 'reject')
+  }
+
+  function undoAction(actionId: string): Promise<boolean> {
+    return runActionCommand(actionId, 'undo')
   }
 
   function reconcileSelectedProvider() {
@@ -676,7 +846,11 @@ export const useAssistantStore = defineStore('assistant', () => {
     sending,
     deletingConversationId,
     actionError,
+    actionBusyIds,
+    actionErrors,
     currentConversationTitle,
+    currentAgentSteps,
+    currentAgentStepSummary,
     mode,
     contextKnowledgePointId,
     ensureListeners,
@@ -695,5 +869,8 @@ export const useAssistantStore = defineStore('assistant', () => {
     sendMessage,
     retryMessage,
     cancelCurrentRun,
+    applyAction,
+    rejectAction,
+    undoAction,
   }
 })

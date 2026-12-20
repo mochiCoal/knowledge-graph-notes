@@ -30,11 +30,24 @@ fn map_course(row: &Row<'_>) -> rusqlite::Result<Course> {
 }
 
 /// 读取单个课程；不存在时返回 `None`。
-fn find_course(conn: &Connection, course_id: &str) -> Result<Option<Course>, String> {
+pub(crate) fn find_course(conn: &Connection, course_id: &str) -> Result<Option<Course>, String> {
     let sql = format!("{COURSE_SELECT} WHERE c.id = ?1");
     conn.query_row(&sql, [course_id], map_course)
         .optional()
         .map_err(|e| db_error("读取课程", e))
+}
+
+/// 查询全部课程（按创建时间升序）
+pub(crate) fn list_all_courses(conn: &Connection) -> Result<Vec<Course>, String> {
+    let sql = format!("{COURSE_SELECT} ORDER BY c.created_at ASC");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| db_error("读取课程列表", e))?;
+
+    stmt.query_map([], map_course)
+        .map_err(|e| db_error("读取课程列表", e))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| db_error("读取课程列表", e))
 }
 
 /// 校验并规范化课程输入（名称必填且不超过 60 字，描述不超过 500 字）。
@@ -82,15 +95,7 @@ fn ensure_name_available(
 #[tauri::command]
 pub fn list_courses(app: AppHandle) -> Result<Vec<Course>, String> {
     let conn = get_connection(&app)?;
-    let sql = format!("{COURSE_SELECT} ORDER BY c.created_at ASC");
-    let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|e| db_error("读取课程列表", e))?;
-
-    stmt.query_map([], map_course)
-        .map_err(|e| db_error("读取课程列表", e))?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| db_error("读取课程列表", e))
+    list_all_courses(&conn)
 }
 
 /// 查询单个课程（课程详情页使用）

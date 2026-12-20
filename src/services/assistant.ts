@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { invokeCommand } from './tauri'
 import type {
+  ChatAction,
   ChatConversation,
   ChatConversationDetail,
   ChatConversationSummary,
@@ -125,5 +126,17 @@ export const assistantApi = {
 
   cancelRun(runId: string): Promise<void> {
     return invokeCommand<void>('cancel_chat_run', { runId })
+  },
+
+  applyChatAction(actionId: string): Promise<ChatAction> {
+    return invokeCommand<ChatAction>('apply_chat_action', { actionId })
+  },
+
+  rejectChatAction(actionId: string): Promise<ChatAction> {
+    return invokeCommand<ChatAction>('reject_chat_action', { actionId })
+  },
+
+  undoChatAction(actionId: string): Promise<ChatAction> {
+    return invokeCommand<ChatAction>('undo_chat_action', { actionId })
   },
 }

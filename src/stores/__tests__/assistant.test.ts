@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useAssistantStore } from '@/stores/assistant'
 import type {
+  ChatAction,
   ChatConversationDetail,
   ChatConversationSummary,
   ChatDeltaEvent,
@@ -9,6 +10,7 @@ import type {
   ChatRunFinishedEvent,
   ChatRunStartedEvent,
   ChatSource,
+  ChatStepEvent,
 } from '@/types/assistant'
 import type {
   BackendSettings,
@@ -25,6 +27,9 @@ const apiMock = vi.hoisted(() => ({
   deleteConversation: vi.fn(),
   startRun: vi.fn(),
   cancelRun: vi.fn(),
+  applyChatAction: vi.fn(),
+  rejectChatAction: vi.fn(),
+  undoChatAction: vi.fn(),
 }))
 
 const ragMock = vi.hoisted(() => ({
@@ -240,6 +245,7 @@ function makeDetail(
   id: string,
   messages: ChatMessage[],
   title = `会话 ${id}`,
+  actions: ChatAction[] = [],
 ): ChatConversationDetail {
   return {
     conversation: {
@@ -250,7 +256,51 @@ function makeDetail(
       updated_at: '2026-01-02T00:00:00Z',
     },
     messages,
-    actions: [],
+    actions,
+  }
+}
+
+function makeAction(id: string, overrides: Partial<ChatAction> = {}): ChatAction {
+  return {
+    id,
+    conversation_id: 'c1',
+    message_id: 'a1',
+    action_type: 'update_note',
+    title: '改写笔记：线性表',
+    input: { note_id: 'n1', title: '线性表', content: '新正文' },
+    preview: {
+      before: { title: '线性表', content: '第一行\n第二行' },
+      after: { title: '线性表', content: '第一行\n修改后的第二行' },
+    },
+    status: 'pending',
+    result: null,
+    undo: null,
+    error_message: null,
+    created_at: '2026-12-20T00:00:00Z',
+    updated_at: '2026-12-20T00:00:00Z',
+    decided_at: null,
+    ...overrides,
+  }
+}
+
+function makeStepEvent(
+  overrides: Partial<ChatStepEvent> &
+    Pick<ChatStepEvent, 'step_index' | 'kind' | 'name' | 'status'>,
+): ChatStepEvent {
+  return {
+    run_id: 'r1',
+    conversation_id: 'c1',
+    message_id: 'a1',
+    summary: '',
+    action_id: null,
+    ...overrides,
+  }
+}
+
+async function flushAsync(): Promise<void> {
+  for (let round = 0; round < 4; round += 1) {
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
   }
 }
 
@@ -267,6 +317,9 @@ beforeEach(() => {
   apiMock.deleteConversation.mockReset().mockResolvedValue(undefined)
   apiMock.startRun.mockReset()
   apiMock.cancelRun.mockReset().mockResolvedValue(undefined)
+  apiMock.applyChatAction.mockReset()
+  apiMock.rejectChatAction.mockReset()
+  apiMock.undoChatAction.mockReset()
   ragMock.listInferenceProviders.mockReset().mockResolvedValue([])
   ragMock.getBackendSettings.mockReset().mockResolvedValue(makeSettingsView())
   ragMock.updateBackendSettings.mockReset().mockImplementation(async (patch) => {
@@ -671,6 +724,11 @@ describe('提供方选择与会话管理', () => {
         is_builtin: false,
         capabilities: { tool_calling: 'native' },
       }),
+      makeProvider({
+        id: 'p-noagent',
+        label: '不支持工具调用的模型',
+        capabilities: { tool_calling: 'none' },
+      }),
       makeProvider({ id: 'p-disabled', enabled: false }),
       makeProvider({ id: 'p-local', kind: 'local_onnx' }),
       makeProvider({ id: 'p-nochat', capabilities: { chat: false } }),
@@ -682,12 +740,15 @@ describe('提供方选择与会话管理', () => {
 
     const store = useAssistantStore()
     await store.initialize()
-    expect(store.eligibleProviders.map((item) => item.id)).toEqual(['p-ollama', 'p-cloud'])
+    expect(store.eligibleProviders.map((item) => item.id)).toEqual([
+      'p-ollama',
+      'p-cloud',
+      'p-noagent',
+    ])
     expect(store.selectedProviderId).toBe('p-ollama')
-    expect(store.canUseAgent).toBe(false)
-    expect(store.agentDisabledReason).toContain('不支持原生工具调用')
-    expect(store.setMode('agent')).toBe(false)
-    expect(store.mode).toBe('qa')
+    expect(store.canUseAgent).toBe(true)
+    expect(store.setMode('agent')).toBe(true)
+    expect(store.mode).toBe('agent')
 
     const selectError = await store.selectProvider('p-cloud')
     expect(selectError).toBeNull()
@@ -699,12 +760,25 @@ describe('提供方选择与会话管理', () => {
     expect(store.setMode('agent')).toBe(true)
     expect(store.mode).toBe('agent')
 
+    expect(await store.selectProvider('p-noagent')).toBeNull()
+    expect(store.selectedProviderId).toBe('p-noagent')
+    expect(store.canUseAgent).toBe(false)
+    expect(store.agentDisabledReason).toContain('不支持工具调用')
+    expect(store.setMode('agent')).toBe(false)
+    expect(store.mode).toBe('qa')
+
     expect(await store.selectProvider('p-disabled')).toBe('所选对话模型不可用')
-    expect(ragMock.updateBackendSettings).toHaveBeenCalledTimes(1)
+    expect(ragMock.updateBackendSettings).toHaveBeenCalledTimes(2)
+
+    expect(await store.selectProvider('p-cloud')).toBeNull()
+    expect(store.selectedProviderId).toBe('p-cloud')
+    expect(store.mode).toBe('qa')
 
     expect(await store.selectProvider('p-ollama')).toBeNull()
     expect(store.selectedProviderId).toBe('p-ollama')
-    expect(store.mode).toBe('qa')
+    expect(store.canUseAgent).toBe(true)
+    expect(store.setMode('agent')).toBe(true)
+    expect(store.mode).toBe('agent')
   })
 
   it('重命名校验并排序，删除前拦截运行中的会话', async () => {
@@ -782,5 +856,457 @@ describe('提供方选择与会话管理', () => {
     expect(store.conversations.map((item) => item.id)).toEqual(['c2'])
     expect(store.currentConversationId).toBe('c2')
     expect(store.currentDetail?.conversation.id).toBe('c2')
+  })
+})
+
+describe('整理步骤进度与动作状态', () => {
+  it('合并步骤事件并按检索/读取/提案统计摘要，run-finished 落地运行中步骤', async () => {
+    setupDefaultProviders()
+    apiMock.listConversations.mockResolvedValue([makeSummary('c1', { title: '整理会话' })])
+    apiMock.getConversation.mockImplementation(async () =>
+      makeDetail(
+        'c1',
+        [
+          makeMessage('u1', 'user', { content: '整理当前笔记' }),
+          makeMessage('a1', 'assistant', {
+            mode: 'agent',
+            content: '',
+            status: 'streaming',
+            sources: null,
+          }),
+        ],
+        '整理会话',
+      ),
+    )
+
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(listenerMock.step).toHaveLength(1)
+    const started = listenerMock.started[0]!
+    const step = listenerMock.step[0] as (event: ChatStepEvent) => void
+    const finished = listenerMock.finished[0]!
+
+    started({
+      run_id: 'r1',
+      conversation_id: 'c1',
+      user_message_id: 'u1',
+      assistant_message_id: 'a1',
+      mode: 'agent',
+      provider_id: 'p-ollama',
+      provider_label: '本地 Ollama',
+      model: 'qwen2.5:7b',
+      retrieval_status: 'ok',
+      sources: [],
+    })
+    expect(store.currentAgentSteps).toEqual([])
+    expect(store.currentAgentStepSummary.hasSteps).toBe(false)
+
+    step(
+      makeStepEvent({
+        step_index: 0,
+        kind: 'tool_call',
+        name: 'retrieve_notes',
+        status: 'running',
+        summary: '正在检索笔记',
+      }),
+    )
+    expect(store.currentAgentSteps).toHaveLength(1)
+    expect(store.currentAgentSteps[0]?.status).toBe('running')
+    expect(store.currentAgentStepSummary.working).toBe(true)
+
+    step(
+      makeStepEvent({
+        step_index: 0,
+        kind: 'tool_call',
+        name: 'retrieve_notes',
+        status: 'done',
+        summary: '检索到 2 篇相关笔记',
+      }),
+    )
+    const stepEvents: ChatStepEvent[] = [
+      makeStepEvent({
+        step_index: 1,
+        kind: 'tool_call',
+        name: 'retrieve_notes',
+        status: 'done',
+        summary: '再次检索',
+      }),
+      makeStepEvent({
+        step_index: 2,
+        kind: 'tool_result',
+        name: 'get_note',
+        status: 'done',
+        summary: '读取笔记 n1',
+      }),
+      makeStepEvent({
+        step_index: 3,
+        kind: 'tool_result',
+        name: 'get_note_by_point',
+        status: 'done',
+        summary: '读取当前焦点笔记',
+      }),
+      makeStepEvent({
+        step_index: 4,
+        kind: 'proposal',
+        name: 'propose_update_note',
+        status: 'done',
+        summary: '生成改写笔记提案',
+        action_id: 'act-1',
+      }),
+      makeStepEvent({
+        step_index: 5,
+        kind: 'proposal',
+        name: 'propose_attach_tag',
+        status: 'done',
+        summary: '同一动作重复回传',
+        action_id: 'act-1',
+      }),
+      makeStepEvent({
+        step_index: 6,
+        kind: 'proposal',
+        name: 'propose_create_relation',
+        status: 'failed',
+        summary: '提案校验失败',
+      }),
+      makeStepEvent({
+        step_index: 7,
+        kind: 'notice',
+        name: 'agent_round',
+        status: 'running',
+        summary: '继续生成',
+      }),
+    ]
+    for (const event of stepEvents) step(event)
+    step(
+      makeStepEvent({
+        run_id: 'other-run',
+        step_index: 99,
+        kind: 'notice',
+        name: 'stale',
+        status: 'done',
+        summary: '旧运行事件',
+      }),
+    )
+    step(
+      makeStepEvent({
+        conversation_id: 'c2',
+        message_id: 'a2',
+        step_index: 0,
+        kind: 'tool_call',
+        name: 'retrieve_notes',
+        status: 'done',
+        summary: '其它会话步骤',
+      }),
+    )
+
+    expect(store.currentAgentSteps).toHaveLength(8)
+    expect(store.currentAgentSteps[0]?.summary).toBe('检索到 2 篇相关笔记')
+    expect(store.currentAgentStepSummary).toEqual({
+      hasSteps: true,
+      working: true,
+      retrievalCount: 2,
+      readCount: 2,
+      proposalCount: 1,
+      label: '已检索 2 次 · 读取 2 篇 · 生成 1 项待确认操作',
+    })
+
+    finished({
+      run_id: 'r1',
+      conversation_id: 'c1',
+      message_id: 'a1',
+      status: 'complete',
+      error_code: null,
+      error_message: null,
+      action_ids: [],
+      finished_at: '2026-12-20T10:00:10Z',
+    })
+    expect(store.activeRun).toBeNull()
+    expect(store.currentAgentSteps[store.currentAgentSteps.length - 1]?.status).toBe('done')
+    expect(store.currentAgentStepSummary.working).toBe(false)
+    await flushAsync()
+  })
+
+  it('run-finished.action_ids 缺少本地动作时静默补拉详情并同步消息与待确认数', async () => {
+    setupDefaultProviders()
+    const pendingAction = makeAction('act-1')
+    apiMock.listConversations.mockResolvedValue([
+      makeSummary('c1', { title: '整理会话', pending_action_count: 1 }),
+    ])
+    const firstDetail = makeDetail(
+      'c1',
+      [
+        makeMessage('u1', 'user', { content: '整理当前笔记' }),
+        makeMessage('a1', 'assistant', {
+          mode: 'agent',
+          content: '',
+          status: 'streaming',
+          sources: null,
+        }),
+      ],
+      '整理会话',
+    )
+    const secondDetail = makeDetail(
+      'c1',
+      [
+        makeMessage('u1', 'user', { content: '整理当前笔记' }),
+        makeMessage('a1', 'assistant', {
+          mode: 'agent',
+          content: '已生成 1 项待确认操作',
+          status: 'complete',
+          sources: [],
+          actions: [],
+        }),
+      ],
+      '整理会话',
+      [pendingAction],
+    )
+    let detailCalls = 0
+    apiMock.getConversation.mockImplementation(async () => {
+      detailCalls += 1
+      return detailCalls === 1 ? clone(firstDetail) : clone(secondDetail)
+    })
+
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.currentDetail?.actions).toEqual([])
+    const started = listenerMock.started[0]!
+    const finished = listenerMock.finished[0]!
+
+    started({
+      run_id: 'r1',
+      conversation_id: 'c1',
+      user_message_id: 'u1',
+      assistant_message_id: 'a1',
+      mode: 'agent',
+      provider_id: 'p-ollama',
+      provider_label: '本地 Ollama',
+      model: 'qwen2.5:7b',
+      retrieval_status: 'ok',
+      sources: [],
+    })
+    finished({
+      run_id: 'r1',
+      conversation_id: 'c1',
+      message_id: 'a1',
+      status: 'complete',
+      error_code: null,
+      error_message: null,
+      action_ids: ['act-1'],
+      finished_at: '2026-12-20T10:00:10Z',
+    })
+    await flushAsync()
+
+    expect(apiMock.getConversation).toHaveBeenCalledTimes(2)
+    expect(store.currentDetail?.actions).toEqual([pendingAction])
+    const assistant = store.currentDetail?.messages.find((item) => item.id === 'a1')
+    expect(assistant?.status).toBe('complete')
+    expect(assistant?.actions).toEqual([pendingAction])
+    expect(store.currentAgentSteps).toEqual([])
+    expect(store.conversations[0]?.pending_action_count).toBe(1)
+  })
+
+  it('应用、撤销与拒绝以服务端返回为准，同步消息、卡片与左侧待确认计数', async () => {
+    setupDefaultProviders()
+    const act1 = makeAction('act-1')
+    const act2 = makeAction('act-2', {
+      action_type: 'create_relation',
+      title: '新建关联：线性表 → 相关知识 → 树',
+      preview: {
+        source: { id: 'kp-1', title: '线性表' },
+        target: { id: 'kp-2', title: '树' },
+        relation_type: 'related',
+        relation_label: '相关知识',
+        description: '',
+      },
+    })
+    apiMock.listConversations.mockResolvedValue([
+      makeSummary('c1', { title: '整理会话', pending_action_count: 2 }),
+    ])
+    apiMock.getConversation.mockResolvedValue(
+      makeDetail(
+        'c1',
+        [
+          makeMessage('u1', 'user', { content: '整理当前笔记' }),
+          makeMessage('a1', 'assistant', {
+            mode: 'agent',
+            content: '生成 2 项待确认操作',
+            status: 'complete',
+            sources: [],
+            actions: [clone(act1), clone(act2)],
+          }),
+        ],
+        '整理会话',
+        [clone(act1), clone(act2)],
+      ),
+    )
+
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.conversations[0]?.pending_action_count).toBe(2)
+
+    const appliedAct = {
+      ...clone(act1),
+      status: 'applied' as const,
+      result: { note_id: 'n1' },
+      decided_at: '2026-12-20T10:01:00Z',
+    }
+    let resolveApply: ((value: ChatAction) => void) | undefined
+    apiMock.applyChatAction.mockReturnValueOnce(
+      new Promise<ChatAction>((resolve) => {
+        resolveApply = resolve
+      }),
+    )
+    const applying = store.applyAction('act-1')
+    expect(store.actionBusyIds['act-1']).toBe(true)
+    expect(await store.applyAction('act-1')).toBe(false)
+    expect(apiMock.applyChatAction).toHaveBeenCalledTimes(1)
+    resolveApply?.(appliedAct)
+    await expect(applying).resolves.toBe(true)
+    expect(apiMock.applyChatAction).toHaveBeenLastCalledWith('act-1')
+    expect(store.actionBusyIds).toEqual({})
+    expect(store.actionErrors).toEqual({})
+    expect(store.currentDetail?.actions.find((item) => item.id === 'act-1')?.status).toBe('applied')
+    expect(
+      store.currentDetail?.messages.find((item) => item.id === 'a1')?.actions.find(
+        (item) => item.id === 'act-1',
+      )?.status,
+    ).toBe('applied')
+    expect(store.conversations[0]?.pending_action_count).toBe(1)
+
+    const undoneAct = {
+      ...appliedAct,
+      status: 'undone' as const,
+      updated_at: '2026-12-20T10:02:00Z',
+    }
+    apiMock.undoChatAction.mockResolvedValueOnce(undoneAct)
+    await expect(store.undoAction('act-1')).resolves.toBe(true)
+    expect(apiMock.undoChatAction).toHaveBeenLastCalledWith('act-1')
+    expect(store.currentDetail?.actions.find((item) => item.id === 'act-1')?.status).toBe('undone')
+    expect(
+      store.currentDetail?.messages.find((item) => item.id === 'a1')?.actions.find(
+        (item) => item.id === 'act-1',
+      )?.status,
+    ).toBe('undone')
+    expect(store.conversations[0]?.pending_action_count).toBe(1)
+
+    const rejectedAct = {
+      ...clone(act2),
+      status: 'rejected' as const,
+      decided_at: '2026-12-20T10:03:00Z',
+    }
+    apiMock.rejectChatAction.mockResolvedValueOnce(rejectedAct)
+    await expect(store.rejectAction('act-2')).resolves.toBe(true)
+    expect(apiMock.rejectChatAction).toHaveBeenLastCalledWith('act-2')
+    expect(store.currentDetail?.actions.find((item) => item.id === 'act-2')?.status).toBe('rejected')
+    expect(store.conversations[0]?.pending_action_count).toBe(0)
+  })
+
+  it('动作冲突时保留原状态并写入内联错误，重试成功后清除错误', async () => {
+    setupDefaultProviders()
+    const act1 = makeAction('act-1')
+    apiMock.listConversations.mockResolvedValue([
+      makeSummary('c1', { title: '整理会话', pending_action_count: 1 }),
+    ])
+    apiMock.getConversation.mockResolvedValue(
+      makeDetail(
+        'c1',
+        [
+          makeMessage('a1', 'assistant', {
+            mode: 'agent',
+            content: '待确认',
+            status: 'complete',
+            sources: [],
+            actions: [clone(act1)],
+          }),
+        ],
+        '整理会话',
+        [clone(act1)],
+      ),
+    )
+
+    const store = useAssistantStore()
+    await store.initialize()
+
+    apiMock.applyChatAction.mockRejectedValueOnce(
+      'ACTION_CONFLICT: 笔记已被修改，请重新整理',
+    )
+    await expect(store.applyAction('act-1')).resolves.toBe(false)
+    expect(store.actionBusyIds).toEqual({})
+    expect(store.actionErrors['act-1']).toEqual({
+      code: 'ACTION_CONFLICT',
+      message: '笔记已被修改，请重新整理',
+    })
+    expect(store.currentDetail?.actions[0]?.status).toBe('pending')
+    expect(
+      store.currentDetail?.messages[0]?.actions[0]?.status,
+    ).toBe('pending')
+    expect(store.conversations[0]?.pending_action_count).toBe(1)
+
+    apiMock.applyChatAction.mockResolvedValueOnce({
+      ...clone(act1),
+      status: 'applied',
+      decided_at: '2026-12-20T10:01:00Z',
+    })
+    await expect(store.applyAction('act-1')).resolves.toBe(true)
+    expect(store.actionErrors).toEqual({})
+    expect(store.currentDetail?.actions[0]?.status).toBe('applied')
+    expect(store.conversations[0]?.pending_action_count).toBe(0)
+  })
+
+  it('刷新后从 get_chat_conversation 恢复 detail.actions 并同步到消息', async () => {
+    setupDefaultProviders()
+    const pendingAction = makeAction('act-1')
+    apiMock.listConversations.mockResolvedValue([
+      makeSummary('c1', { title: '整理会话', pending_action_count: 1 }),
+    ])
+    apiMock.getConversation.mockResolvedValue(
+      makeDetail(
+        'c1',
+        [
+          makeMessage('u1', 'user', { content: '整理当前笔记' }),
+          makeMessage('a1', 'assistant', {
+            mode: 'agent',
+            content: '已生成待确认操作',
+            status: 'complete',
+            sources: [],
+            actions: [],
+          }),
+        ],
+        '整理会话',
+        [clone(pendingAction)],
+      ),
+    )
+
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.currentDetail?.actions).toEqual([pendingAction])
+    expect(store.currentDetail?.messages[1]?.actions).toEqual([pendingAction])
+    expect(store.conversations[0]?.pending_action_count).toBe(1)
+
+    apiMock.applyChatAction.mockResolvedValueOnce({
+      ...clone(pendingAction),
+      status: 'applied',
+      result: { note_id: 'n1' },
+    })
+    await expect(store.applyAction('act-1')).resolves.toBe(true)
+    expect(store.currentDetail?.messages[1]?.actions[0]?.status).toBe('applied')
+    expect(store.conversations[0]?.pending_action_count).toBe(0)
+  })
+
+  it('query 入口初始化整理模式与焦点上下文', async () => {
+    setupDefaultProviders()
+    apiMock.listConversations.mockResolvedValue([])
+
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.mode).toBe('qa')
+
+    expect(store.applyRouteQuery('agent', ' kp-1 ')).toBe(true)
+    expect(store.mode).toBe('agent')
+    expect(store.contextKnowledgePointId).toBe('kp-1')
+
+    expect(store.applyRouteQuery(null, '   ')).toBe(true)
+    expect(store.mode).toBe('agent')
+    expect(store.contextKnowledgePointId).toBeNull()
   })
 })

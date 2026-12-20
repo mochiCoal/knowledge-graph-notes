@@ -24,7 +24,7 @@ fn map_tag_summary(row: &Row<'_>) -> rusqlite::Result<TagSummary> {
 }
 
 /// 校验并规范化标签名称（去除首尾空白，不能为空且不超过 30 字）
-fn validate_tag_name(name: &str) -> Result<String, String> {
+pub(crate) fn validate_tag_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("标签名称不能为空".into());
@@ -36,7 +36,7 @@ fn validate_tag_name(name: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
-fn find_tag(conn: &Connection, tag_id: &str) -> Result<Option<Tag>, String> {
+pub(crate) fn find_tag(conn: &Connection, tag_id: &str) -> Result<Option<Tag>, String> {
     conn.query_row("SELECT id, name FROM tags WHERE id = ?1", [tag_id], map_tag)
         .optional()
         .map_err(|e| db_error("读取标签", e))
@@ -51,6 +51,17 @@ fn find_tag_by_name(conn: &Connection, name: &str) -> Result<Option<Tag>, String
     conn.query_row(
         "SELECT id, name FROM tags WHERE name = ?1 COLLATE NOCASE",
         [name],
+        map_tag,
+    )
+    .optional()
+    .map_err(|e| db_error("读取标签", e))
+}
+
+/// 按 trim 后精确名称查找标签
+pub(crate) fn find_tag_by_name_exact(conn: &Connection, name: &str) -> Result<Option<Tag>, String> {
+    conn.query_row(
+        "SELECT id, name FROM tags WHERE name = ?1 ORDER BY id ASC LIMIT 1",
+        [name.trim()],
         map_tag,
     )
     .optional()
@@ -80,7 +91,7 @@ fn ensure_name_available(
     Ok(())
 }
 
-fn list_all(conn: &Connection) -> Result<Vec<Tag>, String> {
+pub(crate) fn list_all(conn: &Connection) -> Result<Vec<Tag>, String> {
     let mut stmt = conn
         .prepare("SELECT id, name FROM tags ORDER BY name COLLATE NOCASE ASC")
         .map_err(|e| db_error("读取标签列表", e))?;
@@ -161,17 +172,21 @@ fn rename_tag(conn: &Connection, tag_id: &str, name: &str) -> Result<Tag, String
     require_tag(conn, tag_id)
 }
 
+/// 统计标签仍被多少条笔记引用
+pub(crate) fn tag_reference_count(conn: &Connection, tag_id: &str) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM note_tags WHERE tag_id = ?1",
+        [tag_id],
+        |row| row.get(0),
+    )
+    .map_err(|e| db_error("统计标签笔记", e))
+}
+
 /// 删除标签，返回被解除关联的笔记数量（笔记本身不受影响）
-fn remove_tag(conn: &Connection, tag_id: &str) -> Result<i64, String> {
+pub(crate) fn remove_tag(conn: &Connection, tag_id: &str) -> Result<i64, String> {
     require_tag(conn, tag_id)?;
 
-    let linked: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM note_tags WHERE tag_id = ?1",
-            [tag_id],
-            |row| row.get(0),
-        )
-        .map_err(|e| db_error("统计标签笔记", e))?;
+    let linked = tag_reference_count(conn, tag_id)?;
 
     conn.execute("DELETE FROM tags WHERE id = ?1", [tag_id])
         .map_err(|e| db_error("删除标签", e))?;
@@ -179,7 +194,7 @@ fn remove_tag(conn: &Connection, tag_id: &str) -> Result<i64, String> {
     Ok(linked)
 }
 
-fn tags_of_note(conn: &Connection, note_id: &str) -> Result<Vec<Tag>, String> {
+pub(crate) fn tags_of_note(conn: &Connection, note_id: &str) -> Result<Vec<Tag>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT t.id, t.name
@@ -196,7 +211,7 @@ fn tags_of_note(conn: &Connection, note_id: &str) -> Result<Vec<Tag>, String> {
         .map_err(|e| db_error("读取笔记标签", e))
 }
 
-fn attach_tag(conn: &Connection, note_id: &str, tag_id: &str) -> Result<(), String> {
+pub(crate) fn attach_tag(conn: &Connection, note_id: &str, tag_id: &str) -> Result<(), String> {
     let note_exists: i64 = conn
         .query_row("SELECT COUNT(*) FROM notes WHERE id = ?1", [note_id], |row| {
             row.get(0)
@@ -217,7 +232,42 @@ fn attach_tag(conn: &Connection, note_id: &str, tag_id: &str) -> Result<(), Stri
     Ok(())
 }
 
-fn detach_tag(conn: &Connection, note_id: &str, tag_id: &str) -> Result<(), String> {
+pub(crate) fn is_tag_attached(
+    conn: &Connection,
+    note_id: &str,
+    tag_id: &str,
+) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM note_tags WHERE note_id = ?1 AND tag_id = ?2",
+            params![note_id, tag_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("读取笔记标签", e))?;
+    Ok(count > 0)
+}
+
+/// 按精确名称复用标签，不存在时同事务创建；返回 `(标签, 是否新建)`
+pub(crate) fn resolve_tag_for_attach(
+    conn: &Connection,
+    name: &str,
+) -> Result<(Tag, bool), String> {
+    let name = validate_tag_name(name)?;
+    if let Some(existing) = find_tag_by_name_exact(conn, &name)? {
+        return Ok((existing, false));
+    }
+
+    let id = Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO tags (id, name) VALUES (?1, ?2)",
+        params![id, name],
+    )
+    .map_err(|e| db_error("创建标签", e))?;
+
+    Ok((require_tag(conn, &id)?, true))
+}
+
+pub(crate) fn detach_tag(conn: &Connection, note_id: &str, tag_id: &str) -> Result<(), String> {
     conn.execute(
         "DELETE FROM note_tags WHERE note_id = ?1 AND tag_id = ?2",
         params![note_id, tag_id],

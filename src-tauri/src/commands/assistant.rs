@@ -10,12 +10,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use tauri::{AppHandle, Manager};
 
+use crate::assistant::actions::{apply_action, reject_action, undo_action};
 use crate::assistant::service::AssistantService;
 use crate::db::{db_error, get_connection};
 use crate::models::assistant::{
     ChatAction, ChatConversation, ChatConversationDetail, ChatConversationSummary, ChatMessage,
     ChatRunOptions, ChatRunStartResult, ChatSource,
 };
+use crate::rag::indexer::IndexService;
 
 const TITLE_MAX_CHARS: usize = 60;
 const PREVIEW_MAX_CHARS: usize = 60;
@@ -269,6 +271,32 @@ pub fn rename_chat_conversation_in_conn(
         .ok_or_else(|| db_error("读取会话", "更新后会话不存在"))
 }
 
+/// `apply_chat_action` 核心：事务内复核并应用动作，返回更新后的动作行。
+pub fn apply_chat_action_in_conn(
+    conn: &Connection,
+    action_id: &str,
+    service: Option<&IndexService>,
+) -> Result<ChatAction, String> {
+    apply_action(conn, action_id, service)
+}
+
+/// `reject_chat_action` 核心：仅 `pending → rejected`，不写业务表。
+pub fn reject_chat_action_in_conn(
+    conn: &Connection,
+    action_id: &str,
+) -> Result<ChatAction, String> {
+    reject_action(conn, action_id)
+}
+
+/// `undo_chat_action` 核心：仅 `applied → undone`，按动作快照执行逆操作。
+pub fn undo_chat_action_in_conn(
+    conn: &Connection,
+    action_id: &str,
+    service: Option<&IndexService>,
+) -> Result<ChatAction, String> {
+    undo_action(conn, action_id, service)
+}
+
 fn assistant_service_from_app(app: &AppHandle) -> Result<AssistantService, String> {
     app.try_state::<AssistantService>()
         .map(|state| state.inner().clone())
@@ -322,4 +350,28 @@ pub fn start_chat_run(
 pub fn cancel_chat_run(app: AppHandle, run_id: String) -> Result<(), String> {
     let service = assistant_service_from_app(&app)?;
     service.cancel_chat_run(&run_id)
+}
+
+#[tauri::command]
+pub fn apply_chat_action(app: AppHandle, action_id: String) -> Result<ChatAction, String> {
+    let conn = get_connection(&app)?;
+    let service = app
+        .try_state::<IndexService>()
+        .map(|state| state.inner().clone());
+    apply_chat_action_in_conn(&conn, &action_id, service.as_ref())
+}
+
+#[tauri::command]
+pub fn reject_chat_action(app: AppHandle, action_id: String) -> Result<ChatAction, String> {
+    let conn = get_connection(&app)?;
+    reject_chat_action_in_conn(&conn, &action_id)
+}
+
+#[tauri::command]
+pub fn undo_chat_action(app: AppHandle, action_id: String) -> Result<ChatAction, String> {
+    let conn = get_connection(&app)?;
+    let service = app
+        .try_state::<IndexService>()
+        .map(|state| state.inner().clone());
+    undo_chat_action_in_conn(&conn, &action_id, service.as_ref())
 }

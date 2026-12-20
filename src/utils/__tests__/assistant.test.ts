@@ -8,6 +8,9 @@ import type {
   RetrievalStatusView,
 } from '@/types/rag'
 import {
+  AI_ORGANIZE_DRAFT,
+  MAX_ASSISTANT_MESSAGE_CHARS,
+  buildAssistantOrganizeRoute,
   countAssistantCharacters,
   formatAssistantRelativeTime,
   getAssistantIndexNotice,
@@ -16,6 +19,7 @@ import {
   getCloudChatGate,
   getProviderToolCallingMode,
   isChatProviderEligible,
+  parseAssistantRouteQuery,
   providerSupportsAgent,
   validateAssistantDraft,
 } from '@/utils/assistant'
@@ -162,7 +166,16 @@ describe('provider eligibility 与工具调用能力', () => {
       expect(getProviderToolCallingMode(provider)).toBe(expected)
     }
     expect(providerSupportsAgent(makeProvider({ capabilities: {} }))).toBe(true)
+    expect(providerSupportsAgent(makeProvider({ capabilities: { tool_calling: 'native' } }))).toBe(
+      true,
+    )
     expect(providerSupportsAgent(makeProvider({ capabilities: { tool_calling: 'json' } }))).toBe(
+      true,
+    )
+    expect(providerSupportsAgent(makeProvider({ capabilities: { tool_calling: 'none' } }))).toBe(
+      false,
+    )
+    expect(providerSupportsAgent(makeProvider({ capabilities: { tool_calling: 'other' } }))).toBe(
       false,
     )
   })
@@ -339,5 +352,64 @@ describe('输入校验与时间格式', () => {
     const old = new Date(2026, 10, 10, 12, 0, 0).toISOString()
     expect(formatAssistantRelativeTime(old, now)).toBe('2026-11-10')
     expect(formatAssistantRelativeTime('invalid', now)).toBe('')
+  })
+})
+
+describe('助手路由 query 解析与整理入口', () => {
+  it('解析 mode / kp / draft 并支持数组 query 与裁剪', () => {
+    expect(
+      parseAssistantRouteQuery({ mode: 'agent', kp: ' kp-1 ', draft: ' 整理当前笔记 ' }),
+    ).toEqual({
+      mode: 'agent',
+      knowledgePointId: 'kp-1',
+      draft: '整理当前笔记',
+      hasAny: true,
+    })
+
+    expect(
+      parseAssistantRouteQuery({
+        mode: ['qa', 'agent'],
+        kp: ['kp-2'],
+        draft: ['草稿'],
+      }),
+    ).toEqual({
+      mode: 'qa',
+      knowledgePointId: 'kp-2',
+      draft: '草稿',
+      hasAny: true,
+    })
+
+    expect(parseAssistantRouteQuery({})).toEqual({
+      mode: null,
+      knowledgePointId: null,
+      draft: null,
+      hasAny: false,
+    })
+  })
+
+  it('非法 mode 置空，空白 kp/draft 置空，超长草稿按字符截断', () => {
+    expect(parseAssistantRouteQuery({ mode: 'other', kp: '   ', draft: '   ' })).toEqual({
+      mode: null,
+      knowledgePointId: null,
+      draft: null,
+      hasAny: true,
+    })
+
+    const truncated = parseAssistantRouteQuery({ draft: '字'.repeat(MAX_ASSISTANT_MESSAGE_CHARS + 5) })
+    expect(truncated.draft).toHaveLength(MAX_ASSISTANT_MESSAGE_CHARS)
+    expect(truncated.hasAny).toBe(true)
+  })
+
+  it('构造 AI 整理入口路由，缺少知识点时返回 null', () => {
+    expect(buildAssistantOrganizeRoute(' kp-1 ')).toEqual({
+      path: '/assistant',
+      query: {
+        mode: 'agent',
+        kp: 'kp-1',
+        draft: AI_ORGANIZE_DRAFT,
+      },
+    })
+    expect(buildAssistantOrganizeRoute(null)).toBeNull()
+    expect(buildAssistantOrganizeRoute('   ')).toBeNull()
   })
 })

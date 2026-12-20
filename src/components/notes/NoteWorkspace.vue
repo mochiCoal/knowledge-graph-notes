@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import MarkdownImportDialog from './MarkdownImportDialog.vue'
@@ -9,6 +10,7 @@ import { exportNoteToMarkdown } from '@/services/markdownFiles'
 import { reviewApi } from '@/services/review'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
+import { buildAssistantOrganizeRoute } from '@/utils/assistant'
 import { renderMarkdown } from '@/utils/markdown'
 import {
   buildDeleteNoteConfirmDescription,
@@ -19,6 +21,7 @@ import {
 import type { EditorMode } from '@/types'
 import type { NoteReviewSummary } from '@/types/review'
 
+const router = useRouter()
 const notes = useNotesStore()
 const workspace = useWorkspaceStore()
 
@@ -210,6 +213,15 @@ async function exportNote(): Promise<void> {
   } finally {
     exporting.value = false
   }
+}
+
+async function openAiOrganize(): Promise<void> {
+  if (!hasSelection.value) return
+  const target = buildAssistantOrganizeRoute(notes.selectedPointId)
+  if (!target) return
+  fileNotice.value = null
+  await notes.flushSave()
+  await router.push(target)
 }
 
 async function onImported(pointId: string, title: string): Promise<void> {
@@ -424,6 +436,18 @@ async function confirmDelete(): Promise<void> {
           @click="exportNote"
         >
           <AppIcon name="download" :size="16" />
+        </button>
+
+        <button
+          type="button"
+          class="review-entry"
+          title="用 AI 整理当前笔记"
+          aria-label="用 AI 整理当前笔记"
+          :disabled="!hasSelection"
+          @click="openAiOrganize"
+        >
+          <AppIcon name="sparkles" :size="15" />
+          <span class="review-entry__label">AI 整理</span>
         </button>
 
         <button

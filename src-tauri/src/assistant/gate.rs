@@ -31,7 +31,7 @@ pub const CHAT_PROVIDER_UNAVAILABLE_STREAMING: &str =
 pub const CHAT_PROVIDER_UNAVAILABLE_MISSING: &str =
     "CHAT_PROVIDER_UNAVAILABLE: 默认对话模型不存在或已被删除，请重新选择提供方";
 pub const TOOL_CALLING_UNSUPPORTED_MESSAGE: &str =
-    "TOOL_CALLING_UNSUPPORTED: 当前对话模型不支持原生工具调用，请切换支持工具调用的模型";
+    "TOOL_CALLING_UNSUPPORTED: 当前对话模型不支持工具调用（需要 native 或 json），请切换支持工具调用的模型";
 
 const CHAT_PROVIDER_KINDS: [&str; 2] = ["ollama", "openai_compatible"];
 
@@ -184,6 +184,10 @@ impl ResolvedChatProvider {
     pub fn supports_native_tools(&self) -> bool {
         self.tool_calling == ToolCallingMode::Native
     }
+
+    pub fn supports_agent(&self) -> bool {
+        matches!(self.tool_calling, ToolCallingMode::Native | ToolCallingMode::Json)
+    }
 }
 
 /// 按请求 id → 默认提供方 → 唯一可用提供方的顺序解析并执行 §5.3 闸门。
@@ -211,7 +215,7 @@ pub fn resolve_chat_provider(
     };
 
     let tool_calling = capability_tool_calling(&provider.capabilities);
-    if mode == "agent" && tool_calling != ToolCallingMode::Native {
+    if mode == "agent" && !matches!(tool_calling, ToolCallingMode::Native | ToolCallingMode::Json) {
         return Err(TOOL_CALLING_UNSUPPORTED_MESSAGE.to_string());
     }
 
@@ -638,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_mode_requires_native_tool_calling_for_ollama() {
+    fn agent_mode_accepts_native_and_json_for_ollama() {
         let conn = setup_conn();
         let store = MemoryCredentialStore::new();
         let id = create_provider(&conn, "ollama", "本地 Ollama", json!({}));
@@ -655,20 +659,34 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{caps} 应允许 agent：{error}"));
             assert_eq!(resolved.tool_calling, ToolCallingMode::Native);
             assert!(resolved.supports_native_tools());
+            assert!(resolved.supports_agent());
         }
 
+        set_capabilities(&conn, &id, json!({"tool_calling": "json"}));
+        let resolved = resolve_chat_provider(&conn, &store, Some(&id), "agent")
+            .expect("tool_calling=json 应允许 agent");
+        assert_eq!(resolved.tool_calling, ToolCallingMode::Json);
+        assert!(!resolved.supports_native_tools());
+        assert!(resolved.supports_agent());
+        assert_eq!(
+            resolve_chat_provider(&conn, &store, Some(&id), "qa")
+                .expect("qa 模式不要求工具调用")
+                .tool_calling,
+            ToolCallingMode::Json
+        );
+
         for (caps, expected_mode) in [
-            (json!({"tool_calling": "json"}), ToolCallingMode::Json),
             (json!({"tool_calling": "none"}), ToolCallingMode::None),
             (json!({"tool_calling": "unknown"}), ToolCallingMode::None),
         ] {
             set_capabilities(&conn, &id, caps);
             let resolved = resolve_chat_provider(&conn, &store, Some(&id), "qa")
-                .expect("qa 模式不要求原生工具调用");
+                .expect("qa 模式不要求工具调用");
             assert_eq!(resolved.tool_calling, expected_mode);
             assert!(!resolved.supports_native_tools());
+            assert!(!resolved.supports_agent());
             let error = resolve_chat_provider(&conn, &store, Some(&id), "agent")
-                .expect_err("agent 模式要求 tool_calling == native");
+                .expect_err("agent 模式要求 tool_calling 为 native 或 json");
             assert_eq!(error, TOOL_CALLING_UNSUPPORTED_MESSAGE);
         }
     }
@@ -750,9 +768,11 @@ mod tests {
 
         set_capabilities(&conn, &id, json!({"tool_calling": "json"}));
         assert!(resolve_chat_provider(&conn, &store, Some(&id), "qa").is_ok());
-        let unsupported = resolve_chat_provider(&conn, &store, Some(&id), "agent")
-            .expect_err("agent 模式非 native 应拒绝");
-        assert_eq!(unsupported, TOOL_CALLING_UNSUPPORTED_MESSAGE);
+        let json_agent = resolve_chat_provider(&conn, &store, Some(&id), "agent")
+            .expect("agent 模式 json 工具调用兜底应通过");
+        assert_eq!(json_agent.tool_calling, ToolCallingMode::Json);
+        assert!(!json_agent.supports_native_tools());
+        assert!(json_agent.supports_agent());
         set_capabilities(&conn, &id, json!({"tool_calling": "none"}));
         let unsupported = resolve_chat_provider(&conn, &store, Some(&id), "agent")
             .expect_err("agent 模式 none 应拒绝");

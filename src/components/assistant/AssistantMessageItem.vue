@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import AssistantActionCard from '@/components/assistant/AssistantActionCard.vue'
 import AssistantSourcePanel from '@/components/assistant/AssistantSourcePanel.vue'
 import type { ChatMessage, ChatSource } from '@/types/assistant'
 import {
@@ -17,11 +18,16 @@ import { renderMarkdown } from '@/utils/markdown'
 const props = defineProps<{
   message: ChatMessage
   stopping?: boolean
+  actionBusyIds?: Record<string, boolean>
+  actionErrors?: Record<string, { code: string | null; message: string }>
 }>()
 
 const emit = defineEmits<{
   retry: [messageId: string]
   'navigate-source': [source: ChatSource]
+  'apply-action': [actionId: string]
+  'reject-action': [actionId: string]
+  'undo-action': [actionId: string]
 }>()
 
 const sourcePanelOpen = ref(false)
@@ -33,6 +39,7 @@ const isStreaming = computed(
   () => isAssistant.value && props.message.status === 'streaming',
 )
 const sources = computed(() => props.message.sources ?? [])
+const actions = computed(() => props.message.actions ?? [])
 const statusView = computed(() =>
   getAssistantMessageStatus(props.message, { stopping: props.stopping }),
 )
@@ -141,6 +148,20 @@ function onSourceNavigate(source: ChatSource) {
             :active-index="activeSourceIndex"
             @navigate="onSourceNavigate"
           />
+
+          <div v-if="actions.length > 0" class="message__actions">
+            <AssistantActionCard
+              v-for="action in actions"
+              :key="action.id"
+              :action="action"
+              :busy="Boolean(props.actionBusyIds?.[action.id])"
+              :error-message="props.actionErrors?.[action.id]?.message ?? ''"
+              :error-code="props.actionErrors?.[action.id]?.code ?? null"
+              @apply="emit('apply-action', $event)"
+              @reject="emit('reject-action', $event)"
+              @undo="emit('undo-action', $event)"
+            />
+          </div>
         </div>
       </div>
     </template>
@@ -335,6 +356,13 @@ function onSourceNavigate(source: ChatSource) {
   height: 26px;
   padding: 0 9px;
   font-size: 11.5px;
+}
+
+.message__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
 }
 
 .message-status {

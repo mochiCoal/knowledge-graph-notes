@@ -31,7 +31,7 @@ fn map_knowledge_point(row: &Row<'_>) -> rusqlite::Result<KnowledgePoint> {
 }
 
 /// 查询全部知识点（按创建时间升序，前端可按 course_id / parent_id 自行组装树）
-fn list_all(conn: &Connection) -> Result<Vec<KnowledgePoint>, String> {
+pub(crate) fn list_all(conn: &Connection) -> Result<Vec<KnowledgePoint>, String> {
     let sql = format!("{POINT_SELECT} ORDER BY created_at ASC");
     let mut stmt = conn
         .prepare(&sql)
@@ -44,7 +44,7 @@ fn list_all(conn: &Connection) -> Result<Vec<KnowledgePoint>, String> {
 }
 
 /// 查询某门课程下的全部知识点（按创建时间升序）
-fn list_by_course(conn: &Connection, course_id: &str) -> Result<Vec<KnowledgePoint>, String> {
+pub(crate) fn list_by_course(conn: &Connection, course_id: &str) -> Result<Vec<KnowledgePoint>, String> {
     let sql = format!("{POINT_SELECT} WHERE course_id = ?1 ORDER BY created_at ASC");
     let mut stmt = conn
         .prepare(&sql)
@@ -57,7 +57,7 @@ fn list_by_course(conn: &Connection, course_id: &str) -> Result<Vec<KnowledgePoi
 }
 
 /// 读取单个知识点；不存在时返回 `None`
-fn find_point(conn: &Connection, point_id: &str) -> Result<Option<KnowledgePoint>, String> {
+pub(crate) fn find_point(conn: &Connection, point_id: &str) -> Result<Option<KnowledgePoint>, String> {
     let sql = format!("{POINT_SELECT} WHERE id = ?1");
     conn.query_row(&sql, [point_id], map_knowledge_point)
         .optional()
@@ -113,7 +113,7 @@ fn count_relations(conn: &Connection, point_id: &str) -> Result<(i64, i64), Stri
 }
 
 /// 校验并规范化知识点输入（名称必填且不超过 80 字，描述不超过 1000 字）
-fn validate_point_input(title: &str, description: &str) -> Result<(String, String), String> {
+pub(crate) fn validate_point_input(title: &str, description: &str) -> Result<(String, String), String> {
     let title = title.trim();
     if title.is_empty() {
         return Err("知识点名称不能为空".into());
@@ -380,8 +380,26 @@ fn load_detail(conn: &Connection, point_id: &str) -> Result<KnowledgePointDetail
     })
 }
 
+/// 同课程同父节点下是否已存在同名知识点
+pub(crate) fn sibling_title_exists(
+    conn: &Connection,
+    course_id: &str,
+    parent_id: Option<&str>,
+    title: &str,
+) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM knowledge_points
+             WHERE course_id = ?1 AND parent_id IS ?2 AND title = ?3",
+            params![course_id, parent_id, title],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("校验知识点名称", e))?;
+    Ok(count > 0)
+}
+
 /// 新增知识点（可指定父知识点形成层级）
-fn create_point(
+pub(crate) fn create_point(
     conn: &Connection,
     course_id: &str,
     parent_id: Option<&str>,
@@ -518,6 +536,19 @@ fn move_point_to_course(
 
 /// 删除知识点及其全部后代，并统计被级联删除的笔记数量
 fn delete_point(conn: &Connection, point_id: &str) -> Result<KnowledgePointDeletion, String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| db_error("删除知识点", e))?;
+    let deletion = delete_point_in_conn(&tx, point_id)?;
+    tx.commit().map_err(|e| db_error("删除知识点", e))?;
+    Ok(deletion)
+}
+
+/// 在调用方事务中删除知识点及其全部后代（不自行开启事务）
+pub(crate) fn delete_point_in_conn(
+    conn: &Connection,
+    point_id: &str,
+) -> Result<KnowledgePointDeletion, String> {
     require_point(conn, point_id)?;
     let subtree = collect_subtree_ids(conn, point_id)?;
 
@@ -526,27 +557,38 @@ fn delete_point(conn: &Connection, point_id: &str) -> Result<KnowledgePointDelet
         deleted_notes += count_notes(conn, id)?;
     }
 
-    let tx = conn
-        .unchecked_transaction()
+    let mut stmt = conn
+        .prepare("DELETE FROM knowledge_points WHERE id = ?1")
         .map_err(|e| db_error("删除知识点", e))?;
 
-    {
-        let mut stmt = tx
-            .prepare("DELETE FROM knowledge_points WHERE id = ?1")
+    for id in &subtree {
+        stmt.execute(params![id])
             .map_err(|e| db_error("删除知识点", e))?;
-
-        for id in &subtree {
-            stmt.execute(params![id])
-                .map_err(|e| db_error("删除知识点", e))?;
-        }
     }
-
-    tx.commit().map_err(|e| db_error("删除知识点", e))?;
 
     Ok(KnowledgePointDeletion {
         deleted_points: subtree.len() as i64,
         deleted_notes,
     })
+}
+
+/// 撤销创建前置校验：知识点是否仍有子知识点、笔记或关联
+pub(crate) fn point_has_content(conn: &Connection, point_id: &str) -> Result<bool, String> {
+    let children: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM knowledge_points WHERE parent_id = ?1",
+            [point_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("统计知识点子节点", e))?;
+    if children > 0 {
+        return Ok(true);
+    }
+    if count_notes(conn, point_id)? > 0 {
+        return Ok(true);
+    }
+    let (outgoing, incoming) = count_relations(conn, point_id)?;
+    Ok(outgoing + incoming > 0)
 }
 
 /// 查询全部知识点（笔记工作区按课程 / 父节点自行组装目录）

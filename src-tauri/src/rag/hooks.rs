@@ -110,6 +110,17 @@ fn active_profile_if_auto(conn: &Connection) -> Result<Option<String>, String> {
     Ok(Some(active_profile_id))
 }
 
+pub fn wake_auto_update_after_commit(
+    conn: &Connection,
+    service: Option<&IndexService>,
+    full_scan: bool,
+) -> Result<(), String> {
+    let Some(profile_id) = active_profile_if_auto(conn)? else {
+        return Ok(());
+    };
+    schedule_auto_update(service, &profile_id, full_scan)
+}
+
 fn mark_sources_dirty(
     conn: &Connection,
     records: &[ProfileRecord],

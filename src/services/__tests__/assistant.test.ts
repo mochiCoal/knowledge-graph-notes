@@ -60,6 +60,9 @@ describe('parseAssistantError', () => {
       'CREDENTIAL_NOT_FOUND',
       'TOOL_CALLING_UNSUPPORTED',
       'AGENT_STEP_LIMIT',
+      'ACTION_NOT_FOUND',
+      'ACTION_ALREADY_DECIDED',
+      'ACTION_CONFLICT',
     ]) {
       expect(parseAssistantError(`${code}: 后端提示`)).toEqual({
         code,
@@ -122,6 +125,17 @@ describe('assistantApi 参数映射', () => {
 
     await assistantApi.cancelRun('run-1')
     expect(invokeMock).toHaveBeenLastCalledWith('cancel_chat_run', { runId: 'run-1' })
+  })
+
+  it('动作应用、拒绝与撤销命令映射 actionId', async () => {
+    await assistantApi.applyChatAction('act-1')
+    expect(invokeMock).toHaveBeenLastCalledWith('apply_chat_action', { actionId: 'act-1' })
+
+    await assistantApi.rejectChatAction('act-2')
+    expect(invokeMock).toHaveBeenLastCalledWith('reject_chat_action', { actionId: 'act-2' })
+
+    await assistantApi.undoChatAction('act-3')
+    expect(invokeMock).toHaveBeenLastCalledWith('undo_chat_action', { actionId: 'act-3' })
   })
 
   it('startRun 默认选项按 camelCase 映射', async () => {
