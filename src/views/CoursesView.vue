@@ -5,15 +5,19 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CourseFormDialog from '@/components/courses/CourseFormDialog.vue'
 import { exportCoursePackage, importCoursePackage } from '@/services/courseTransfer'
+import { reviewApi } from '@/services/review'
 import { useCoursesStore } from '@/stores/courses'
 import type { Course } from '@/types'
 import { formatDateTime } from '@/utils/format'
+import { buildCourseDeleteConfirmDescription } from '@/utils/review'
 
 const courses = useCoursesStore()
 
 const formOpen = ref(false)
 const editingCourse = ref<Course | null>(null)
 const pendingDelete = ref<Course | null>(null)
+const deleteReviewCardCount = ref(0)
+let deletePrequeryToken = 0
 const deleting = ref(false)
 const actionError = ref<string | null>(null)
 const actionNotice = ref<string | null>(null)
@@ -24,11 +28,11 @@ const deleteMessage = computed(() => {
   const target = pendingDelete.value
   if (!target) return ''
 
-  return (
+  const base =
     `确定删除「${target.name}」吗？该课程下的 ` +
     `${target.knowledge_point_count} 个知识点、${target.note_count} 条笔记，` +
     '以及相关的标签关联和知识点关联会一并删除，且无法恢复。'
-  )
+  return buildCourseDeleteConfirmDescription(base, deleteReviewCardCount.value)
 })
 
 onMounted(() => {
@@ -60,14 +64,26 @@ function clearError(): void {
   courses.dismissError()
 }
 
-function requestDelete(course: Course): void {
+async function requestDelete(course: Course): Promise<void> {
+  const token = ++deletePrequeryToken
   actionError.value = null
+  deleteReviewCardCount.value = 0
   pendingDelete.value = course
+
+  try {
+    const result = await reviewApi.listReviewCards({ courseId: course.id, limit: 1 })
+    if (token !== deletePrequeryToken || pendingDelete.value?.id !== course.id) return
+    deleteReviewCardCount.value = result.total
+  } catch {
+    // 预查失败不阻塞删除，沿用原文案
+  }
 }
 
 function cancelDelete(): void {
   if (deleting.value) return
+  deletePrequeryToken += 1
   pendingDelete.value = null
+  deleteReviewCardCount.value = 0
 }
 
 async function confirmDelete(): Promise<void> {
@@ -79,10 +95,14 @@ async function confirmDelete(): Promise<void> {
 
   try {
     await courses.deleteCourse(target.id)
+    deletePrequeryToken += 1
     pendingDelete.value = null
+    deleteReviewCardCount.value = 0
   } catch (error) {
     actionError.value = error instanceof Error ? error.message : String(error)
+    deletePrequeryToken += 1
     pendingDelete.value = null
+    deleteReviewCardCount.value = 0
   } finally {
     deleting.value = false
   }

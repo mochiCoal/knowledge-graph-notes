@@ -64,8 +64,20 @@
   - NSIS（当前用户安装，无需管理员）与 MSI（需要管理员权限）安装包
   - 安装包安装、安装后启动、数据库持久化验证通过，详见[阶段十测试报告](./docs/阶段十测试报告.md)
   - 面向用户与发布流程的文档：[用户手册](./docs/用户手册.md)、[v1.0.0 发布说明](./docs/发布说明-v1.0.0.md)
+- ✅ 云端备份（第一期 · 单设备快照备份）
+  - WebDAV 与本地同步文件夹（Folder）双提供方；SQLite `VACUUM INTO` 一致性快照、gzip + age 口令加密、密文 SHA-256 校验
+  - 系统凭据库保存 WebDAV 密码与加密口令（默认不记住口令），数据库 / 快照 / 日志 / 前端存储均无明文密钥
+  - 手动 / 设置启用 / 立即备份 / 取消；自动备份按间隔调度、内容未变化跳过、失败退避重试；按份数与保护天数清理旧快照（最新一份永不删除）
+  - 远端按设备隔离命名空间，manifest 缺失或损坏可从 `.meta.json` 重建；快照列表、删除与恢复流程（恢复前安全副本、失败回滚、其他设备警告、schema 兼容检查、恢复后暂停并重新生成设备 ID）
+  - 设置页「数据与备份」内完整云端备份面板与配置 / 快照 / 恢复弹窗；使用说明见[云端备份使用说明](./docs/云端备份使用说明.md)，验收与差异见[T12 云端备份验收记录](./docs/T12-云端备份验收记录.md)
+- ✅ 间隔重复复习（第一期 · FSRS-7，标签就地制卡）
+  - 笔记正文 `#card` 问答卡与 `#card/cloze` 挖空卡（同号合并 / 异号兄弟 / 提示），代码与行内代码豁免，畸形卡仅出诊断不阻断保存
+  - SQLite 迁移 `005_spaced_repetition.sql`：`review_settings`、`review_cards`、`review_states`、`review_logs`；保存笔记事务内自动同步卡片，旧库 / 旧备份恢复自动迁移并回填新卡
+  - `/review` 四页签：今日会话（空格翻面、1–4 评分、四档预计间隔、Again 延迟回收、撤销 5 分钟内最近一次评分）、卡片浏览 / 重建 / 孤儿清理、统计（7/30/90/365 天与 7 天预测）、设置（保留率、每日限额、日界线、Again 延迟、最大间隔）
+  - 云端快照与指纹覆盖 4 张复习表，仅评分或仅改设置也会触发新快照；课程包导出不含复习进度、导入重新生成新卡；删除笔记 / 课程 / 知识点时提示将连带删除的复习卡
+  - 使用说明见[间隔重复使用说明](./docs/间隔重复使用说明.md)，验收、性能与差异见[T14 间隔重复验收记录](./docs/T14-间隔重复验收记录.md)；所有复习数据与计算均在本机完成，不访问网络
 
-完整任务清单见 [task.md](./task.md)。
+完整任务清单见 [task.md](./task.md)，云端备份任务与验收清单见 [task_1.md](./task_1.md)。
 
 ## 本地开发
 
@@ -118,6 +130,12 @@ knowledge-graph-notes/
 │  │  │  └─ GraphDetailPanel.vue        节点详情与联动入口
 │  │  ├─ search/                全局搜索
 │  │  │  └─ GlobalSearchPalette.vue     Ctrl + K 搜索面板、分组结果与键盘导航
+│  │  ├─ review/                间隔重复复习
+│  │  │  ├─ ReviewSession.vue           复习会话、四档评分、撤销与倒计时
+│  │  │  ├─ ReviewOverviewPanel.vue     今日概览与限额/空态提示
+│  │  │  ├─ ReviewCardBrowser.vue       卡片筛选、打开笔记、重建与孤儿清理
+│  │  │  ├─ ReviewStatsPanel.vue        7/30/90/365 天统计与 7 天预测
+│  │  │  └─ ReviewSettingsPanel.vue     保留率、限额、日界线、Again 延迟与最大间隔
 │  │  └─ notes/                 笔记工作区组件
 │  │     ├─ NotesSidebar.vue        课程与知识点目录（新建入口、拖拽宽度、笔记库入口）
 │  │     ├─ KnowledgeTreeNode.vue   递归知识点树
@@ -135,6 +153,7 @@ knowledge-graph-notes/
 │  │  ├─ knowledgePoints.ts     知识点树、详情与增删改查
 │  │  ├─ notes.ts               笔记数据、草稿、自动保存与关联建议
 │  │  ├─ tags.ts                标签列表、搜索与标签笔记
+│  │  ├─ review.ts              间隔重复概览、队列、会话、设置与统计
 │  │  ├─ relations.ts           关联列表、类型、建议与增删改查
 │  │  ├─ graph.ts               图谱课程树、筛选、布局与选中状态
 │  │  └─ workspace.ts           笔记页布局偏好（宽度、面板、视图模式）
@@ -148,6 +167,7 @@ knowledge-graph-notes/
 │  │  ├─ dashboard.ts           首页统计、最近笔记与最近知识点 API
 │  │  ├─ search.ts              全局搜索 API
 │  │  ├─ database.ts            数据库信息、备份 / 恢复与系统文件对话框
+│  │  ├─ review.ts              间隔重复命令封装与错误解析
 │  │  ├─ markdownFiles.ts       系统文件选择框与 Markdown 导出封装
 │  │  └─ theme.ts               主题读取、解析、持久化
 │  ├─ utils/                    Markdown 渲染、时间 / 字数 / 文件大小格式化、图谱布局算法
@@ -158,7 +178,10 @@ knowledge-graph-notes/
 │  └─ main.ts
 ├─ src-tauri/                   后端
 │  ├─ src/
-│  │  ├─ commands/              命令层：course / knowledge_point / note / tag / relation / dashboard / search / backup
+│  │  ├─ commands/              命令层：course / knowledge_point / note / tag / relation / dashboard / search / backup / cloud_backup / review
+│  │  ├─ review/                制卡解析、身份同步与孤儿、FSRS-7 调度、队列限额、统计
+│  │  ├─ backup/                数据库备份 / 恢复管线与安全副本
+│  │  ├─ cloud_backup/          云端快照、加密、WebDAV / Folder 远端与恢复
 │  │  ├─ models/                数据模型：与表结构一一对应
 │  │  ├─ db/mod.rs              SQLite 连接、迁移执行与表数据量统计
 │  │  ├─ text.rs                摘要、字符统计与搜索片段
@@ -167,6 +190,9 @@ knowledge-graph-notes/
 │  │  └─ main.rs
 │  ├─ migrations/001_initial.sql
 │  ├─ migrations/002_relations.sql
+│  ├─ migrations/003_rag_backend.sql
+│  ├─ migrations/004_cloud_backup.sql
+│  ├─ migrations/005_spaced_repetition.sql
 │  ├─ capabilities/default.json
 │  └─ tauri.conf.json
 ├─ public/
@@ -347,11 +373,12 @@ Markdown 由已安装的 markdown-it 渲染（禁用内联 HTML），标题、�
 - 备份：系统保存对话框选择位置后，Rust 端用 `VACUUM INTO` 写入同目录临时文件，校验通过后再替换目标文件（目标已存在时覆盖），返回实际路径与大小；
 - 恢复：系统打开对话框选择 `.db / .sqlite / .sqlite3` 文件，Rust 端依次校验 SQLite 文件头、`PRAGMA quick_check` 与六张业务表是否存在；通过后先在数据库同目录生成 `knowledge_graph-before-restore-<时间>.db` 安全副本，再替换当前数据库并重放幂等迁移，最后返回恢复后的数据库信息与安全副本路径；
 - 恢复成功后界面提示结果并自动重新加载应用，确保所有页面读取恢复后的数据；恢复失败会尽量回滚到恢复前的安全副本；
+- 「云端备份」面板（默认关闭）：支持配置 WebDAV / 本地同步文件夹、测试连接、加密口令（至少 12 位，默认不记住）、自动备份启用 / 暂停、立即备份与取消、旧快照保留策略、按设备分组的快照列表、恢复（未记住口令时临时输入、恢复前安全副本、失败回滚）与删除快照；凭据与口令只存本机系统凭据库，不写入数据库、日志或前端存储；完整步骤见[云端备份使用说明](./docs/云端备份使用说明.md)；
 - 「全局搜索」卡片提供 Ctrl + K 快捷键说明与打开入口；「关于」展示应用名称、版本、开发阶段、技术栈与数据存储方式。
 
 ## 后端命令
 
-为支撑各模块的真实数据读写，当前注册的命令如下（数据库结构由 `001_initial.sql` + `002_relations.sql` 两个迁移维护）：
+为支撑各模块的真实数据读写，当前注册的命令如下（数据库结构由 `001_initial.sql`～`005_spaced_repetition.sql` 五个幂等迁移维护）：
 
 | 模块 | 命令 |
 | --- | --- |
@@ -365,15 +392,17 @@ Markdown 由已安装的 markdown-it 渲染（禁用内联 HTML），标题、�
 | 首页 | `get_dashboard_overview` |
 | 全局搜索 | `global_search` |
 | 数据库 | `get_database_info` / `backup_database` / `restore_database` |
+| 云端备份 | `get_cloud_backup_config` / `save_cloud_backup_config` / `delete_cloud_backup_config` / `set_cloud_backup_secret` / `clear_cloud_backup_secret` / `get_cloud_backup_status` / `test_cloud_backup_connection` / `run_cloud_backup_now` / `cancel_cloud_backup` / `list_remote_cloud_backups` / `restore_from_cloud_backup` / `delete_remote_cloud_backup` |
+| 间隔重复 | `preview_note_cards` / `get_note_review_summary` / `get_review_overview` / `get_review_queue` / `preview_review` / `submit_review` / `get_review_settings` / `update_review_settings` / `list_review_cards` / `resync_review_cards` / `purge_orphaned_review_cards` / `get_review_stats` / `undo_last_review` |
 
-课程、知识点、笔记、标签与关联命令均具备完整 CRUD、后端校验与所需的事务 / 约束处理。知识图谱复用 `get_knowledge_point_tree`、`list_relation_details_by_course` 与 `list_relation_types`；首页与全局搜索复用现有业务表，通过聚合查询与共享的文本 / 层级路径工具实现；数据库备份与恢复使用 rusqlite 连接与标准文件操作完成。阶段八未新增数据库迁移。
+课程、知识点、笔记、标签与关联命令均具备完整 CRUD、后端校验与所需的事务 / 约束处理。知识图谱复用 `get_knowledge_point_tree`、`list_relation_details_by_course` 与 `list_relation_types`；首页与全局搜索复用现有业务表，通过聚合查询与共享的文本 / 层级路径工具实现；数据库备份与恢复使用 rusqlite 连接与标准文件操作完成。云端备份的快照、加密、远端存储与恢复命令由独立 `cloud_backup` 模块实现，默认关闭且未配置时不发起任何云端请求。
 
 > Markdown 导入 / 导出使用 `tauri-plugin-dialog` 调用系统文件选择框，权限为 `src-tauri/capabilities/default.json` 中的 `dialog:default`；文件读写本身由 Rust 命令完成，不依赖前端文件系统插件。
 
 ## 数据库
 
 - 位置：Tauri `app_data_dir()` 下的 `knowledge_graph.db`（Windows 一般为 `%APPDATA%\<应用标识>\knowledge_graph.db`）。
-- 启动时由 `db::initialize_database()` 按顺序执行 `migrations/001_initial.sql` 与 `migrations/002_relations.sql`，并开启外键约束；迁移均使用 `IF NOT EXISTS` / `INSERT OR IGNORE`，可安全重放。
+- 启动时由 `db::initialize_database()` 按顺序执行 `migrations/001_initial.sql`～`migrations/005_spaced_repetition.sql`，并开启外键约束；迁移均使用 `IF NOT EXISTS` / `INSERT OR IGNORE`，可安全重放；初始化完成后按幂等标记 `review.backfill_v1` 为旧笔记回填复习卡片，恢复旧备份时同样自动迁移与回填。
 - `knowledge_relations` 通过 `CHECK (source_id <> target_id)` 与 `UNIQUE (source_id, target_id, relation_type)` 在数据库层阻止自关联和重复关联；`relation_types` 维护类型名称、颜色、是否有向；`relation_suggestions` 以无序知识点对唯一保存建议状态（pending / accepted / rejected）。
 - 设置页的备份使用 SQLite `VACUUM INTO` 生成一致的数据库副本；恢复前会在数据库同目录保留 `knowledge_graph-before-restore-*.db` 安全副本，恢复文件名与路径由用户通过系统对话框选择。
 - 时间字段统一以 ISO 8601 字符串存储；前端 `types` 中的字段名与表结构、Rust serde 输出保持一致（snake_case）。

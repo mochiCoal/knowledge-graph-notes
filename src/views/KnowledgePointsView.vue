@@ -8,8 +8,10 @@ import KnowledgePointDetailPanel from '@/components/knowledge/KnowledgePointDeta
 import KnowledgePointFormDialog from '@/components/knowledge/KnowledgePointFormDialog.vue'
 import KnowledgePointTree from '@/components/knowledge/KnowledgePointTree.vue'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
+import { reviewApi } from '@/services/review'
 import { useKnowledgePointsStore } from '@/stores/knowledgePoints'
 import type { KnowledgePoint, KnowledgePointDetail, KnowledgePointNode } from '@/types'
+import { buildKnowledgePointDeleteConfirmDescription } from '@/utils/review'
 
 const props = defineProps<{
   /** 由路由参数 courseId 注入（可选，用于从课程详情页直接进入某门课程） */
@@ -26,6 +28,8 @@ const formParentId = ref<string | null>(null)
 
 const pendingDelete = ref<KnowledgePointNode | null>(null)
 const deleteDetail = ref<KnowledgePointDetail | null>(null)
+const deleteReviewCardCount = ref(0)
+let deletePrequeryToken = 0
 const deleting = ref(false)
 const hierarchyBusy = ref(false)
 const courseBusy = ref(false)
@@ -55,7 +59,10 @@ const deleteMessage = computed(() => {
     ? `其下的 ${extras.join('、')}以及相关知识点关联会一并删除，`
     : '相关知识点关联会一并删除，'
 
-  return `确定删除「${node.title}」吗？${body}且无法恢复。`
+  return buildKnowledgePointDeleteConfirmDescription(
+    `确定删除「${node.title}」吗？${body}且无法恢复。`,
+    deleteReviewCardCount.value,
+  )
 })
 
 onMounted(async () => {
@@ -127,22 +134,36 @@ function onSaved(point: KnowledgePoint): void {
 }
 
 async function requestDelete(node: KnowledgePointNode): Promise<void> {
+  const token = ++deletePrequeryToken
   actionError.value = null
   notice.value = null
   pendingDelete.value = node
   deleteDetail.value = null
+  deleteReviewCardCount.value = 0
 
   try {
     deleteDetail.value = await knowledgePointsApi.detail(node.id)
   } catch {
     // 详情获取失败时使用节点自身统计生成简化提示
   }
+
+  if (token !== deletePrequeryToken || pendingDelete.value?.id !== node.id) return
+
+  try {
+    const result = await reviewApi.listReviewCards({ knowledgePointId: node.id, limit: 1 })
+    if (token !== deletePrequeryToken || pendingDelete.value?.id !== node.id) return
+    deleteReviewCardCount.value = result.total
+  } catch {
+    // 预查失败不阻塞删除，沿用原文案
+  }
 }
 
 function cancelDelete(): void {
   if (deleting.value) return
+  deletePrequeryToken += 1
   pendingDelete.value = null
   deleteDetail.value = null
+  deleteReviewCardCount.value = 0
 }
 
 async function confirmDelete(): Promise<void> {
@@ -153,6 +174,8 @@ async function confirmDelete(): Promise<void> {
   actionError.value = null
 
   try {
+    deletePrequeryToken += 1
+    deleteReviewCardCount.value = 0
     const result = await store.deletePoint(target.id)
     actionError.value = null
     notice.value =
@@ -163,8 +186,10 @@ async function confirmDelete(): Promise<void> {
     actionError.value = errorText(error)
   } finally {
     deleting.value = false
+    deletePrequeryToken += 1
     pendingDelete.value = null
     deleteDetail.value = null
+    deleteReviewCardCount.value = 0
   }
 }
 

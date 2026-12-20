@@ -4203,6 +4203,8 @@ mod tests {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
         conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
             .expect("初始化数据库失败");
+        conn.execute_batch(include_str!("../../migrations/005_spaced_repetition.sql"))
+            .expect("初始化复习表失败");
         conn.execute_batch(
             "
             INSERT INTO courses (id, name, description, created_at, updated_at)

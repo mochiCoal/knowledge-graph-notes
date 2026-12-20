@@ -1,0 +1,226 @@
+<script setup lang="ts">
+import AppIcon from '@/components/common/AppIcon.vue'
+import AssistantProviderSelect from '@/components/assistant/AssistantProviderSelect.vue'
+import type { ChatMode } from '@/types/assistant'
+import type { InferenceProvider } from '@/types/rag'
+
+const props = defineProps<{
+  title: string
+  mode: ChatMode
+  canUseAgent: boolean
+  agentDisabledReason?: string
+  agentHint?: string
+  providers: InferenceProvider[]
+  selectedProviderId: string | null
+  providersLoading?: boolean
+  savingProvider?: boolean
+  contextKnowledgePointId?: string | null
+}>()
+
+defineEmits<{
+  'toggle-conversations': []
+  'mode-change': [mode: ChatMode]
+  'provider-change': [providerId: string]
+}>()
+</script>
+
+<template>
+  <header class="assistant-topbar">
+    <div class="assistant-topbar__left">
+      <button
+        class="icon-button assistant-topbar__mobile-toggle"
+        type="button"
+        title="会话列表"
+        aria-label="显示会话列表"
+        @click="$emit('toggle-conversations')"
+      >
+        <AppIcon name="panel-left" :size="18" />
+      </button>
+      <div class="assistant-topbar__title-wrap">
+        <h1 class="assistant-topbar__title" :title="props.title">{{ props.title }}</h1>
+        <span
+          v-if="props.contextKnowledgePointId"
+          class="assistant-topbar__context"
+          :title="`已带入知识点：${props.contextKnowledgePointId}`"
+        >
+          <AppIcon name="link" :size="12" />
+          <span>已带入当前知识点</span>
+        </span>
+      </div>
+    </div>
+
+    <div class="assistant-topbar__right">
+      <div class="mode-switch" role="group" aria-label="对话模式">
+        <button
+          type="button"
+          class="mode-switch__btn"
+          :class="{ 'is-active': props.mode === 'qa' }"
+          :aria-pressed="props.mode === 'qa'"
+          @click="$emit('mode-change', 'qa')"
+        >
+          问答
+        </button>
+        <button
+          type="button"
+          class="mode-switch__btn"
+          :class="{ 'is-active': props.mode === 'agent' }"
+          :aria-pressed="props.mode === 'agent'"
+          :disabled="!props.canUseAgent"
+          :title="props.agentDisabledReason || '整理当前笔记与知识点'"
+          @click="$emit('mode-change', 'agent')"
+        >
+          整理
+        </button>
+      </div>
+
+      <AssistantProviderSelect
+        :model-value="props.selectedProviderId"
+        :providers="props.providers"
+        :loading="props.providersLoading"
+        :saving="props.savingProvider"
+        @update:model-value="$emit('provider-change', $event)"
+      />
+    </div>
+
+    <p v-if="props.agentHint" class="assistant-topbar__hint" role="note">
+      <AppIcon name="alert" :size="13" />
+      <span>{{ props.agentHint }}</span>
+    </p>
+  </header>
+</template>
+
+<style scoped>
+.assistant-topbar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.assistant-topbar__left {
+  display: flex;
+  flex: 1 1 180px;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+}
+
+.assistant-topbar__mobile-toggle {
+  display: none;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+}
+
+.assistant-topbar__title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.assistant-topbar__title {
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-topbar__context {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--color-accent);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.assistant-topbar__right {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.mode-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.mode-switch__btn {
+  height: 26px;
+  padding: 0 11px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.mode-switch__btn:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.mode-switch__btn.is-active {
+  color: var(--color-text);
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  box-shadow: var(--shadow-sm);
+}
+
+.mode-switch__btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.assistant-topbar__hint {
+  display: flex;
+  flex: 1 1 100%;
+  gap: 5px;
+  align-items: center;
+  margin: 0;
+  color: var(--color-warning);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+@media (max-width: 960px) {
+  .assistant-topbar__mobile-toggle {
+    display: grid;
+  }
+}
+
+@media (max-width: 620px) {
+  .assistant-topbar {
+    padding: 10px 12px;
+  }
+
+  .assistant-topbar__right {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+}
+</style>

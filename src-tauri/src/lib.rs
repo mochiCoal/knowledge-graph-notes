@@ -1,8 +1,13 @@
+mod assistant;
+mod backup;
+mod cloud_backup;
 mod commands;
 mod db;
 mod models;
 mod point_path;
 pub mod rag;
+#[allow(dead_code)] // 复习模块在 T3/T7 逐步接入
+mod review;
 mod text;
 
 use std::sync::Arc;
@@ -10,7 +15,7 @@ use std::sync::Arc;
 use tauri::Manager;
 
 use rag::cloud_embedding::UreqCloudHttpTransport;
-use rag::credentials::SystemCredentialStore;
+use rag::credentials::{CredentialStore, SystemCredentialStore};
 use rag::embedding::EmbeddingEngineRegistry;
 use rag::indexer::{IndexService, TauriEventSink};
 
@@ -21,7 +26,7 @@ fn greet(name: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -36,11 +41,22 @@ pub fn run() {
                 app_data_dir.as_deref(),
                 Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))),
             );
+            let credential_store: Arc<dyn CredentialStore> =
+                Arc::new(SystemCredentialStore::new());
             let registry = Arc::new(
                 EmbeddingEngineRegistry::new(resource_dir, app_data_dir).with_cloud(
-                    Arc::new(SystemCredentialStore::new()),
+                    Arc::clone(&credential_store),
                     Arc::new(UreqCloudHttpTransport::new()),
                 ),
+            );
+            let assistant_service = assistant::service::AssistantService::new(
+                db_path.clone(),
+                Arc::clone(&registry),
+                credential_store,
+                Arc::new(assistant::transport::UreqChatTransport::new()),
+                Arc::new(assistant::service::TauriAssistantEventSink::new(
+                    app.handle().clone(),
+                )),
             );
             let sink = Arc::new(TauriEventSink::new(app.handle().clone()));
             let service =
@@ -50,11 +66,26 @@ pub fn run() {
                 .map_err(std::io::Error::other)?;
             let _ = service.auto_increment_after_startup();
             app.manage(service);
+            app.manage(assistant_service);
+
+            let cloud_backup_service =
+                commands::cloud_backup::initialize_cloud_backup_service(app.handle())
+                    .map_err(std::io::Error::other)?;
+            let scheduler_handle =
+                cloud_backup::scheduler::SchedulerHandle::spawn(cloud_backup_service.clone());
+            app.manage(cloud_backup_service);
+            app.manage(scheduler_handle);
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            commands::assistant::list_chat_conversations,
+            commands::assistant::get_chat_conversation,
+            commands::assistant::rename_chat_conversation,
+            commands::assistant::delete_chat_conversation,
+            commands::assistant::start_chat_run,
+            commands::assistant::cancel_chat_run,
             commands::course::list_courses,
             commands::course::get_course,
             commands::course::create_course,
@@ -107,6 +138,18 @@ pub fn run() {
             commands::backup::get_database_info,
             commands::backup::backup_database,
             commands::backup::restore_database,
+            commands::cloud_backup::get_cloud_backup_config,
+            commands::cloud_backup::save_cloud_backup_config,
+            commands::cloud_backup::delete_cloud_backup_config,
+            commands::cloud_backup::set_cloud_backup_secret,
+            commands::cloud_backup::clear_cloud_backup_secret,
+            commands::cloud_backup::get_cloud_backup_status,
+            commands::cloud_backup::test_cloud_backup_connection,
+            commands::cloud_backup::run_cloud_backup_now,
+            commands::cloud_backup::cancel_cloud_backup,
+            commands::cloud_backup::list_remote_cloud_backups,
+            commands::cloud_backup::restore_from_cloud_backup,
+            commands::cloud_backup::delete_remote_cloud_backup,
             commands::rag::get_backend_settings,
             commands::rag::update_backend_settings,
             commands::rag::grant_cloud_consent,
@@ -128,7 +171,33 @@ pub fn run() {
             commands::rag::get_index_status,
             commands::rag::query_index,
             commands::rag::query_retrieval,
+            commands::review::preview_note_cards,
+            commands::review::get_note_review_summary,
+            commands::review::get_review_overview,
+            commands::review::get_review_queue,
+            commands::review::preview_review,
+            commands::review::submit_review,
+            commands::review::get_review_settings,
+            commands::review::update_review_settings,
+            commands::review::list_review_cards,
+            commands::review::resync_review_cards,
+            commands::review::purge_orphaned_review_cards,
+            commands::review::get_review_stats,
+            commands::review::undo_last_review,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if matches!(
+            event,
+            tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+        ) {
+            if let Some(scheduler) =
+                app_handle.try_state::<cloud_backup::scheduler::SchedulerHandle>()
+            {
+                scheduler.stop();
+            }
+        }
+    });
 }

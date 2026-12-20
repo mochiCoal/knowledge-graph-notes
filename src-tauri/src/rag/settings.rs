@@ -300,6 +300,7 @@ fn apply_privacy_patch(
 }
 
 fn apply_chat_patch(
+    conn: &Connection,
     value: &Value,
     next: &mut BackendSettings,
     updates: &mut Vec<(&'static str, Value)>,
@@ -328,7 +329,51 @@ fn apply_chat_patch(
                 next.chat.cloud_enabled = enabled;
                 updates.push(("chat.cloud_enabled", json!(enabled)));
             }
-            "default_provider_id" | "routing" | "allow_cloud_fallback" => {
+            "default_provider_id" => {
+                let normalized = match field_value {
+                    Value::Null => None,
+                    Value::String(raw) => {
+                        let id = raw.trim();
+                        if id.is_empty() {
+                            return Err(validation_error(
+                                "设置项 chat.default_provider_id 不能为空字符串",
+                            ));
+                        }
+                        let provider =
+                            crate::rag::providers::get_inference_provider(conn, id)?.ok_or_else(
+                                || {
+                                    validation_error(format!(
+                                        "设置项 chat.default_provider_id 指定的推理配置不存在：{id}"
+                                    ))
+                                },
+                            )?;
+                        if provider.kind == "local_onnx" {
+                            return Err(validation_error(
+                                "设置项 chat.default_provider_id 不能使用 local_onnx 提供方，该类型不支持对话",
+                            ));
+                        }
+                        if !provider.enabled {
+                            return Err(validation_error(format!(
+                                "设置项 chat.default_provider_id 指定的推理配置未启用：{id}"
+                            )));
+                        }
+                        if !crate::assistant::gate::provider_is_chatable(&provider) {
+                            return Err(validation_error(format!(
+                                "设置项 chat.default_provider_id 指定的推理配置不支持对话：{id}"
+                            )));
+                        }
+                        Some(provider.id)
+                    }
+                    _ => {
+                        return Err(validation_error(
+                            "设置项 chat.default_provider_id 必须是提供方 id 字符串或 null",
+                        ));
+                    }
+                };
+                next.chat.default_provider_id = normalized.clone();
+                updates.push(("chat.default_provider_id", json!(normalized)));
+            }
+            "routing" | "allow_cloud_fallback" => {
                 return Err(future_setting_error(&format!("chat.{key}")));
             }
             unknown => {
@@ -551,7 +596,7 @@ pub fn update_backend_settings(
             "embedding" => apply_embedding_patch(section_value, &mut next, &mut updates)?,
             "index" => apply_index_patch(section_value, &mut next, &mut updates)?,
             "retrieval" => apply_retrieval_patch(section_value, &mut next, &mut updates)?,
-            "chat" => apply_chat_patch(section_value, &mut next, &mut updates)?,
+            "chat" => apply_chat_patch(conn, section_value, &mut next, &mut updates)?,
             "privacy" => apply_privacy_patch(conn, section_value, &mut next, &mut updates)?,
             "usage" => reject_future_section("usage", section_value, &["retention_days"])?,
             unknown => {
@@ -779,7 +824,6 @@ mod tests {
         );
 
         let future_patches = [
-            json!({ "chat": { "default_provider_id": "p1" } }),
             json!({ "chat": { "routing": "manual" } }),
             json!({ "chat": { "allow_cloud_fallback": true } }),
             json!({ "usage": { "retention_days": 30 } }),
@@ -1161,5 +1205,216 @@ mod tests {
             get_backend_settings(&conn).unwrap().privacy.local_only_course_ids,
             vec!["c1"]
         );
+    }
+
+    fn insert_chat_provider(conn: &Connection, kind: &str, capabilities: Value) -> String {
+        use crate::models::rag::UpsertInferenceProviderInput;
+        use crate::rag::providers::upsert_inference_provider;
+
+        let is_cloud = kind == "openai_compatible";
+        upsert_inference_provider(
+            conn,
+            &UpsertInferenceProviderInput {
+                id: None,
+                kind: kind.to_string(),
+                label: format!("测试-{kind}"),
+                base_url: if is_cloud {
+                    "https://api.example.invalid/v1".to_string()
+                } else {
+                    "http://127.0.0.1:11434".to_string()
+                },
+                model: "chat-model".to_string(),
+                api_key_ref: is_cloud.then(|| "kgn:provider:settings-test".to_string()),
+                timeout_ms: None,
+                capabilities: Some(capabilities),
+            },
+        )
+        .expect("创建测试推理配置失败")
+        .id
+    }
+
+    #[test]
+    fn chat_default_provider_id_accepts_null_and_valid_providers() {
+        let mut conn = setup();
+        let ollama = insert_chat_provider(&conn, "ollama", json!({}));
+        let updated = update_backend_settings(
+            &mut conn,
+            &json!({
+                "embedding": { "auto_update": false },
+                "chat": { "default_provider_id": format!("  {ollama}  ") }
+            }),
+        )
+        .expect("合法默认提供方应写入");
+        assert_eq!(updated.chat.default_provider_id.as_deref(), Some(ollama.as_str()));
+        assert!(!updated.embedding.auto_update);
+        assert_eq!(
+            raw_value(&conn, "chat.default_provider_id"),
+            json!(ollama).to_string()
+        );
+        assert_eq!(raw_value(&conn, "embedding.auto_update"), "false");
+
+        let non_bool_chat = insert_chat_provider(&conn, "ollama", json!({ "chat": "false" }));
+        let updated = update_backend_settings(
+            &mut conn,
+            &json!({ "chat": { "default_provider_id": non_bool_chat } }),
+        )
+        .expect("非布尔 chat 能力按缺省 true，应可设为默认");
+        assert_eq!(
+            updated.chat.default_provider_id.as_deref(),
+            Some(non_bool_chat.as_str())
+        );
+
+        let cloud = insert_chat_provider(&conn, "openai_compatible", json!({}));
+        let updated = update_backend_settings(
+            &mut conn,
+            &json!({ "chat": { "default_provider_id": cloud } }),
+        )
+        .expect("可对话的云端提供方无需先授权即可设为默认");
+        assert_eq!(updated.chat.default_provider_id.as_deref(), Some(cloud.as_str()));
+        assert!(!updated.chat.cloud_enabled);
+        assert!(updated.privacy.cloud_consent_at.is_none());
+
+        let cleared = update_backend_settings(
+            &mut conn,
+            &json!({ "chat": { "default_provider_id": null } }),
+        )
+        .expect("null 应清空默认提供方");
+        assert!(cleared.chat.default_provider_id.is_none());
+        assert_eq!(raw_value(&conn, "chat.default_provider_id"), "null");
+        assert_eq!(
+            get_backend_settings(&conn).expect("读取设置失败").chat.default_provider_id,
+            None
+        );
+    }
+
+    #[test]
+    fn chat_default_provider_id_rejects_invalid_values_atomically() {
+        let mut conn = setup();
+        let valid = insert_chat_provider(&conn, "ollama", json!({}));
+        let disabled = insert_chat_provider(&conn, "ollama", json!({}));
+        conn.execute(
+            "UPDATE inference_providers SET enabled = 0 WHERE id = ?1",
+            [&disabled],
+        )
+        .expect("禁用提供方失败");
+        let non_chat = insert_chat_provider(&conn, "ollama", json!({ "chat": false }));
+        let before = get_backend_settings(&conn).expect("读取设置失败");
+
+        let invalid_values = [
+            json!("missing-provider"),
+            json!(""),
+            json!("   "),
+            json!(123),
+            json!(true),
+            json!(["provider"]),
+            json!({ "id": "provider" }),
+            json!(disabled),
+            json!(non_chat),
+            json!(crate::rag::providers::BUILTIN_LOCAL_ONNX_ID),
+        ];
+        for value in invalid_values {
+            let error = update_backend_settings(
+                &mut conn,
+                &json!({ "chat": { "default_provider_id": value } }),
+            )
+            .expect_err(&format!("非法默认提供方应被拒绝：{value}"));
+            assert!(error.starts_with("VALIDATION_FAILED:"), "{value}: {error}");
+        }
+        assert_eq!(
+            get_backend_settings(&conn).expect("读取设置失败"),
+            before,
+            "非法值不应写入默认提供方"
+        );
+
+        let atomic_patches = [
+            json!({
+                "embedding": { "auto_update": false },
+                "chat": { "default_provider_id": "missing-provider" }
+            }),
+            json!({
+                "chat": { "default_provider_id": valid, "routing": "manual" }
+            }),
+            json!({
+                "chat": { "cloud_enabled": false, "default_provider_id": 5 }
+            }),
+            json!({
+                "index": { "batch_size": 32 },
+                "chat": { "default_provider_id": disabled }
+            }),
+        ];
+        for patch in atomic_patches {
+            let error = update_backend_settings(&mut conn, &patch)
+                .expect_err(&format!("含非法字段的补丁应整包拒绝：{patch}"));
+            assert!(error.starts_with("VALIDATION_FAILED:"), "{patch}: {error}");
+        }
+        assert_eq!(
+            get_backend_settings(&conn).expect("读取设置失败"),
+            before,
+            "整包拒绝时不得留下部分写入"
+        );
+        assert_eq!(raw_value(&conn, "embedding.auto_update"), "true");
+        assert_eq!(raw_value(&conn, "index.batch_size"), "16");
+        assert_eq!(raw_value(&conn, "chat.default_provider_id"), "null");
+
+        update_backend_settings(
+            &mut conn,
+            &json!({ "chat": { "default_provider_id": valid } }),
+        )
+        .expect("写入合法默认提供方失败");
+        let error = update_backend_settings(
+            &mut conn,
+            &json!({
+                "embedding": { "auto_update": false },
+                "chat": {
+                    "default_provider_id": null,
+                    "allow_cloud_fallback": true
+                }
+            }),
+        )
+        .expect_err("后续阶段字段应导致整包拒绝");
+        assert!(error.contains("chat.allow_cloud_fallback"), "{error}");
+        let after = get_backend_settings(&conn).expect("读取设置失败");
+        assert_eq!(after.chat.default_provider_id.as_deref(), Some(valid.as_str()));
+        assert!(after.embedding.auto_update);
+    }
+
+    #[test]
+    fn chat_routing_and_allow_cloud_fallback_remain_future_settings() {
+        let mut conn = setup();
+        let valid = insert_chat_provider(&conn, "ollama", json!({}));
+        let before = get_backend_settings(&conn).expect("读取设置失败");
+
+        let patches = [
+            (
+                json!({ "chat": { "routing": "manual" } }),
+                "chat.routing",
+            ),
+            (
+                json!({ "chat": { "routing": "local_first" } }),
+                "chat.routing",
+            ),
+            (
+                json!({ "chat": { "allow_cloud_fallback": true } }),
+                "chat.allow_cloud_fallback",
+            ),
+            (
+                json!({ "chat": { "allow_cloud_fallback": false } }),
+                "chat.allow_cloud_fallback",
+            ),
+            (
+                json!({
+                    "chat": { "default_provider_id": valid, "routing": "hybrid" }
+                }),
+                "chat.routing",
+            ),
+        ];
+        for (patch, key) in patches {
+            let error = update_backend_settings(&mut conn, &patch)
+                .expect_err(&format!("后续阶段设置应被拒绝：{patch}"));
+            assert!(error.starts_with("VALIDATION_FAILED:"), "{error}");
+            assert!(error.contains(key), "{error}");
+            assert!(error.contains("后续阶段开放"), "{error}");
+        }
+        assert_eq!(get_backend_settings(&conn).expect("读取设置失败"), before);
     }
 }

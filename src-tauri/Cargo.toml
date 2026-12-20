@@ -30,6 +30,17 @@ sha2 = "0.10.9"
 fastembed = { version = "=7.8.2", default-features = false, features = ["onnx", "ort-download-binaries-native-tls", "fancy-regex"] }
 keyring = "=4.2.0"
 ureq = { version = "=3.6.0", default-features = false, features = ["native-tls"] }
+# 云端备份（T0 锁定）：gzip 流式压缩 + age 口令加密 + WebDAV Basic Auth / 207 XML 解析
+age = { version = "=0.13.0", default-features = false }
+flate2 = "=1.1.10"
+quick-xml = "=0.42.0"
+base64 = "=0.23.1"
+# 间隔重复（T0 锁定）：FSRS-7 调度内核 + Markdown 顶层段落/行内代码事件解析
+fsrs = "=7.0.0"
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
 
 
 # libsqlite3-sys 编译 sqlite3.c 时，dev profile 会带上 /Z7 调试信息；

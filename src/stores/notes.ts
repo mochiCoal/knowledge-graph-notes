@@ -396,7 +396,7 @@ export const useNotesStore = defineStore('notes', () => {
       saveTimer = null
     }
 
-    if (saveTask) {
+    while (saveTask) {
       await saveTask
     }
 
@@ -493,6 +493,20 @@ export const useNotesStore = defineStore('notes', () => {
     const target = note.value
     if (!target) return
 
+    // 取消尚未触发的自动保存，并等待在途保存完成后再删除，避免保存把已删笔记写回
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    if (saveTask) {
+      await saveTask
+    }
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    if (note.value?.id !== target.id) return
+
     await notesApi.deleteNote(target.id)
     if (note.value?.id !== target.id) return
 
@@ -502,6 +516,7 @@ export const useNotesStore = defineStore('notes', () => {
     draft.content = ''
     saveStatus.value = 'idle'
     lastSavedAt.value = null
+    saveTimer = null
   }
 
   /** 在笔记页新建课程后同步目录（课程表单由课程管理模块统一提供） */

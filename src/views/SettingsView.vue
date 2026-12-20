@@ -4,6 +4,8 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ThemeSwitcher from '@/components/common/ThemeSwitcher.vue'
+import CloudBackupPanel from '@/components/settings/CloudBackupPanel.vue'
+import DefaultChatModelPanel from '@/components/settings/DefaultChatModelPanel.vue'
 import IndexSettingsPanel from '@/components/settings/IndexSettingsPanel.vue'
 import { APP_NAME, APP_VERSION, DEVELOPMENT_STAGE } from '@/config'
 import {
@@ -285,6 +287,7 @@ onBeforeUnmount(() => {
           role="tabpanel"
           aria-label="智能检索"
         >
+          <DefaultChatModelPanel />
           <IndexSettingsPanel />
         </div>
 
@@ -377,6 +380,8 @@ onBeforeUnmount(() => {
               </p>
             </template>
           </section>
+
+          <CloudBackupPanel />
         </div>
 
         <div

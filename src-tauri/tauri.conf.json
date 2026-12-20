@@ -55,7 +55,7 @@
         "displayLanguageSelector": true
       },
       "wix": {
-        "language": ["zh-CN", "en-US"],
+        "language": ["zh-CN"],
         "upgradeCode": "fea5ef73-e38d-45c7-a3b3-2ae24dd22237"
       }
     }

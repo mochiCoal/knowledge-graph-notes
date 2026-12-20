@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import NoteReviewSection from '@/components/notes/NoteReviewSection.vue'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { formatDateTime } from '@/utils/format'
@@ -153,6 +154,8 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
           更新于 {{ updatedLabel }} · {{ notes.characterCount }} 字
         </p>
       </section>
+
+      <NoteReviewSection />
 
       <section class="meta-section">
         <h3>标签</h3>

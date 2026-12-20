@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
@@ -311,9 +311,12 @@ pub(crate) fn save_note_with_hooks(
     content: String,
     service: Option<&IndexService>,
 ) -> Result<Note, String> {
-    let now = chrono::Utc::now().to_rfc3339();
+    let now_at = chrono::Utc::now();
+    let now = now_at.to_rfc3339();
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始保存笔记事务", e))?;
 
-    let default_title = point_title(conn, &knowledge_point_id)?;
+    let default_title = point_title(&transaction, &knowledge_point_id)?;
     let mut note_title = title.trim().to_string();
     if note_title.is_empty() {
         note_title = default_title;
@@ -323,7 +326,7 @@ pub(crate) fn save_note_with_hooks(
     }
 
     let note = if let Some(existing_id) = note_id {
-        let affected = conn
+        let affected = transaction
             .execute(
                 "UPDATE notes
                  SET title = ?1, content = ?2, updated_at = ?3
@@ -336,10 +339,10 @@ pub(crate) fn save_note_with_hooks(
             return Err("笔记不存在或已被删除，请刷新后重试".into());
         }
 
-        load_note(conn, &existing_id)?
+        load_note(&transaction, &existing_id)?
     } else {
         // 未提供 note_id 时，优先复用该知识点已有的笔记，避免重复创建
-        let existing_id: Option<String> = conn
+        let existing_id: Option<String> = transaction
             .query_row(
                 "SELECT id FROM notes
                  WHERE knowledge_point_id = ?1
@@ -352,12 +355,13 @@ pub(crate) fn save_note_with_hooks(
             .map_err(|e| db_error("读取笔记", e))?;
 
         if let Some(id) = existing_id {
-            conn.execute(
-                "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
-                params![note_title, content, now, id],
-            )
-            .map_err(|e| db_error("保存笔记", e))?;
-            load_note(conn, &id)?
+            transaction
+                .execute(
+                    "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![note_title, content, now, id],
+                )
+                .map_err(|e| db_error("保存笔记", e))?;
+            load_note(&transaction, &id)?
         } else {
             let note = Note {
                 id: Uuid::new_v4().to_string(),
@@ -368,22 +372,28 @@ pub(crate) fn save_note_with_hooks(
                 updated_at: now,
             };
 
-            conn.execute(
-                "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    note.id,
-                    note.knowledge_point_id,
-                    note.title,
-                    note.content,
-                    note.created_at,
-                    note.updated_at
-                ],
-            )
-            .map_err(|e| db_error("创建笔记", e))?;
+            transaction
+                .execute(
+                    "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        note.id,
+                        note.knowledge_point_id,
+                        note.title,
+                        note.content,
+                        note.created_at,
+                        note.updated_at
+                    ],
+                )
+                .map_err(|e| db_error("创建笔记", e))?;
             note
         }
     };
+
+    crate::review::sync::sync_note_cards(&transaction, &note.id, &note.content, now_at)?;
+    transaction
+        .commit()
+        .map_err(|e| db_error("提交保存笔记事务", e))?;
 
     if let Err(error) = hooks::on_note_saved(conn, &note.id, service) {
         eprintln!("索引钩子（保存笔记）失败：{error}");
@@ -484,8 +494,7 @@ mod tests {
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
-        conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("初始化数据库失败");
+        crate::db::run_migrations(&conn).expect("执行数据库迁移失败");
         conn
     }
 
@@ -739,5 +748,346 @@ mod tests {
             ensure_markdown_extension(PathBuf::from("C:/tmp/笔记.markdown")),
             PathBuf::from("C:/tmp/笔记.markdown")
         );
+    }
+
+    fn ensure_point(conn: &Connection, id: &str, title: &str) {
+        conn.execute(
+            "INSERT INTO knowledge_points
+                (id, course_id, parent_id, title, description, created_at, updated_at)
+             VALUES (?1, 'c1', NULL, ?2, '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            params![id, title],
+        )
+        .expect("插入知识点失败");
+    }
+
+    fn count(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .expect("统计数据失败")
+    }
+
+    fn load_card(conn: &Connection, card_id: &str) -> (String, String, String, String) {
+        conn.query_row(
+            "SELECT note_id, kind, front_md, back_md FROM review_cards WHERE id = ?1",
+            [card_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("读取卡片失败")
+    }
+
+    #[test]
+    fn save_new_note_syncs_basic_and_cloze_cards() {
+        let conn = test_connection();
+        seed(&conn);
+        ensure_point(&conn, "kp3", "哈希表");
+
+        let content = "哈希冲突如何解决？ :: 链地址法与开放寻址。 #card\n\n\
+                       哈希表平均查询复杂度是 {{c1::O(1)}} #card/cloze";
+        let note = save_note_with_hooks(
+            &conn,
+            None,
+            "kp3".to_string(),
+            "哈希表笔记".to_string(),
+            content.to_string(),
+            None,
+        )
+        .expect("保存新笔记失败");
+
+        assert_eq!(count(&conn, "notes"), 3);
+        assert_eq!(count(&conn, "review_cards"), 2);
+        assert_eq!(count(&conn, "review_states"), 2);
+        let kinds: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT kind FROM review_cards
+                     WHERE note_id = ?1 AND status = 'active'
+                     ORDER BY kind ASC",
+                )
+                .expect("准备查询失败");
+            stmt.query_map([&note.id], |row| row.get(0))
+                .expect("查询卡片失败")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("收集卡片失败")
+        };
+        assert_eq!(kinds, vec!["basic", "cloze"]);
+        let new_states = conn
+            .query_row(
+                "SELECT COUNT(*) FROM review_states s
+                 JOIN review_cards c ON c.id = s.card_id
+                 WHERE c.note_id = ?1 AND s.phase = 'new' AND s.reps = 0 AND s.lapses = 0",
+                [&note.id],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("统计新卡状态失败");
+        assert_eq!(new_states, 2);
+    }
+
+    #[test]
+    fn save_without_note_id_reuses_existing_note_and_syncs_cards() {
+        let conn = test_connection();
+        seed(&conn);
+
+        let note = save_note_with_hooks(
+            &conn,
+            None,
+            "kp2".to_string(),
+            "快速排序".to_string(),
+            "快速排序的平均复杂度是？ :: O(n log n) #card".to_string(),
+            None,
+        )
+        .expect("复用笔记保存失败");
+
+        assert_eq!(note.id, "n2", "应复用该知识点已有笔记");
+        assert_eq!(count(&conn, "notes"), 2);
+        assert_eq!(count(&conn, "review_cards"), 1);
+        let (note_id, kind, front_md, back_md): (String, String, String, String) = conn
+            .query_row(
+                "SELECT note_id, kind, front_md, back_md FROM review_cards",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("读取卡片失败");
+        assert_eq!(note_id, "n2");
+        assert_eq!(kind, "basic");
+        assert_eq!(front_md, "快速排序的平均复杂度是？");
+        assert_eq!(back_md, "O(n log n)");
+    }
+
+    #[test]
+    fn malformed_card_save_succeeds_without_creating_cards() {
+        let conn = test_connection();
+        seed(&conn);
+        ensure_point(&conn, "kp3", "异常卡片");
+
+        let content = "普通段落\n\n问题 :: 答案 #card/both";
+        let note = save_note_with_hooks(
+            &conn,
+            None,
+            "kp3".to_string(),
+            "异常卡片笔记".to_string(),
+            content.to_string(),
+            None,
+        )
+        .expect("含畸形卡片标记的笔记仍应保存成功");
+
+        assert_eq!(note.content, content);
+        assert_eq!(count(&conn, "notes"), 3);
+        assert_eq!(count(&conn, "review_cards"), 0);
+        assert_eq!(count(&conn, "review_states"), 0);
+    }
+
+    #[test]
+    fn updating_note_content_keeps_existing_card_id() {
+        let conn = test_connection();
+        seed(&conn);
+        ensure_point(&conn, "kp3", "更新卡片");
+
+        let first = save_note_with_hooks(
+            &conn,
+            None,
+            "kp3".to_string(),
+            "更新卡片笔记".to_string(),
+            "单链表插入头部的时间复杂度是？ :: O(1) #card".to_string(),
+            None,
+        )
+        .expect("首次保存失败");
+        let card_id: String = conn
+            .query_row(
+                "SELECT id FROM review_cards WHERE note_id = ?1 AND status = 'active'",
+                [&first.id],
+                |row| row.get(0),
+            )
+            .expect("读取卡片失败");
+
+        let updated = save_note_with_hooks(
+            &conn,
+            Some(first.id.clone()),
+            "kp3".to_string(),
+            "更新卡片笔记".to_string(),
+            "单链表插入头部的时间复杂度是？ :: O(1)，仅修改表头指针。 #card".to_string(),
+            None,
+        )
+        .expect("更新保存失败");
+
+        assert_eq!(updated.id, first.id);
+        assert_eq!(count(&conn, "review_cards"), 1);
+        let (note_id, _, front_md, back_md) = load_card(&conn, &card_id);
+        assert_eq!(note_id, first.id);
+        assert_eq!(front_md, "单链表插入头部的时间复杂度是？");
+        assert_eq!(back_md, "O(1)，仅修改表头指针。");
+        let state_card_id: String = conn
+            .query_row(
+                "SELECT card_id FROM review_states WHERE card_id = ?1",
+                [&card_id],
+                |row| row.get(0),
+            )
+            .expect("状态应保留在同一卡片下");
+        assert_eq!(state_card_id, card_id);
+    }
+
+    #[test]
+    fn sync_failure_rolls_back_note_and_cards() {
+        let conn = test_connection();
+        seed(&conn);
+        ensure_point(&conn, "kp3", "同步失败");
+        conn.execute_batch(
+            "CREATE TRIGGER fail_review_card_insert
+             BEFORE INSERT ON review_cards
+             BEGIN
+                 SELECT RAISE(ABORT, 'forced sync failure');
+             END;",
+        )
+        .expect("创建失败触发器失败");
+
+        let error = save_note_with_hooks(
+            &conn,
+            None,
+            "kp3".to_string(),
+            "同步失败笔记".to_string(),
+            "问题 :: 答案 #card".to_string(),
+            None,
+        )
+        .expect_err("同步失败应返回错误");
+
+        assert!(error.contains("复习卡片") && error.contains("失败"), "{error}");
+        assert_eq!(count(&conn, "notes"), 2, "笔记写入应随事务回滚");
+        assert_eq!(count(&conn, "review_cards"), 0);
+        assert_eq!(count(&conn, "review_states"), 0);
+        let content: String = conn
+            .query_row("SELECT content FROM notes WHERE id = 'n1'", [], |row| row.get(0))
+            .expect("读取原始笔记失败");
+        assert_eq!(content, "# 链表\n\n**单链表** 插入 O(1)。\n- 双向链表");
+    }
+
+    #[test]
+    fn save_note_invokes_rag_hook_after_commit() {
+        let conn = test_connection();
+        seed(&conn);
+        ensure_point(&conn, "kp3", "钩子测试");
+        conn.execute_batch(
+            "
+            INSERT INTO embedding_profiles
+                (id, provider_id, label, model, dim, normalize, chunk_size, chunk_overlap,
+                 scope, created_at, updated_at)
+            VALUES ('p-hook', 'builtin-local-onnx', '钩子测试配置', 'bge-small-zh-v1.5', 512, 1,
+                    400, 50, 'all', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO rag_index_status
+                (profile_id, status, active_generation, chunk_count, updated_at)
+            VALUES ('p-hook', 'ready', 1, 0, '2026-01-01T00:00:00Z');
+            ",
+        )
+        .expect("写入索引配置失败");
+
+        let note = save_note_with_hooks(
+            &conn,
+            None,
+            "kp3".to_string(),
+            "钩子测试笔记".to_string(),
+            "问题 :: 答案 #card".to_string(),
+            None,
+        )
+        .expect("保存笔记失败");
+
+        let dirty: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM rag_dirty_sources
+                 WHERE profile_id = 'p-hook' AND source_kind = 'note' AND source_id = ?1",
+                [&note.id],
+                |row| row.get(0),
+            )
+            .expect("查询脏源失败");
+        assert_eq!(dirty, 1, "提交后应调用保存笔记索引钩子");
+        let status: String = conn
+            .query_row(
+                "SELECT status FROM rag_index_status WHERE profile_id = 'p-hook'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("读取索引状态失败");
+        assert_eq!(status, "stale");
+    }
+
+    #[test]
+    fn delete_note_cascades_review_data_and_keeps_other_notes() {
+        let conn = test_connection();
+        seed(&conn);
+
+        let note_one = save_note_with_hooks(
+            &conn,
+            Some("n1".to_string()),
+            "kp1".to_string(),
+            "链表笔记".to_string(),
+            "链表插入头部复杂度？ :: O(1) #card".to_string(),
+            None,
+        )
+        .expect("保存笔记一失败");
+        save_note_with_hooks(
+            &conn,
+            Some("n2".to_string()),
+            "kp2".to_string(),
+            "快速排序".to_string(),
+            "快速排序平均复杂度？ :: O(n log n) #card".to_string(),
+            None,
+        )
+        .expect("保存笔记二失败");
+
+        let card_one: String = conn
+            .query_row(
+                "SELECT id FROM review_cards WHERE note_id = ?1",
+                [&note_one.id],
+                |row| row.get(0),
+            )
+            .expect("读取笔记一卡片失败");
+        let card_two: String = conn
+            .query_row(
+                "SELECT id FROM review_cards WHERE note_id = 'n2'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("读取笔记二卡片失败");
+        conn.execute(
+            "UPDATE review_states
+             SET phase = 'learning', due_at = '2026-01-02T00:00:00Z',
+                 last_reviewed_at = '2026-01-01T00:00:00Z',
+                 stability = 1.0, stability_fast = 1.0, difficulty = 5.0,
+                 interval_days = 1, reps = 1, updated_at = '2026-01-01T00:00:00Z'
+             WHERE card_id = ?1",
+            [&card_one],
+        )
+        .expect("更新笔记一状态失败");
+        conn.execute(
+            "INSERT INTO review_logs
+                (id, card_id, request_id, rating, phase_before, phase_after,
+                 reviewed_at, day_key, state_after, model_version, parameters_hash)
+             VALUES ('log-1', ?1, 'req-1', 3, 'new', 'learning',
+                     '2026-01-01T00:00:00Z', '2026-01-01', '{}', 'fsrs-7', 'hash')",
+            [&card_one],
+        )
+        .expect("写入笔记一日志失败");
+
+        delete_note_with_hooks(&conn, &note_one.id, None).expect("删除笔记失败");
+
+        assert_eq!(count(&conn, "review_cards"), 1);
+        assert_eq!(count(&conn, "review_states"), 1);
+        assert_eq!(count(&conn, "review_logs"), 0);
+        let remaining_card: String = conn
+            .query_row("SELECT id FROM review_cards", [], |row| row.get(0))
+            .expect("读取剩余卡片失败");
+        assert_eq!(remaining_card, card_two);
+        let remaining_state: String = conn
+            .query_row("SELECT card_id FROM review_states", [], |row| row.get(0))
+            .expect("读取剩余状态失败");
+        assert_eq!(remaining_state, card_two);
+        let deleted_cards: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM review_cards WHERE id = ?1",
+                [&card_one],
+                |row| row.get(0),
+            )
+            .expect("统计已删卡片失败");
+        assert_eq!(deleted_cards, 0);
+        let note_two_exists: i64 = conn
+            .query_row("SELECT COUNT(*) FROM notes WHERE id = 'n2'", [], |row| row.get(0))
+            .expect("统计笔记二失败");
+        assert_eq!(note_two_exists, 1);
     }
 }

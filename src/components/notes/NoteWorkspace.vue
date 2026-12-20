@@ -6,19 +6,35 @@ import MarkdownImportDialog from './MarkdownImportDialog.vue'
 import SaveStatusIndicator from './SaveStatusIndicator.vue'
 import type { IconName } from '@/components/common/icons'
 import { exportNoteToMarkdown } from '@/services/markdownFiles'
+import { reviewApi } from '@/services/review'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { renderMarkdown } from '@/utils/markdown'
+import {
+  buildDeleteNoteConfirmDescription,
+  formatReviewCardCountBadge,
+  insertReviewCardTemplate,
+  type ReviewCardTemplateKind,
+} from '@/utils/review'
 import type { EditorMode } from '@/types'
+import type { NoteReviewSummary } from '@/types/review'
 
 const notes = useNotesStore()
 const workspace = useWorkspaceStore()
 
+const DELETE_NOTE_CONFIRM_BASE = '删除后无法恢复，确定要删除这条笔记吗？'
+
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const previewRef = ref<HTMLElement | null>(null)
 const confirmDeleteOpen = ref(false)
+const deleteConfirmMessage = ref(DELETE_NOTE_CONFIRM_BASE)
 const deleting = ref(false)
 const deleteError = ref('')
+
+const reviewSummary = ref<NoteReviewSummary | null>(null)
+let reviewSummaryNoteId: string | null = null
+let reviewSummaryRequest = 0
+let deleteSummaryRequest = 0
 
 const importOpen = ref(false)
 const exporting = ref(false)
@@ -45,6 +61,17 @@ const pathTitle = computed(() =>
   [courseName.value, ...pointPath.value.map((point) => point.title)]
     .filter(Boolean)
     .join(' / '),
+)
+const reviewCardCount = computed(() => reviewSummary.value?.active_count ?? 0)
+const reviewCountLabel = computed(() => formatReviewCardCountBadge(reviewCardCount.value))
+const reviewEntryTitle = computed(() => {
+  if (!notes.note) return '保存笔记后可在辅助面板预览复习卡片'
+  if (!reviewSummary.value) return '查看复习卡片'
+  if (reviewCardCount.value > 0) return `查看 ${reviewCardCount.value} 张已保存的复习卡片`
+  return '当前没有已保存的复习卡片'
+})
+const deleteConfirmDescription = computed(() =>
+  deleteError.value ? `删除失败：${deleteError.value}` : deleteConfirmMessage.value,
 )
 
 function onTitleInput(event: Event): void {
@@ -96,6 +123,21 @@ watch(
   (loading) => {
     if (!loading) resetPaneScroll()
   },
+)
+
+watch(
+  () => [notes.note?.id ?? null, notes.note?.updated_at ?? null, notes.saveStatus] as const,
+  ([noteId, updatedAt, status]) => {
+    if (!noteId) {
+      reviewSummaryRequest += 1
+      reviewSummaryNoteId = null
+      reviewSummary.value = null
+      return
+    }
+    if (status !== 'saved') return
+    void loadToolbarReviewSummary(noteId, updatedAt)
+  },
+  { immediate: true },
 )
 
 function resetPaneScroll(): void {
@@ -194,7 +236,117 @@ async function onImported(pointId: string, title: string): Promise<void> {
 onBeforeUnmount(() => {
   if (scrollFrame) window.cancelAnimationFrame(scrollFrame)
   if (noticeTimer !== null) window.clearTimeout(noticeTimer)
+  reviewSummaryRequest += 1
+  deleteSummaryRequest += 1
 })
+
+async function loadToolbarReviewSummary(
+  noteId: string,
+  updatedAt: string | null,
+): Promise<void> {
+  const seq = ++reviewSummaryRequest
+  if (reviewSummaryNoteId !== noteId) {
+    reviewSummaryNoteId = noteId
+    reviewSummary.value = null
+  }
+
+  try {
+    const result = await reviewApi.getNoteReviewSummary(noteId)
+    if (
+      seq !== reviewSummaryRequest ||
+      notes.note?.id !== noteId ||
+      notes.note?.updated_at !== updatedAt ||
+      reviewSummaryNoteId !== noteId
+    ) {
+      return
+    }
+    reviewSummary.value = result
+  } catch {
+    if (
+      seq !== reviewSummaryRequest ||
+      notes.note?.id !== noteId ||
+      notes.note?.updated_at !== updatedAt ||
+      reviewSummaryNoteId !== noteId
+    ) {
+      return
+    }
+    reviewSummary.value = null
+  }
+}
+
+function openReviewSection(): void {
+  if (!hasSelection.value) return
+  if (!workspace.metaOpen) workspace.toggleMeta()
+
+  void nextTick(() => {
+    window.requestAnimationFrame(() => {
+      const section = document.getElementById('note-review-section')
+      if (!section) return
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      section.focus({ preventScroll: true })
+    })
+  })
+}
+
+async function insertCardTemplate(kind: ReviewCardTemplateKind): Promise<void> {
+  if (!hasSelection.value || notes.isLoadingNote) return
+
+  if (workspace.editorMode === 'preview') {
+    workspace.setEditorMode('split')
+    await nextTick()
+  }
+
+  const content = notes.draft.content
+  const textarea = textareaRef.value
+  const result = insertReviewCardTemplate(
+    content,
+    textarea?.selectionStart ?? content.length,
+    textarea?.selectionEnd ?? content.length,
+    kind,
+  )
+
+  notes.updateContent(result.content)
+  await nextTick()
+
+  const target = textareaRef.value
+  if (!target) return
+  target.focus()
+  target.setSelectionRange(result.selectionStart, result.selectionEnd)
+}
+
+async function openDeleteConfirm(): Promise<void> {
+  if (deleting.value || confirmDeleteOpen.value) return
+  const target = notes.note
+  if (!target) return
+
+  const requestId = ++deleteSummaryRequest
+  deleteError.value = ''
+  let description = DELETE_NOTE_CONFIRM_BASE
+
+  try {
+    const summary = await reviewApi.getNoteReviewSummary(target.id)
+    if (requestId !== deleteSummaryRequest) return
+    description = buildDeleteNoteConfirmDescription(DELETE_NOTE_CONFIRM_BASE, summary)
+  } catch {
+    if (requestId !== deleteSummaryRequest) return
+  }
+
+  if (requestId !== deleteSummaryRequest) return
+  if (deleting.value || confirmDeleteOpen.value) return
+  if (notes.note?.id !== target.id) return
+
+  deleteConfirmMessage.value = description
+  deleteError.value = ''
+  confirmDeleteOpen.value = true
+}
+
+function cancelDeleteConfirm(): void {
+  confirmDeleteOpen.value = false
+  if (!deleting.value) {
+    deleteError.value = ''
+    deleteConfirmMessage.value = DELETE_NOTE_CONFIRM_BASE
+  }
+}
 
 async function confirmDelete(): Promise<void> {
   if (deleting.value) return
@@ -205,6 +357,7 @@ async function confirmDelete(): Promise<void> {
   try {
     await notes.deleteCurrentNote()
     confirmDeleteOpen.value = false
+    deleteConfirmMessage.value = DELETE_NOTE_CONFIRM_BASE
   } catch (error) {
     deleteError.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -274,12 +427,27 @@ async function confirmDelete(): Promise<void> {
         </button>
 
         <button
+          type="button"
+          class="review-entry"
+          :class="{ 'review-entry--empty': reviewSummary !== null && reviewCardCount === 0 }"
+          :title="reviewEntryTitle"
+          :aria-label="reviewEntryTitle"
+          :disabled="!hasSelection"
+          @click="openReviewSection"
+        >
+          <AppIcon name="review" :size="15" />
+          <span class="review-entry__label">复习卡片</span>
+          <span v-if="reviewSummary" class="review-entry__badge">{{ reviewCountLabel }}</span>
+        </button>
+
+        <button
           v-if="notes.note"
           type="button"
           class="icon-button"
           title="删除笔记"
           aria-label="删除笔记"
-          @click="confirmDeleteOpen = true"
+          :disabled="deleting"
+          @click="openDeleteConfirm"
         >
           <AppIcon name="trash" :size="16" />
         </button>
@@ -362,6 +530,30 @@ async function confirmDelete(): Promise<void> {
           <span v-if="notes.isLoadingNote" class="note-title__loading">
             <span class="spinner" />
           </span>
+          <div class="template-actions" role="group" aria-label="插入制卡模板">
+            <button
+              type="button"
+              class="template-button"
+              title="在光标处插入问答卡模板"
+              aria-label="插入问答卡模板"
+              :disabled="notes.isLoadingNote"
+              @click="insertCardTemplate('basic')"
+            >
+              <AppIcon name="plus" :size="12" />
+              <span class="template-button__label">问答卡</span>
+            </button>
+            <button
+              type="button"
+              class="template-button"
+              title="在光标处插入挖空卡模板"
+              aria-label="插入挖空卡模板"
+              :disabled="notes.isLoadingNote"
+              @click="insertCardTemplate('cloze')"
+            >
+              <AppIcon name="plus" :size="12" />
+              <span class="template-button__label">挖空卡</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -409,14 +601,10 @@ async function confirmDelete(): Promise<void> {
     <ConfirmDialog
       :open="confirmDeleteOpen"
       title="删除笔记"
-      :message="
-        deleteError
-          ? `删除失败：${deleteError}`
-          : '删除后无法恢复，确定要删除这条笔记吗？'
-      "
+      :message="deleteConfirmDescription"
       :busy="deleting"
       confirm-text="删除笔记"
-      @cancel="confirmDeleteOpen = false"
+      @cancel="cancelDeleteConfirm"
       @confirm="confirmDelete"
     />
   </section>
@@ -526,6 +714,54 @@ async function confirmDelete(): Promise<void> {
   color: var(--color-text);
   background: var(--color-surface);
   box-shadow: var(--shadow-sm);
+}
+
+.review-entry {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  align-items: center;
+  height: 30px;
+  padding: 0 8px;
+  color: var(--color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.review-entry:hover:not(:disabled) {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+  border-color: var(--color-accent-border);
+}
+
+.review-entry:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.review-entry__badge {
+  padding: 0 5px;
+  color: var(--color-accent-strong);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 17px;
+  background: var(--color-accent-soft);
+  border: 1px solid var(--color-accent-border);
+  border-radius: 999px;
+}
+
+.review-entry--empty .review-entry__badge {
+  color: var(--color-text-muted);
+  background: var(--color-surface-soft);
+  border-color: var(--color-border);
 }
 
 .workspace-banner {
@@ -654,6 +890,43 @@ async function confirmDelete(): Promise<void> {
   place-items: center;
 }
 
+.template-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+}
+
+.template-button {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.template-button:hover:not(:disabled) {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+}
+
+.template-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
 .note-panes {
   display: flex;
   flex: 1;
@@ -727,7 +1000,33 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
+@container (max-width: 640px) {
+  .template-button__label {
+    display: none;
+  }
+
+  .template-button {
+    padding: 0 6px;
+  }
+}
+
 /* 编辑区本身较窄时（例如窗口被压缩或辅助面板展开），分屏改为上下排列 */
+@container (max-width: 760px) {
+  .review-entry__label {
+    display: none;
+  }
+
+  .review-entry {
+    padding: 0 6px;
+  }
+}
+
+@container (max-width: 520px) {
+  .review-entry__badge {
+    display: none;
+  }
+}
+
 @container (max-width: 620px) {
   .note-heading {
     padding: 12px 18px 6px 20px;

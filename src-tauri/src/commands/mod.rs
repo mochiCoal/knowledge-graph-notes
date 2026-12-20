@@ -11,7 +11,9 @@
 //! 当前已实现：课程、知识点、笔记、标签、知识点关联的完整命令，
 //! 以及首页概览、全局搜索与数据库备份 / 恢复等辅助能力。
 
+pub mod assistant;
 pub mod backup;
+pub mod cloud_backup;
 pub mod course;
 pub mod course_transfer;
 pub mod dashboard;
@@ -19,5 +21,13 @@ pub mod knowledge_point;
 pub mod note;
 pub mod rag;
 pub mod relation;
+pub mod review;
 pub mod search;
 pub mod tag;
+
+#[cfg(test)]
+mod assistant_tests;
+#[cfg(test)]
+mod review_tests;
+#[cfg(test)]
+mod review_perf_tests;

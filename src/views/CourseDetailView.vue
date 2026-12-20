@@ -7,9 +7,11 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import CourseFormDialog from '@/components/courses/CourseFormDialog.vue'
 import { exportCoursePackage } from '@/services/courseTransfer'
 import { notesApi } from '@/services/notes'
+import { reviewApi } from '@/services/review'
 import { useCoursesStore } from '@/stores/courses'
 import type { Course, KnowledgePoint } from '@/types'
 import { formatDate } from '@/utils/format'
+import { buildCourseDeleteConfirmDescription } from '@/utils/review'
 
 const props = defineProps<{
   /** 由路由参数 courseId 注入（路由配置中开启了 props: true） */
@@ -33,6 +35,8 @@ const errorMessage = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 const formOpen = ref(false)
 const deleteOpen = ref(false)
+const deleteReviewCardCount = ref(0)
+let deletePrequeryToken = 0
 const deleting = ref(false)
 const exporting = ref(false)
 const actionNotice = ref<string | null>(null)
@@ -40,11 +44,11 @@ const actionNotice = ref<string | null>(null)
 const deleteMessage = computed(() => {
   if (!course.value) return ''
 
-  return (
+  const base =
     `确定删除「${course.value.name}」吗？该课程下的 ` +
     `${course.value.knowledge_point_count} 个知识点、${course.value.note_count} 条笔记，` +
     '以及相关的标签关联和知识点关联会一并删除，且无法恢复。'
-  )
+  return buildCourseDeleteConfirmDescription(base, deleteReviewCardCount.value)
 })
 
 /** 把课程下的知识点按 parent_id 展开成带层级深度的扁平列表 */
@@ -123,15 +127,28 @@ function onCourseSaved(saved: Course): void {
   formOpen.value = false
 }
 
-function requestDelete(): void {
-  if (!course.value) return
+async function requestDelete(): Promise<void> {
+  const target = course.value
+  if (!target) return
+  const token = ++deletePrequeryToken
   actionError.value = null
+  deleteReviewCardCount.value = 0
   deleteOpen.value = true
+
+  try {
+    const result = await reviewApi.listReviewCards({ courseId: target.id, limit: 1 })
+    if (token !== deletePrequeryToken || course.value?.id !== target.id) return
+    deleteReviewCardCount.value = result.total
+  } catch {
+    // 预查失败不阻塞删除，沿用原文案
+  }
 }
 
 function cancelDelete(): void {
   if (deleting.value) return
+  deletePrequeryToken += 1
   deleteOpen.value = false
+  deleteReviewCardCount.value = 0
 }
 
 async function confirmDelete(): Promise<void> {
@@ -143,10 +160,14 @@ async function confirmDelete(): Promise<void> {
 
   try {
     await courses.deleteCourse(target.id)
+    deletePrequeryToken += 1
     deleteOpen.value = false
+    deleteReviewCardCount.value = 0
     await router.replace({ name: 'courses' })
   } catch (error) {
+    deletePrequeryToken += 1
     deleteOpen.value = false
+    deleteReviewCardCount.value = 0
     actionError.value = error instanceof Error ? error.message : String(error)
   } finally {
     deleting.value = false

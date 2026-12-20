@@ -1,0 +1,36 @@
+version: 1
+
+repowiki:
+  template: architecture
+  notes:
+    - text: >-
+        覆盖全项目三大部分：基础应用（课程、知识点、笔记、标签、知识点关联、知识图谱、全局搜索、本地备份）、
+        RAG 检索与推理后端（本地 ONNX 嵌入与云端嵌入双索引）、云端备份（WebDAV 与 Folder 快照加密）。
+        README.md 仅更新到 v1.0.0，新增能力以 src-tauri/src/rag、src-tauri/src/cloud_backup、
+        src/components/settings 及 docs/检索与推理后端设置说明书.md、docs/云端备份说明书.md 为准。
+    - text: >-
+        技术基线固定为 Tauri 2 + Vue 3 <script setup> + TypeScript + Vite + Pinia + Vue Router(hash)
+        + Rust + rusqlite + SQLite + Vue Flow + markdown-it。数据库结构由 src-tauri/migrations 下
+        001_initial.sql 至 004_cloud_backup.sql 追加式迁移维护；列出的 Tauri 命令须与 src-tauri/src/lib.rs
+        的注册列表一致，表与字段须与迁移 SQL 一致。
+    - text: >-
+        隐私与安全红线：云端备份与云端检索默认关闭、需显式启用；WebDAV 密码、备份口令与 API Key
+        不进入数据库、备份文件、日志或前端持久化存储，统一由系统凭据库（keyring）管理；
+        云端只接收 gzip + age 加密后的 .db.age 密文；未配置云端时不得产生任何云端请求。
+    - text: >-
+        开发约定：界面只使用 src/styles/tokens.css 的主题变量，不写死颜色；不为界面引入模拟数据，
+        展示内容全部来自 SQLite；新功能先实现 Rust 命令，再经 src/services 封装接入前端 Store。
+        文档使用简体中文，命令名、字段名、错误码保留英文原文。
+  documents: []
+
+knowledgecard:
+  notes:
+    - text: >-
+        模块边界按现有代码结构划分：前端以 src/components、src/views、src/stores、src/services、
+        src/utils、src/router、src/styles 分层；后端以 src-tauri/src 下 commands、models、db、rag、
+        cloud_backup、backup 模块及 src-tauri/migrations 划分。每张知识卡归属单一模块，
+        跨模块关系用知识点关联表达，不跨模块混合职责。
+    - text: >-
+        知识卡应记录可验证的实现事实：前端命令经 src/services/tauri.ts 的 invokeCommand 封装调用，
+        参数名 camelCase 对应 Rust snake_case，错误格式为 "CODE: 中文提示"；每个模块需关联对应测试，
+        前端位于 src/**/__tests__，后端位于 src-tauri/src 内的测试模块、tests.rs 与 src-tauri/tests/。

@@ -375,7 +375,8 @@ fn resolve_tag(conn: &Connection, name: &str) -> Result<String, String> {
 
 /// 在一个事务内写入课程包，任何一步失败都会整体回滚
 fn import_package(conn: &mut Connection, package: CoursePackage) -> Result<CourseImportResult, String> {
-    let timestamp = now();
+    let now_at = chrono::Utc::now();
+    let timestamp = now_at.to_rfc3339();
     let tx = conn
         .transaction()
         .map_err(|e| db_error("开始导入事务", e))?;
@@ -457,6 +458,7 @@ fn import_package(conn: &mut Connection, package: CoursePackage) -> Result<Cours
         .map_err(|e| db_error("写入笔记", e))?;
 
         note_count += 1;
+        crate::review::sync::sync_note_cards(&tx, &note_id, note.content.as_str(), now_at)?;
 
         for tag_name in &note.tags {
             let tag_name = tag_name.trim();
@@ -611,10 +613,7 @@ mod tests {
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
-        conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("初始化数据库失败");
-        conn.execute_batch(include_str!("../../migrations/002_relations.sql"))
-            .expect("执行关联迁移失败");
+        crate::db::run_migrations(&conn).expect("执行数据库迁移失败");
         conn
     }
 
@@ -816,5 +815,236 @@ mod tests {
 
         assert!(renamed.chars().count() <= COURSE_NAME_LIMIT);
         assert!(renamed.ends_with("（导入）"));
+    }
+
+    #[test]
+    fn export_and_import_regenerates_new_cards_and_keeps_source_progress() {
+        use crate::commands::note::save_note_with_hooks;
+
+        let mut conn = test_connection();
+        seed_course(&conn);
+
+        save_note_with_hooks(
+            &conn,
+            Some("n1".to_string()),
+            "kp1".to_string(),
+            "线性表".to_string(),
+            "线性表插入头部复杂度？ :: O(1) #card\n\n线性表平均查找复杂度是 {{c1::O(n)}} #card/cloze"
+                .to_string(),
+            None,
+        )
+        .expect("保存源笔记一失败");
+        save_note_with_hooks(
+            &conn,
+            Some("n2".to_string()),
+            "kp2".to_string(),
+            "链表操作".to_string(),
+            "链表节点包含什么？ :: 数据域与指针域 #card".to_string(),
+            None,
+        )
+        .expect("保存源笔记二失败");
+        assert_eq!(count_rows(&conn, "review_cards"), 3);
+        assert_eq!(count_rows(&conn, "review_states"), 3);
+
+        let source_cards_before: Vec<(String, String, String, i64, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, note_id, kind, cloze_index, status
+                     FROM review_cards
+                     WHERE note_id IN ('n1', 'n2')
+                     ORDER BY note_id ASC, kind ASC, cloze_index ASC, id ASC",
+                )
+                .expect("准备查询源卡片失败");
+            stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
+            .expect("查询源卡片失败")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("收集源卡片失败")
+        };
+        let source_card_id = source_cards_before[0].0.clone();
+        conn.execute(
+            "UPDATE review_states
+             SET phase = 'learning', due_at = '2026-01-02T00:00:00Z',
+                 last_reviewed_at = '2026-01-01T00:00:00Z',
+                 stability = 1.0, stability_fast = 1.0, difficulty = 5.0,
+                 interval_days = 1, reps = 1, updated_at = '2026-01-01T00:00:00Z'
+             WHERE card_id = ?1",
+            [&source_card_id],
+        )
+        .expect("更新源卡片状态失败");
+        conn.execute(
+            "INSERT INTO review_logs
+                (id, card_id, request_id, rating, phase_before, phase_after,
+                 reviewed_at, day_key, state_after, model_version, parameters_hash)
+             VALUES ('source-log', ?1, 'source-req', 3, 'new', 'learning',
+                     '2026-01-01T00:00:00Z', '2026-01-01', '{}', 'fsrs-7', 'hash')",
+            [&source_card_id],
+        )
+        .expect("写入源卡片日志失败");
+
+        let source_states_before: Vec<(String, String, i64, i64)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT card_id, phase, reps, lapses
+                     FROM review_states
+                     ORDER BY card_id ASC",
+                )
+                .expect("准备查询源状态失败");
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+                .expect("查询源状态失败")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("收集源状态失败")
+        };
+        let source_logs_before: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, card_id FROM review_logs ORDER BY id ASC")
+                .expect("准备查询源日志失败");
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .expect("查询源日志失败")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("收集源日志失败")
+        };
+
+        let package = load_package(&conn, "c1").expect("导出课程包失败");
+        let package_json = serde_json::to_value(&package).expect("序列化课程包失败");
+        let serialized = package_json.to_string();
+        for field in ["review_cards", "review_states", "review_logs", "review_settings"] {
+            assert!(!serialized.contains(field), "课程包不应携带复习数据字段 {field}");
+        }
+        for note_json in package_json["notes"].as_array().expect("课程包 notes 应为数组") {
+            let keys = note_json.as_object().expect("笔记应为对象").keys();
+            for key in keys {
+                assert!(
+                    !key.contains("review")
+                        && !matches!(key.as_str(), "phase" | "due_at" | "reps" | "lapses"),
+                    "课程包笔记不应包含复习字段 {key}"
+                );
+            }
+        }
+
+        let imported = import_package(&mut conn, package).expect("导入课程包失败");
+        assert_eq!(imported.note_count, 2);
+        assert_eq!(count_rows(&conn, "review_cards"), 6);
+        assert_eq!(count_rows(&conn, "review_states"), 6);
+
+        let imported_active_cards: i64 = conn
+            .query_row(
+                "SELECT COUNT(*)
+                   FROM review_cards c
+                   JOIN notes n ON n.id = c.note_id
+                   JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
+                  WHERE kp.course_id = ?1 AND c.status = 'active'",
+                [&imported.course_id],
+                |row| row.get(0),
+            )
+            .expect("统计导入卡片失败");
+        assert_eq!(imported_active_cards, 3);
+
+        let imported_new_states: i64 = conn
+            .query_row(
+                "SELECT COUNT(*)
+                   FROM review_states s
+                   JOIN review_cards c ON c.id = s.card_id
+                   JOIN notes n ON n.id = c.note_id
+                   JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
+                  WHERE kp.course_id = ?1
+                    AND s.phase = 'new'
+                    AND s.reps = 0
+                    AND s.lapses = 0
+                    AND s.due_at IS NULL
+                    AND s.last_reviewed_at IS NULL",
+                [&imported.course_id],
+                |row| row.get(0),
+            )
+            .expect("统计导入新卡状态失败");
+        assert_eq!(imported_new_states, 3, "导入后的卡片应全部从新卡开始");
+
+        let imported_card_kinds: (i64, i64) = conn
+            .query_row(
+                "SELECT
+                    SUM(CASE WHEN c.kind = 'basic' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN c.kind = 'cloze' THEN 1 ELSE 0 END)
+                   FROM review_cards c
+                   JOIN notes n ON n.id = c.note_id
+                   JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
+                  WHERE kp.course_id = ?1",
+                [&imported.course_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("统计导入卡片类型失败");
+        assert_eq!(imported_card_kinds, (2, 1));
+
+        let imported_logs: i64 = conn
+            .query_row(
+                "SELECT COUNT(*)
+                   FROM review_logs l
+                   JOIN review_cards c ON c.id = l.card_id
+                   JOIN notes n ON n.id = c.note_id
+                   JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
+                  WHERE kp.course_id = ?1",
+                [&imported.course_id],
+                |row| row.get(0),
+            )
+            .expect("统计导入日志失败");
+        assert_eq!(imported_logs, 0, "导入不应携带源课程复习日志");
+
+        let source_cards_after: Vec<(String, String, String, i64, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, note_id, kind, cloze_index, status
+                     FROM review_cards
+                     WHERE note_id IN ('n1', 'n2')
+                     ORDER BY note_id ASC, kind ASC, cloze_index ASC, id ASC",
+                )
+                .expect("准备查询源卡片失败");
+            stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
+            .expect("查询源卡片失败")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("收集源卡片失败")
+        };
+        assert_eq!(source_cards_before, source_cards_after);
+        let source_states_after: Vec<(String, String, i64, i64)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.card_id, s.phase, s.reps, s.lapses
+                     FROM review_states s
+                     JOIN review_cards c ON c.id = s.card_id
+                     WHERE c.note_id IN ('n1', 'n2')
+                     ORDER BY s.card_id ASC",
+                )
+                .expect("准备查询源状态失败");
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
+                .expect("查询源状态失败")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("收集源状态失败")
+        };
+        assert_eq!(source_states_before, source_states_after);
+        let source_logs_after: Vec<(String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT l.id, l.card_id
+                     FROM review_logs l
+                     JOIN review_cards c ON c.id = l.card_id
+                     WHERE c.note_id IN ('n1', 'n2')
+                     ORDER BY l.id ASC",
+                )
+                .expect("准备查询源日志失败");
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .expect("查询源日志失败")
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .expect("收集源日志失败")
+        };
+        assert_eq!(source_logs_before, source_logs_after);
+        let source_phase_after: String = conn
+            .query_row(
+                "SELECT phase FROM review_states WHERE card_id = ?1",
+                [&source_card_id],
+                |row| row.get(0),
+            )
+            .expect("读取源卡片状态失败");
+        assert_eq!(source_phase_after, "learning");
     }
 }

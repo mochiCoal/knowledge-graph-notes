@@ -31,4 +31,26 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown('第一行\n第二行')).toContain('<br')
     expect(renderMarkdown('')).toBe('')
   })
+
+  it('预览隐藏顶层段落末尾的问答卡与挖空卡标签，保留卡片内容', () => {
+    const basic = renderMarkdown('问题 :: **答案** #card')
+    expect(basic).toContain('问题 :: <strong>答案</strong>')
+    expect(basic).not.toContain('#card')
+
+    const cloze = renderMarkdown('填空 {{c1::答案}} #card/cloze')
+    expect(cloze).toContain('填空 {{c1::答案}}')
+    expect(cloze).not.toContain('#card/cloze')
+
+    expect(renderMarkdown('#card')).not.toContain('#card')
+  })
+
+  it('不隐藏代码、非顶层容器、段中及非独立边界的 #card 文本', () => {
+    expect(renderMarkdown('写法 `#card` 示例')).toContain('<code>#card</code>')
+    expect(renderMarkdown('```\n问题 :: 答案 #card\n```')).toContain('问题 :: 答案 #card')
+    expect(renderMarkdown('- 列表 :: 项 #card')).toContain('#card')
+    expect(renderMarkdown('> 引用 :: 内容 #card')).toContain('#card')
+    expect(renderMarkdown('问题 #card 不是末尾')).toContain('#card')
+    expect(renderMarkdown('C#card')).toContain('C#card')
+    expect(renderMarkdown('问题 :: 答案 #card/both')).toContain('#card/both')
+  })
 })

@@ -4,7 +4,7 @@
 > 对应阶段：说明书 §19 的 P0–P5；实施任务 T0–T12  
 > 版本：v1.0（2026-12-17）  
 > 预计工期：9–10 人日（说明书 P0–P5 估算 9 天；增量用于公共恢复管线抽取与 Folder / WebDAV 双适配器测试）  
-> 状态：待实施（设计任务书；本文只定义任务、行为、数据结构与验收标准，不代表代码已存在）  
+> 状态：已完成并验收（T0～T12 全部勾选；验收记录见 `docs/T12-云端备份验收记录.md`）  
 > 说明：原 `task_1.md`（RAG 形态 A）已并入 `task.md`；本文档是云端备份功能的新任务书，不修改 `task.md` 中已完成的历史任务。
 
 ---
@@ -743,13 +743,13 @@ src-tauri/src/
 
 #### T0 方案确认与依赖验证
 
-- [ ] 确认并记录 A1–A9 默认约定（提供方、单配置、口令策略、保留策略、数据范围、HTTP 策略、重试策略、`include_rag_index`、本地恢复不变）；
-- [ ] 验证 `age` 口令加密（或备选 Argon2id + AES-256-GCM）在 Windows MSVC、Rust 2024 下编译，流式加密 / 解密、错误口令与篡改检测通过；
-- [ ] 验证 gzip 流式压缩（`flate2`）与 SHA-256 流式计算，大文件不整文件读入内存；
-- [ ] 验证 `ureq 3.6` + native-tls 支持 WebDAV 所需自定义方法（MKCOL / PROPFIND / MOVE / DELETE）、Basic Auth、207 XML 响应读取、流式 PUT / GET、超时与禁止跨主机重定向；确定扩展现有 `CloudHttpTransport` 或新增独立 `RemoteHttpTransport`；
-- [ ] 验证 `keyring 4.2` 在 Windows 凭据管理器写入 / 读取 / 删除 `kgn:cloud-backup:<configId>:password` / `:passphrase` 测试键；
-- [ ] 评估并锁定新增依赖（建议 `age`、`flate2`、`quick-xml` 或 `roxmltree`、`tempfile`（dev）），记录编译时间、二进制体积与许可证；
-- [ ] 产出 `docs/T0-云端备份依赖与方案验证记录.md`，记录结论、版本、备选方案与未决风险。
+- [x] 确认并记录 A1–A9 默认约定（提供方、单配置、口令策略、保留策略、数据范围、HTTP 策略、重试策略、`include_rag_index`、本地恢复不变）；
+- [x] 验证 `age` 口令加密（或备选 Argon2id + AES-256-GCM）在 Windows MSVC、Rust 2024 下编译，流式加密 / 解密、错误口令与篡改检测通过；
+- [x] 验证 gzip 流式压缩（`flate2`）与 SHA-256 流式计算，大文件不整文件读入内存；
+- [x] 验证 `ureq 3.6` + native-tls 支持 WebDAV 所需自定义方法（MKCOL / PROPFIND / MOVE / DELETE）、Basic Auth、207 XML 响应读取、流式 PUT / GET、超时与禁止跨主机重定向；确定扩展现有 `CloudHttpTransport` 或新增独立 `RemoteHttpTransport`；
+- [x] 验证 `keyring 4.2` 在 Windows 凭据管理器写入 / 读取 / 删除 `kgn:cloud-backup:<configId>:password` / `:passphrase` 测试键；
+- [x] 评估并锁定新增依赖（建议 `age`、`flate2`、`quick-xml` 或 `roxmltree`、`tempfile`（dev）），记录编译时间、二进制体积与许可证；
+- [x] 产出 `docs/T0-云端备份依赖与方案验证记录.md`，记录结论、版本、备选方案与未决风险。
 
 **完成标准：** 本机可离线完成一次 gzip + age 加解密回环与一次 Mock WebDAV 方法 / 流式读写探测；依赖版本锁定；transport 方案确定。
 
@@ -759,31 +759,31 @@ src-tauri/src/
 
 #### T1 迁移 004 与模型（0.5 人日）
 
-- [ ] 新建 `src-tauri/migrations/004_cloud_backup.sql`，按第五章落地表、约束与索引；不修改 `001`–`003`；
-- [ ] 在 `db/mod.rs` 的 `MIGRATIONS` 追加 `004_cloud_backup`；新增 `current_schema_version()`（返回 `MIGRATIONS.len()`）；
-- [ ] 新增 `src-tauri/src/models/cloud_backup.rs`：配置、配置视图、状态、运行历史、快照缓存、远端设备分组、恢复结果、进度 / 完成 / 状态事件负载等 serde 结构；字段风格与现有 models 一致；
-- [ ] 测试：新库迁移幂等、仅 `001`–`003` 的旧库升级后表齐全且业务数据不丢、外键级联（配置 → 状态 / 运行 / 快照）、CHECK 约束、重复初始化不重复数据、`current_schema_version() == 4`。
+- [x] 新建 `src-tauri/migrations/004_cloud_backup.sql`，按第五章落地表、约束与索引；不修改 `001`–`003`；
+- [x] 在 `db/mod.rs` 的 `MIGRATIONS` 追加 `004_cloud_backup`；新增 `current_schema_version()`（返回 `MIGRATIONS.len()`）；
+- [x] 新增 `src-tauri/src/models/cloud_backup.rs`：配置、配置视图、状态、运行历史、快照缓存、远端设备分组、恢复结果、进度 / 完成 / 状态事件负载等 serde 结构；字段风格与现有 models 一致；
+- [x] 测试：新库迁移幂等、仅 `001`–`003` 的旧库升级后表齐全且业务数据不丢、外键级联（配置 → 状态 / 运行 / 快照）、CHECK 约束、重复初始化不重复数据、`current_schema_version() == 4`。
 
 **完成标准：** `cargo test` 覆盖迁移与模型序列化；旧库升级无报错、重复重放不重复数据。
 
 #### T2 公共快照 / 恢复管线抽取（0.5 人日）
 
-- [ ] 将 `commands/backup.rs` 中可复用的 `validate_database_file`、`create_safety_backup`、`replace_database`、`restore_from`、IO 重试 / 路径工具抽到 `src-tauri/src/backup/mod.rs`（名称可按实现调整），保持 `pub(crate)` 可见；
-- [ ] 保持 `commands/backup.rs` 的 `get_database_info` / `backup_database` / `restore_database` 对外行为、错误文案与现有测试不变；命令层只做参数与 `AppHandle` 适配；
-- [ ] 将「校验 → 安全副本 → 替换 → 重放迁移 → 索引对账 → 恢复索引」封装为可复用函数，供本地恢复与云端恢复共用；
-- [ ] 测试：原有备份 / 恢复测试全部迁移或保持通过；新增共享函数测试覆盖无效文件、回滚与旧库迁移补齐。
+- [x] 将 `commands/backup.rs` 中可复用的 `validate_database_file`、`create_safety_backup`、`replace_database`、`restore_from`、IO 重试 / 路径工具抽到 `src-tauri/src/backup/mod.rs`（名称可按实现调整），保持 `pub(crate)` 可见；
+- [x] 保持 `commands/backup.rs` 的 `get_database_info` / `backup_database` / `restore_database` 对外行为、错误文案与现有测试不变；命令层只做参数与 `AppHandle` 适配；
+- [x] 将「校验 → 安全副本 → 替换 → 重放迁移 → 索引对账 → 恢复索引」封装为可复用函数，供本地恢复与云端恢复共用；
+- [x] 测试：原有备份 / 恢复测试全部迁移或保持通过；新增共享函数测试覆盖无效文件、回滚与旧库迁移补齐。
 
 **完成标准：** 本地备份恢复回归测试全绿；云端恢复无需复制一套替换逻辑。
 
 #### T3 配置、凭据、设备身份与基础状态（1.0 人日）
 
-- [ ] 实现 `cloud_backup/config.rs`：单配置读取 / 新建 / 更新 / 删除；字段校验（`provider`、`label`、`endpoint`、`remote_path`、`interval_minutes`、`retention_count`、`retention_days`、`timeout_ms`、`include_rag_index`、`allow_insecure_http`）；S3 返回 `UNSUPPORTED_PROVIDER`；`encryption_mode` 固定 `age_passphrase`；
-- [ ] 实现地址与路径校验：WebDAV 仅接受 `http(s)`、禁止 URL 内嵌账号密码；Folder 必须为已存在目录且不得为数据库文件 / 数据库所在目录；`remote_path` 去空白、折叠多余斜杠、拒绝 `..`、反斜杠、绝对路径与控制字符；
-- [ ] 复用 `CredentialStore` 实现密码 / 口令读写；键名 `kgn:cloud-backup:<configId>:password` / `:passphrase`；口令至少 12 位；错误映射为 `CREDENTIAL_*` / `PASSPHRASE_*` 文案，避免沿用 API Key 提示；
-- [ ] 实现设备身份：首次启用生成 `cloud_backup.device_id`（UUID），`cloud_backup.device_label` 默认主机名、可修改；删除配置保留设备身份；
-- [ ] 实现启用规则：WebDAV `enabled=1` 要求 `password_ref`；自动备份要求 `passphrase_ref`；Folder 不要求远端密码；清除口令 / 密码同步关闭自动备份；`save_cloud_backup_config` 不接收密码 / 口令；
-- [ ] 实现基础状态读取：配置 + `has_password` / `has_passphrase`、状态行、下次运行时间、最近错误与凭据缺失状态；不返回凭据引用名或明文；
-- [ ] 测试：校验边界、单配置限制、S3 拒绝、路径穿越、数据库目录拒绝、凭据读写 / 清除 / 故障注入、删除配置级联与凭据清理、数据库与错误信息不含测试密码与口令。
+- [x] 实现 `cloud_backup/config.rs`：单配置读取 / 新建 / 更新 / 删除；字段校验（`provider`、`label`、`endpoint`、`remote_path`、`interval_minutes`、`retention_count`、`retention_days`、`timeout_ms`、`include_rag_index`、`allow_insecure_http`）；S3 返回 `UNSUPPORTED_PROVIDER`；`encryption_mode` 固定 `age_passphrase`；
+- [x] 实现地址与路径校验：WebDAV 仅接受 `http(s)`、禁止 URL 内嵌账号密码；Folder 必须为已存在目录且不得为数据库文件 / 数据库所在目录；`remote_path` 去空白、折叠多余斜杠、拒绝 `..`、反斜杠、绝对路径与控制字符；
+- [x] 复用 `CredentialStore` 实现密码 / 口令读写；键名 `kgn:cloud-backup:<configId>:password` / `:passphrase`；口令至少 12 位；错误映射为 `CREDENTIAL_*` / `PASSPHRASE_*` 文案，避免沿用 API Key 提示；
+- [x] 实现设备身份：首次启用生成 `cloud_backup.device_id`（UUID），`cloud_backup.device_label` 默认主机名、可修改；删除配置保留设备身份；
+- [x] 实现启用规则：WebDAV `enabled=1` 要求 `password_ref`；自动备份要求 `passphrase_ref`；Folder 不要求远端密码；清除口令 / 密码同步关闭自动备份；`save_cloud_backup_config` 不接收密码 / 口令；
+- [x] 实现基础状态读取：配置 + `has_password` / `has_passphrase`、状态行、下次运行时间、最近错误与凭据缺失状态；不返回凭据引用名或明文；
+- [x] 测试：校验边界、单配置限制、S3 拒绝、路径穿越、数据库目录拒绝、凭据读写 / 清除 / 故障注入、删除配置级联与凭据清理、数据库与错误信息不含测试密码与口令。
 
 **完成标准：** 无网络即可完成配置保存、凭据设置、启用 / 暂停、删除；所有敏感值只存在于系统凭据与内存；测试覆盖说明书的配置约束。
 
@@ -795,45 +795,45 @@ src-tauri/src/
 
 #### T4 快照生成、数据范围与内容指纹（0.75 人日）
 
-- [ ] 实现 `cloud_backup/snapshot.rs`：单飞锁内用 `VACUUM INTO` 在应用缓存目录生成临时快照；打开副本执行 `PRAGMA quick_check` 与必要业务表校验；
-- [ ] 按 5.4 裁剪：默认删除 `rag_chunks` / `rag_index_builds` / `rag_dirty_sources` / `rag_index_status` 并清空 `embedding.active_profile_id`；始终删除 `cloud_backup_runs` / `cloud_backup_snapshots` / `cloud_backup_status`；`cloud_backup_configs.enabled=0`；清除 `cloud_backup.device_id` / `device_label`；
-- [ ] `include_rag_index=true` 时保留四张 RAG 表，仍排除云端本地运行表与设备设置；`VACUUM` 回收空间后再次校验文件头、`quick_check` 与必要业务表；
-- [ ] 计算业务内容指纹：对 4.2 / 5.4 指定表按主键升序逐行哈希（表名、列名、类型标记、NULL 标记、带长度前缀的值），不依赖文件字节；测试同内容稳定、任一业务 / 配置变化敏感；
-- [ ] 生成快照元数据：id、file、size、sha256（密文，加密后写入）、content_fingerprint、created_at、app_version、schema_version、device_id / device_label、counts、encryption；空库允许并提示；>100 MB 返回体积提示字段；
-- [ ] 所有失败 / 取消路径清理临时文件；指纹未变化且非强制时记录 `skipped`，不上传；
-- [ ] 测试：快照可打开、`quick_check`、业务表数量一致；默认无 RAG 表与本地运行表；设备字段与 `enabled` 被清理；`embedding.active_profile_id` 清空；指纹稳定性与敏感性；空库；临时文件清理；`include_rag_index` 两个分支。
+- [x] 实现 `cloud_backup/snapshot.rs`：单飞锁内用 `VACUUM INTO` 在应用缓存目录生成临时快照；打开副本执行 `PRAGMA quick_check` 与必要业务表校验；
+- [x] 按 5.4 裁剪：默认删除 `rag_chunks` / `rag_index_builds` / `rag_dirty_sources` / `rag_index_status` 并清空 `embedding.active_profile_id`；始终删除 `cloud_backup_runs` / `cloud_backup_snapshots` / `cloud_backup_status`；`cloud_backup_configs.enabled=0`；清除 `cloud_backup.device_id` / `device_label`；
+- [x] `include_rag_index=true` 时保留四张 RAG 表，仍排除云端本地运行表与设备设置；`VACUUM` 回收空间后再次校验文件头、`quick_check` 与必要业务表；
+- [x] 计算业务内容指纹：对 4.2 / 5.4 指定表按主键升序逐行哈希（表名、列名、类型标记、NULL 标记、带长度前缀的值），不依赖文件字节；测试同内容稳定、任一业务 / 配置变化敏感；
+- [x] 生成快照元数据：id、file、size、sha256（密文，加密后写入）、content_fingerprint、created_at、app_version、schema_version、device_id / device_label、counts、encryption；空库允许并提示；>100 MB 返回体积提示字段；
+- [x] 所有失败 / 取消路径清理临时文件；指纹未变化且非强制时记录 `skipped`，不上传；
+- [x] 测试：快照可打开、`quick_check`、业务表数量一致；默认无 RAG 表与本地运行表；设备字段与 `enabled` 被清理；`embedding.active_profile_id` 清空；指纹稳定性与敏感性；空库；临时文件清理；`include_rag_index` 两个分支。
 
 **完成标准：** 快照内容与数据范围完全符合 5.4；指纹相同跳过、变化上传；失败不留临时文件。
 
 #### T5 压缩与 age 口令加密 / 解密（0.5 人日）
 
-- [ ] 实现 `cloud_backup/crypto.rs`：gzip 流式压缩 → `age` 口令加密 → `.db.age`；加密完成后计算密文 SHA-256 并写入 meta；
-- [ ] 实现流式解密：先校验密文 SHA-256，再解密到临时 `.db`；错误口令 / 认证失败映射 `PASSPHRASE_INVALID`，哈希不一致映射 `SNAPSHOT_CORRUPTED`；不触碰当前数据库；
-- [ ] 进度回调按读写字节节流；大文件不整文件读入内存；成功 / 失败 / 取消后清理全部临时文件；
-- [ ] 测试：正确口令回环、错误口令、篡改密文、截断文件、哈希不一致、空文件 / 大文件（可用阈值模拟）、临时文件清理；数据库与日志不出现测试口令。
+- [x] 实现 `cloud_backup/crypto.rs`：gzip 流式压缩 → `age` 口令加密 → `.db.age`；加密完成后计算密文 SHA-256 并写入 meta；
+- [x] 实现流式解密：先校验密文 SHA-256，再解密到临时 `.db`；错误口令 / 认证失败映射 `PASSPHRASE_INVALID`，哈希不一致映射 `SNAPSHOT_CORRUPTED`；不触碰当前数据库；
+- [x] 进度回调按读写字节节流；大文件不整文件读入内存；成功 / 失败 / 取消后清理全部临时文件；
+- [x] 测试：正确口令回环、错误口令、篡改密文、截断文件、哈希不一致、空文件 / 大文件（可用阈值模拟）、临时文件清理；数据库与日志不出现测试口令。
 
 **完成标准：** 加密快照只能被正确口令解密；任何校验失败都不产生可恢复的临时明文残留。
 
 #### T6 manifest、保留策略与 Folder 适配器（0.75 人日）
 
-- [ ] 定义 `RemoteStorage` trait（目录创建、原子写入、流式读取、列表、删除、重命名能力探测、连接测试）与统一错误映射；新增 `MemoryRemoteStorage` 供测试；
-- [ ] 实现远端布局：`<remote_path>/devices/<device-id>/manifest.json`、`snapshots/kgn-<UTC 时间戳>-<短随机>.db.age` 与 `.meta.json`；文件名校验与路径段安全编码；
-- [ ] 实现 manifest / meta 序列化与反序列化：format、app、device、updated_at、snapshots 精简索引；meta 完整字段；缺失 / 损坏 manifest 时从 `snapshots/*.meta.json` 重建；损坏条目跳过并提示；
-- [ ] 实现原子更新：先写 `.tmp`，再重命名 / MOVE 覆盖；不支持原子移动时退化为直接写入并保留上一版 manifest；提供清理超过 24 小时孤立 `.tmp` 的辅助能力（由 T9 启动恢复调用）；
-- [ ] 实现保留策略纯函数：按 `created_at` 倒序、最新一份永不删除、`retention_days` 内不删、超过保护期且超过份数才删；删除 `.db.age` + `.meta.json`；删除失败不阻断备份；上传失败不执行清理；只作用于当前设备命名空间；
-- [ ] 实现 Folder 适配器：临时文件 + 重命名 + IO 重试；目录不存在时逐级创建；文件锁重试；测试中文路径、特殊字符、覆盖、目录缺失、锁冲突模拟；
-- [ ] 测试：manifest 往返 / 重建 / 损坏降级、保留策略边界、Folder 写入 / 读取 / 删除 / 列表、孤立 `.tmp` 清理。
+- [x] 定义 `RemoteStorage` trait（目录创建、原子写入、流式读取、列表、删除、重命名能力探测、连接测试）与统一错误映射；新增 `MemoryRemoteStorage` 供测试；
+- [x] 实现远端布局：`<remote_path>/devices/<device-id>/manifest.json`、`snapshots/kgn-<UTC 时间戳>-<短随机>.db.age` 与 `.meta.json`；文件名校验与路径段安全编码；
+- [x] 实现 manifest / meta 序列化与反序列化：format、app、device、updated_at、snapshots 精简索引；meta 完整字段；缺失 / 损坏 manifest 时从 `snapshots/*.meta.json` 重建；损坏条目跳过并提示；
+- [x] 实现原子更新：先写 `.tmp`，再重命名 / MOVE 覆盖；不支持原子移动时退化为直接写入并保留上一版 manifest；提供清理超过 24 小时孤立 `.tmp` 的辅助能力（由 T9 启动恢复调用）；
+- [x] 实现保留策略纯函数：按 `created_at` 倒序、最新一份永不删除、`retention_days` 内不删、超过保护期且超过份数才删；删除 `.db.age` + `.meta.json`；删除失败不阻断备份；上传失败不执行清理；只作用于当前设备命名空间；
+- [x] 实现 Folder 适配器：临时文件 + 重命名 + IO 重试；目录不存在时逐级创建；文件锁重试；测试中文路径、特殊字符、覆盖、目录缺失、锁冲突模拟；
+- [x] 测试：manifest 往返 / 重建 / 损坏降级、保留策略边界、Folder 写入 / 读取 / 删除 / 列表、孤立 `.tmp` 清理。
 
 **完成标准：** Folder 适配器可在临时目录完成完整远端生命周期；manifest 损坏可重建；保留策略不误删最新快照。
 
 #### T7 WebDAV 适配器与连接测试（0.75 人日）
 
-- [ ] 实现 `cloud_backup/remote/webdav.rs`：`MKCOL`（405 视为已存在）、`PUT`（先 `.tmp` 再 `MOVE`，不支持时直接 PUT）、`GET` 流式下载、`PROPFIND Depth:1` 解析 207、`DELETE`；路径段 percent-encoding；
-- [ ] 实现 Basic Auth over HTTPS；HTTP 仅 localhost；局域网 HTTP 需 `allow_insecure_http=true` 且界面持续提示；不忽略证书错误；不跟随跨主机重定向；错误信息脱敏（URL、Authorization、密码）；
-- [ ] 状态码映射：401/403 → `CLOUD_AUTH_FAILED`；404/409 → `CLOUD_PATH_INVALID` / `CLOUD_CONFLICT`；423 → `CLOUD_LOCKED`；429 → `CLOUD_RATE_LIMITED`；5xx → 可重试网络错误；507 → `CLOUD_QUOTA_EXCEEDED`；超时 / DNS / TLS → `CLOUD_TIMEOUT` / `CLOUD_UNREACHABLE`；
-- [ ] 实现连接测试六步：地址 / 凭据校验 → `PROPFIND` 根 → `MKCOL` 应用 / 设备目录 → 上传随机小文件 → 下载比对 → 删除；返回延迟、可用状态、失败原因；不自动保存草稿；
-- [ ] 使用 `ScriptedRemoteHttpTransport` / Mock 响应覆盖方法、路径编码、207 XML、401/403/409/423/429/507、超时、重定向拒绝与中文路径；T0 若 `ureq` 无法满足流式 / 自定义方法，按备选方案实现但保持 trait 不变；
-- [ ] 可选：用坚果云或 Nextcloud 真实账号手工验证连接与读写（不作为 CI 依赖）。
+- [x] 实现 `cloud_backup/remote/webdav.rs`：`MKCOL`（405 视为已存在）、`PUT`（先 `.tmp` 再 `MOVE`，不支持时直接 PUT）、`GET` 流式下载、`PROPFIND Depth:1` 解析 207、`DELETE`；路径段 percent-encoding；
+- [x] 实现 Basic Auth over HTTPS；HTTP 仅 localhost；局域网 HTTP 需 `allow_insecure_http=true` 且界面持续提示；不忽略证书错误；不跟随跨主机重定向；错误信息脱敏（URL、Authorization、密码）；
+- [x] 状态码映射：401/403 → `CLOUD_AUTH_FAILED`；404/409 → `CLOUD_PATH_INVALID` / `CLOUD_CONFLICT`；423 → `CLOUD_LOCKED`；429 → `CLOUD_RATE_LIMITED`；5xx → 可重试网络错误；507 → `CLOUD_QUOTA_EXCEEDED`；超时 / DNS / TLS → `CLOUD_TIMEOUT` / `CLOUD_UNREACHABLE`；
+- [x] 实现连接测试六步：地址 / 凭据校验 → `PROPFIND` 根 → `MKCOL` 应用 / 设备目录 → 上传随机小文件 → 下载比对 → 删除；返回延迟、可用状态、失败原因；不自动保存草稿；
+- [x] 使用 `ScriptedRemoteHttpTransport` / Mock 响应覆盖方法、路径编码、207 XML、401/403/409/423/429/507、超时、重定向拒绝与中文路径；T0 若 `ureq` 无法满足流式 / 自定义方法，按备选方案实现但保持 trait 不变；
+- [x] 可选：已用坚果云真实账号手工验证连接与读写（2026-12-18，不作为 CI 依赖）；真实冒烟通过，并修复坚果云 `MOVE` 覆盖返回 409 的兼容性问题；记录见 `docs/T7-坚果云WebDAV手工验收记录-20261218.md`；
 
 **完成标准：** Mock WebDAV 全链路测试通过；真实 WebDAV 手工连接测试成功或记录环境限制。
 
@@ -845,36 +845,36 @@ src-tauri/src/
 
 #### T8 备份编排、单飞、事件与运行历史（0.75 人日）
 
-- [ ] 实现 `cloud_backup/service.rs`：`run_backup(trigger, force, passphrase?)` 编排「快照 → 加密 → 上传 → manifest → prune」；单飞锁；备份与恢复互斥；重复触发返回 `CLOUD_BUSY`；
-- [ ] 实现运行记录：开始插入 `cloud_backup_runs(status=running)`，结束更新 `succeeded / failed / skipped / cancelled`；更新 `cloud_backup_status`（`last_attempt_at`、`last_success_at`、`last_fingerprint`、`last_error`、`next_run_at`、`retry_count`）；运行历史保留最近 50 条；
-- [ ] 实现 `cloud-backup://progress` / `finished` / `status` 事件，按阶段与字节进度节流；事件不携带笔记正文、口令或密码；
-- [ ] 实现取消：阶段边界检查取消标记，当前 HTTP 请求完成后停止；取消返回 `cancelled` 并清理临时文件；已上传成功的快照不因后续清理取消而回滚；
-- [ ] 实现跳过：指纹未变化且 `force=false` 记录 `skipped`，不加密不上传；强制备份绕过；
-- [ ] 实现失败语义：上传失败保留旧 manifest；清理失败只记录错误；成功后才执行保留策略；失败不改变 `last_success_at`；
-- [ ] 测试：成功 / 跳过 / 强制 / 失败 / 取消；重复触发 `CLOUD_BUSY`；运行历史与状态字段；事件负载字段；临时文件清理；不泄露测试密钥。
+- [x] 实现 `cloud_backup/service.rs`：`run_backup(trigger, force, passphrase?)` 编排「快照 → 加密 → 上传 → manifest → prune」；单飞锁；备份与恢复互斥；重复触发返回 `CLOUD_BUSY`；
+- [x] 实现运行记录：开始插入 `cloud_backup_runs(status=running)`，结束更新 `succeeded / failed / skipped / cancelled`；更新 `cloud_backup_status`（`last_attempt_at`、`last_success_at`、`last_fingerprint`、`last_error`、`next_run_at`、`retry_count`）；运行历史保留最近 50 条；
+- [x] 实现 `cloud-backup://progress` / `finished` / `status` 事件，按阶段与字节进度节流；事件不携带笔记正文、口令或密码；
+- [x] 实现取消：阶段边界检查取消标记，当前 HTTP 请求完成后停止；取消返回 `cancelled` 并清理临时文件；已上传成功的快照不因后续清理取消而回滚；
+- [x] 实现跳过：指纹未变化且 `force=false` 记录 `skipped`，不加密不上传；强制备份绕过；
+- [x] 实现失败语义：上传失败保留旧 manifest；清理失败只记录错误；成功后才执行保留策略；失败不改变 `last_success_at`；
+- [x] 测试：成功 / 跳过 / 强制 / 失败 / 取消；重复触发 `CLOUD_BUSY`；运行历史与状态字段；事件负载字段；临时文件清理；不泄露测试密钥。
 
 **完成标准：** 手动备份命令可完整跑通 Folder；状态、历史与事件与说明书一致。
 
 #### T9 调度器、重试与启动恢复（0.5 人日）
 
-- [ ] 实现 `cloud_backup/scheduler.rs`：独立后台线程；启动后延迟 60 秒首次检查，运行期间每 60 秒检查；`next_run_at = last_success_at + interval_minutes`，从未成功取当前时间 + 启动延迟；应用退出停止线程；
-- [ ] 自动备份条件：`enabled=1`、WebDAV `password_ref` 可用、`passphrase_ref` 非空；缺少口令时暂停自动备份并发出 `status` 事件，绝不静默失败；
-- [ ] 实现重试：423 / 429 / 5xx / 超时 / DNS / TLS 可重试，按 1 / 5 / 15 分钟退避最多 3 次；401 / 403 / 404 / 409 / 507 / 加密失败不自动重试；成功重置 `retry_count`；手动备份不阻塞等待退避；
-- [ ] 实现启动恢复：把 `running` 运行记录标记为失败 / 中断并写入脱敏原因；清理本地临时文件；清理远端超过 24 小时的孤立 `.tmp`；重新计算 `next_run_at`；不自动开始备份或恢复；本地恢复后若云端配置启用但凭据缺失则暂停并提示；
-- [ ] 实现时钟注入（`Clock` trait）与纯函数 `compute_next_run_at` / `retry_delay`，测试不依赖真实等待；
-- [ ] 测试：启动延迟、到期检查、无变化跳过、重试计数与下次时间、凭据缺失暂停、应用重启后状态、时钟边界。
+- [x] 实现 `cloud_backup/scheduler.rs`：独立后台线程；启动后延迟 60 秒首次检查，运行期间每 60 秒检查；`next_run_at = last_success_at + interval_minutes`，从未成功取当前时间 + 启动延迟；应用退出停止线程；
+- [x] 自动备份条件：`enabled=1`、WebDAV `password_ref` 可用、`passphrase_ref` 非空；缺少口令时暂停自动备份并发出 `status` 事件，绝不静默失败；
+- [x] 实现重试：423 / 429 / 5xx / 超时 / DNS / TLS 可重试，按 1 / 5 / 15 分钟退避最多 3 次；401 / 403 / 404 / 409 / 507 / 加密失败不自动重试；成功重置 `retry_count`；手动备份不阻塞等待退避；
+- [x] 实现启动恢复：把 `running` 运行记录标记为失败 / 中断并写入脱敏原因；清理本地临时文件；清理远端超过 24 小时的孤立 `.tmp`；重新计算 `next_run_at`；不自动开始备份或恢复；本地恢复后若云端配置启用但凭据缺失则暂停并提示；
+- [x] 实现时钟注入（`Clock` trait）与纯函数 `compute_next_run_at` / `retry_delay`，测试不依赖真实等待；
+- [x] 测试：启动延迟、到期检查、无变化跳过、重试计数与下次时间、凭据缺失暂停、应用重启后状态、时钟边界。
 
 **完成标准：** 自动备份在 Mock 时钟下按计划触发；重启后调度恢复；无口令时不自动上传。
 
 #### T10 云端恢复编排与回滚（0.75 人日）
 
-- [ ] 实现 `cloud_backup/restore.rs`：预检查（快照存在、`schema_version` 不高于当前 `MIGRATIONS.len()`、其他设备警告标记、备份 / 恢复互斥、口令可用）；前端保存草稿由 T11 负责；
-- [ ] 下载 `.db.age` 到临时文件，边写边算 SHA-256；与 `meta.sha256` 比对；不一致返回 `SNAPSHOT_CORRUPTED`，不触碰当前数据库；
-- [ ] 校验 SHA-256 后解密到临时 `.db`；校验 SQLite 文件头、`quick_check`、必要业务表；复用 T2 的共享恢复管线创建安全副本、暂停 `IndexService`、替换数据库、重放迁移、索引对账、恢复索引服务；失败按 §13.3 回滚并恢复索引服务；
-- [ ] 恢复成功后处理状态：`cloud_backup_configs.enabled=0`；清除并重新生成 `cloud_backup.device_id`、重置 `device_label`；保留配置元数据；凭据按本机 keyring 重新判定 `has_password` / `has_passphrase`；返回源快照、来源设备、安全副本、恢复时间与数据库信息；
-- [ ] 恢复其他设备快照返回设备警告信息；恢复更高 schema 拒绝；旧 schema（001–003）恢复后由迁移补齐 `004` 表；恢复后 RAG 索引由现有服务重建 / 对账；
-- [ ] 所有临时文件清理；前端可重新加载；本地 `restore_database` 行为不变；
-- [ ] 测试：成功恢复（含旧库）、哈希不一致、错误口令、损坏文件、迁移失败、索引对账失败、回滚、其他设备、schema 过新、备份中恢复 / 恢复中备份返回 `CLOUD_BUSY`、恢复后配置暂停与设备 ID 重新生成。
+- [x] 实现 `cloud_backup/restore.rs`：预检查（快照存在、`schema_version` 不高于当前 `MIGRATIONS.len()`、其他设备警告标记、备份 / 恢复互斥、口令可用）；前端保存草稿由 T11 负责；
+- [x] 下载 `.db.age` 到临时文件，边写边算 SHA-256；与 `meta.sha256` 比对；不一致返回 `SNAPSHOT_CORRUPTED`，不触碰当前数据库；
+- [x] 校验 SHA-256 后解密到临时 `.db`；校验 SQLite 文件头、`quick_check`、必要业务表；复用 T2 的共享恢复管线创建安全副本、暂停 `IndexService`、替换数据库、重放迁移、索引对账、恢复索引服务；失败按 §13.3 回滚并恢复索引服务；
+- [x] 恢复成功后处理状态：`cloud_backup_configs.enabled=0`；清除并重新生成 `cloud_backup.device_id`、重置 `device_label`；保留配置元数据；凭据按本机 keyring 重新判定 `has_password` / `has_passphrase`；返回源快照、来源设备、安全副本、恢复时间与数据库信息；
+- [x] 恢复其他设备快照返回设备警告信息；恢复更高 schema 拒绝；旧 schema（001–003）恢复后由迁移补齐 `004` 表；恢复后 RAG 索引由现有服务重建 / 对账；
+- [x] 所有临时文件清理；前端可重新加载；本地 `restore_database` 行为不变；
+- [x] 测试：成功恢复（含旧库）、哈希不一致、错误口令、损坏文件、迁移失败、索引对账失败、回滚、其他设备、schema 过新、备份中恢复 / 恢复中备份返回 `CLOUD_BUSY`、恢复后配置暂停与设备 ID 重新生成。
 
 **完成标准：** 云端恢复的每个失败分支都不破坏当前数据库；成功恢复后业务数据完整、索引可对账、云端备份保持暂停。
 
@@ -886,15 +886,15 @@ src-tauri/src/
 
 #### T11 云端备份设置面板与交互（1.75 人日）
 
-- [ ] 新增 `src/types/cloudBackup.ts`、`src/services/cloudBackup.ts`：全部命令封装（camelCase）、`parseCloudBackupError`、事件订阅 / 取消监听、Folder 目录选择对话框；
-- [ ] 新增 `src/utils/cloudBackup.ts` 纯函数：状态推导、表单校验（与后端规则一致）、错误码 → 文案 / 操作、字节 / 时间 / 耗时格式化、阶段文案、确认文案；对应 Vitest 测试；
-- [ ] 新增 `CloudBackupPanel.vue` 并接入 `SettingsView.vue`「数据与备份」：未配置 / 已配置未启用 / 已启用 / 运行中 / 失败 / 凭据缺失 / 恢复中全部状态；摘要、下次计划、最近成功 / 错误、快照数、操作按钮；事件订阅仅在挂载期间生效，卸载取消；
-- [ ] 新增配置弹窗：WebDAV / Folder 字段切换、Folder 目录选择、密码「已设置 / 更换 / 清除」、口令二次确认与记住开关（默认关闭）、间隔 / 保留 / 超时、`include_rag_index` 高级开关与风险提示、局域网 HTTP 风险确认；测试连接（草稿 + 临时密码，不保存）；保存 / 启用确认；
-- [ ] 新增快照列表弹窗：按设备分组、时间 / 大小 / 版本 / 数据量、空状态、刷新、删除确认、其他设备警告、恢复入口；
-- [ ] 新增恢复流程：确认文案、口令输入（未记住时）、恢复前 `notes.flushSave()`、进度（下载 → 校验 → 解密 → 恢复 → 重建索引）、禁止重复恢复与编辑、成功提示并重新加载；失败显示脱敏错误与重试；
-- [ ] `finished` 后重新拉取状态与配置；按钮忙碌态与禁用态；深浅色 / 窄窗口 / 键盘 / Esc 关闭；复用 `BaseModal` / `ConfirmDialog` / `AppIcon` / 主题令牌；
-- [ ] 文案采用说明书 §16.3；不显示完整 Authorization、密码、口令或带凭据 URL；不引入全局 store 或路由变更；
-- [ ] 测试：纯函数（状态、校验、错误映射、格式化、确认文案）与服务参数映射；可选组件测试沿用 `web-node` 渲染器；`npm run build` 通过。
+- [x] 新增 `src/types/cloudBackup.ts`、`src/services/cloudBackup.ts`：全部命令封装（camelCase）、`parseCloudBackupError`、事件订阅 / 取消监听、Folder 目录选择对话框；
+- [x] 新增 `src/utils/cloudBackup.ts` 纯函数：状态推导、表单校验（与后端规则一致）、错误码 → 文案 / 操作、字节 / 时间 / 耗时格式化、阶段文案、确认文案；对应 Vitest 测试；
+- [x] 新增 `CloudBackupPanel.vue` 并接入 `SettingsView.vue`「数据与备份」：未配置 / 已配置未启用 / 已启用 / 运行中 / 失败 / 凭据缺失 / 恢复中全部状态；摘要、下次计划、最近成功 / 错误、快照数、操作按钮；事件订阅仅在挂载期间生效，卸载取消；
+- [x] 新增配置弹窗：WebDAV / Folder 字段切换、Folder 目录选择、密码「已设置 / 更换 / 清除」、口令二次确认与记住开关（默认关闭）、间隔 / 保留 / 超时、`include_rag_index` 高级开关与风险提示、局域网 HTTP 风险确认；测试连接（草稿 + 临时密码，不保存）；保存 / 启用确认；
+- [x] 新增快照列表弹窗：按设备分组、时间 / 大小 / 版本 / 数据量、空状态、刷新、删除确认、其他设备警告、恢复入口；
+- [x] 新增恢复流程：确认文案、口令输入（未记住时）、恢复前 `notes.flushSave()`、进度（下载 → 校验 → 解密 → 恢复 → 重建索引）、禁止重复恢复与编辑、成功提示并重新加载；失败显示脱敏错误与重试；
+- [x] `finished` 后重新拉取状态与配置；按钮忙碌态与禁用态；深浅色 / 窄窗口 / 键盘 / Esc 关闭；复用 `BaseModal` / `ConfirmDialog` / `AppIcon` / 主题令牌；
+- [x] 文案采用说明书 §16.3；不显示完整 Authorization、密码、口令或带凭据 URL；不引入全局 store 或路由变更；
+- [x] 测试：纯函数（状态、校验、错误映射、格式化、确认文案）与服务参数映射；可选组件测试沿用 `web-node` 渲染器；`npm run build` 通过。
 
 **完成标准：** 设置页可完成「配置 → 测试 → 立即备份 → 查看快照 → 恢复 → 暂停 / 删除」完整操作；所有状态与错误有中文提示；深色 / 窄窗口无布局破坏；无密钥回显。
 
@@ -906,13 +906,13 @@ src-tauri/src/
 
 #### T12 集成测试、文档与验收（0.75 人日）
 
-- [ ] 跑通 `cd src-tauri && cargo test`、`npm run test:unit`、`npm run build`，确保原有测试全部通过；
-- [ ] 按 9.2 手工验收清单逐项执行；Folder 必测，WebDAV 可选真实账号；记录截图 / 结果 / 环境；
-- [ ] 编写 `docs/云端备份使用说明.md`（或在 `docs/用户手册.md` 增加章节）：配置、口令、备份、恢复、保留、隐私与限制；更新 `README.md` 与 `task.md` 进度（或按仓库约定归档）；
-- [ ] 产出 `docs/T12-云端备份验收记录.md`：测试矩阵结果、与说明书差异（A4 补充、错误码、命令微调）、已知限制（WebDAV 各家差异、无托盘、恢复后需重新启用）；
-- [ ] 打包冒烟：`npm run tauri build` 或至少 `cargo build --release` + 前端构建；检查新增依赖对安装包体积 / 启动时间 / keyring 权限的影响；确认未配置时无网络请求；
-- [ ] 扫描数据库、快照、manifest、meta、日志与测试输出，确认无测试密码 / 口令 / API Key；检查错误详情复制内容已脱敏；
-- [ ] 整理未完成项与后续版本建议（S3、恢复密钥、托盘、OAuth、manifest 加密）。
+- [x] 跑通 `cd src-tauri && cargo test`、`npm run test:unit`、`npm run build`，确保原有测试全部通过；
+- [x] 按 9.2 手工验收清单逐项执行；Folder 必测，WebDAV 可选真实账号；记录截图 / 结果 / 环境；
+- [x] 编写 `docs/云端备份使用说明.md`（或在 `docs/用户手册.md` 增加章节）：配置、口令、备份、恢复、保留、隐私与限制；更新 `README.md` 与 `task.md` 进度（或按仓库约定归档）；
+- [x] 产出 `docs/T12-云端备份验收记录.md`：测试矩阵结果、与说明书差异（A4 补充、错误码、命令微调）、已知限制（WebDAV 各家差异、无托盘、恢复后需重新启用）；
+- [x] 打包冒烟：`npm run tauri build` 或至少 `cargo build --release` + 前端构建；检查新增依赖对安装包体积 / 启动时间 / keyring 权限的影响；确认未配置时无网络请求；
+- [x] 扫描数据库、快照、manifest、meta、日志与测试输出，确认无测试密码 / 口令 / API Key；检查错误详情复制内容已脱敏；
+- [x] 整理未完成项与后续版本建议（S3、恢复密钥、托盘、OAuth、manifest 加密）。
 
 **完成标准：** 所有自动化与手工验收通过；无高优先级缺陷；文档与交付物齐备；云端备份默认关闭且不影响本地功能。
 
