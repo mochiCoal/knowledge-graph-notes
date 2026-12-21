@@ -984,13 +984,13 @@ kbd {
   font-size: 11px;
 }
 
-@media (max-width: 860px) {
+@container page (max-width: 860px) {
   .session-rating__grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 640px) {
+@container page (max-width: 640px) {
   .review-session {
     padding: 16px;
   }
@@ -1014,7 +1014,7 @@ kbd {
   }
 }
 
-@media (max-width: 380px) {
+@container page (max-width: 380px) {
   .session-rating__grid {
     grid-template-columns: 1fr;
   }

@@ -93,26 +93,6 @@ function goToNotes(): void {
 
 <template>
   <section class="review-overview" aria-label="今日复习概览">
-    <header class="review-overview__header">
-      <div>
-        <h2 class="review-overview__title">今日概览</h2>
-        <p class="review-overview__subtitle">
-          {{ resetLabel }}
-          <template v-if="overview"> · 连续复习 {{ overview.streak_days }} 天</template>
-        </p>
-      </div>
-      <button
-        type="button"
-        class="ghost-button review-overview__refresh"
-        :disabled="isRefreshing"
-        @click="refreshAll"
-      >
-        <span v-if="isRefreshing" class="spinner" />
-        <AppIcon v-else name="refresh" :size="14" />
-        {{ isRefreshing ? '刷新中…' : '刷新' }}
-      </button>
-    </header>
-
     <div v-if="review.errorMessage" class="review-alert" role="alert">
       <AppIcon name="alert" :size="15" />
       <span class="review-alert__text">{{ review.errorMessage }}</span>
@@ -138,109 +118,6 @@ function goToNotes(): void {
     </div>
 
     <template v-else>
-      <div class="overview-hero">
-        <div class="overview-hero__main">
-          <span class="overview-hero__eyebrow">今日已复习</span>
-          <div class="overview-hero__value">
-            {{ formatNumber(today.review_done) }}
-            <span>/ {{ formatNumber(today.review_limit) }}</span>
-          </div>
-          <p class="overview-hero__hint">
-            今日复习剩余 {{ formatNumber(today.review_remaining) }} 张 · 新卡已学
-            {{ formatNumber(today.new_done) }} / {{ formatNumber(today.new_limit) }}（剩余
-            {{ formatNumber(today.new_remaining) }}）
-          </p>
-        </div>
-        <div class="overview-streak" aria-label="连续复习天数">
-          <AppIcon name="sparkles" :size="18" />
-          <div class="overview-streak__text">
-            <span>连续复习</span>
-            <strong>{{ overview.streak_days }} 天</strong>
-          </div>
-        </div>
-      </div>
-
-      <div class="overview-grid">
-        <article class="overview-stat">
-          <div class="overview-stat__label">
-            <AppIcon name="sparkles" :size="14" />
-            新卡已学
-          </div>
-          <div class="overview-stat__value">{{ formatNumber(today.new_done) }}</div>
-          <p class="overview-stat__sub">
-            上限 {{ formatNumber(today.new_limit) }} · 剩余
-            {{ formatNumber(today.new_remaining) }}
-          </p>
-        </article>
-
-        <article class="overview-stat">
-          <div class="overview-stat__label">
-            <AppIcon name="clock" :size="14" />
-            到期学习
-          </div>
-          <div class="overview-stat__value">{{ formatNumber(today.due_learning) }}</div>
-          <p class="overview-stat__sub">待回收的学习 / 重学卡</p>
-        </article>
-
-        <article class="overview-stat">
-          <div class="overview-stat__label">
-            <AppIcon name="review" :size="14" />
-            到期复习
-          </div>
-          <div class="overview-stat__value">{{ formatNumber(today.due_review) }}</div>
-          <p class="overview-stat__sub">今日已复习 {{ formatNumber(today.review_done) }} 张</p>
-        </article>
-
-        <article class="overview-stat">
-          <div class="overview-stat__label">
-            <AppIcon name="check" :size="14" />
-            已复习
-          </div>
-          <div class="overview-stat__value">{{ formatNumber(today.review_done) }}</div>
-          <p class="overview-stat__sub">
-            上限 {{ formatNumber(today.review_limit) }} · 剩余
-            {{ formatNumber(today.review_remaining) }}
-          </p>
-        </article>
-
-        <article class="overview-stat">
-          <div class="overview-stat__label">
-            <AppIcon name="library" :size="14" />
-            活跃卡片
-          </div>
-          <div class="overview-stat__value">{{ formatNumber(overview.totals.active_cards) }}</div>
-          <p class="overview-stat__sub">其中新卡 {{ formatNumber(overview.totals.new_cards) }} 张</p>
-        </article>
-
-        <article class="overview-stat">
-          <div class="overview-stat__label">
-            <AppIcon name="alert" :size="14" />
-            孤儿卡片
-          </div>
-          <div class="overview-stat__value">{{ formatNumber(overview.totals.orphaned_cards) }}</div>
-          <p class="overview-stat__sub">笔记改动后暂存的卡片</p>
-        </article>
-      </div>
-
-      <div class="overview-notices">
-        <p v-if="limitMessages?.newLimitMessage" class="overview-notice overview-notice--warning">
-          {{ limitMessages.newLimitMessage }}
-        </p>
-        <p v-if="limitMessages?.reviewLimitMessage" class="overview-notice overview-notice--warning">
-          {{ limitMessages.reviewLimitMessage }}
-        </p>
-        <p class="overview-next-due">
-          <AppIcon name="clock" :size="14" />
-          <span v-if="nextDueAt">
-            下次到期：{{ nextDueLabel }}
-            <template v-if="nextDueCountdown && nextDueCountdown !== '已到期'">
-              （{{ nextDueCountdown }}后）
-            </template>
-          </span>
-          <span v-else>下次到期：暂无</span>
-        </p>
-      </div>
-
       <div class="overview-queue">
         <div v-if="review.isQueueLoading" class="review-state" role="status">
           <span class="spinner" />
@@ -282,9 +159,9 @@ function goToNotes(): void {
 
         <div v-else class="overview-queue__ready">
           <div>
-            <p class="overview-queue__title">队列已就绪</p>
+            <p class="overview-queue__title">待复习 {{ formatNumber(review.queue.length) }} 张</p>
             <p class="overview-queue__hint">
-              当前待复习 {{ review.queue.length }} 张，开始后将逐张显示正面、翻面并评分。
+              到期学习 {{ formatNumber(today.due_learning) }} 张 · 到期复习 {{ formatNumber(today.due_review) }} 张
             </p>
           </div>
           <button
@@ -294,10 +171,63 @@ function goToNotes(): void {
             @click="startReview"
           >
             <AppIcon name="review" :size="15" />
-            {{ hasQueueItems ? `开始复习（${review.queue.length} 张）` : '开始复习' }}
+            开始复习
           </button>
         </div>
       </div>
+      <div class="overview-notices">
+        <p v-if="limitMessages?.newLimitMessage" class="overview-notice overview-notice--warning">
+          {{ limitMessages.newLimitMessage }}
+        </p>
+        <p v-if="limitMessages?.reviewLimitMessage" class="overview-notice overview-notice--warning">
+          {{ limitMessages.reviewLimitMessage }}
+        </p>
+        <p class="overview-next-due">
+          <AppIcon name="clock" :size="14" />
+          <span v-if="nextDueAt">
+            下次到期：{{ nextDueLabel }}
+            <template v-if="nextDueCountdown && nextDueCountdown !== '已到期'">
+              （{{ nextDueCountdown }}后）
+            </template>
+          </span>
+          <span v-else>下次到期：暂无</span>
+        </p>
+      </div>
+
+      <section class="overview-progress" aria-label="今日进度">
+        <header>
+          <h2>今日进度</h2>
+          <span>连续复习 {{ overview.streak_days }} 天</span>
+          <button type="button" class="ghost-button" :disabled="isRefreshing" @click="refreshAll">
+            <span v-if="isRefreshing" class="spinner" />
+            <AppIcon v-else name="refresh" :size="14" />
+            {{ isRefreshing ? '刷新中…' : '刷新' }}
+          </button>
+        </header>
+        <div class="overview-grid">
+          <div class="progress-item">
+            <p>已复习 <strong>{{ formatNumber(today.review_done) }}</strong> / {{ formatNumber(today.review_limit) }}</p>
+            <progress aria-label="今日复习进度" :max="today.review_limit || 1" :value="today.review_done" />
+            <span>剩余额度 {{ formatNumber(today.review_remaining) }} 张</span>
+          </div>
+          <div class="progress-item">
+            <p>已学新卡 <strong>{{ formatNumber(today.new_done) }}</strong> / {{ formatNumber(today.new_limit) }}</p>
+            <progress aria-label="今日新卡进度" :max="today.new_limit || 1" :value="today.new_done" />
+            <span>剩余额度 {{ formatNumber(today.new_remaining) }} 张</span>
+          </div>
+        </div>
+        <p>{{ resetLabel }}</p>
+      </section>
+
+      <details class="overview-details">
+        <summary>卡片明细</summary>
+        <dl>
+          <div><dt>到期学习</dt><dd>{{ formatNumber(today.due_learning) }}</dd></div>
+          <div><dt>到期复习</dt><dd>{{ formatNumber(today.due_review) }}</dd></div>
+          <div><dt>活跃卡片</dt><dd>{{ formatNumber(overview.totals.active_cards) }}（含新卡 {{ formatNumber(overview.totals.new_cards) }} 张）</dd></div>
+          <div><dt>孤儿卡片（笔记改动后暂存）</dt><dd>{{ formatNumber(overview.totals.orphaned_cards) }}</dd></div>
+        </dl>
+      </details>
     </template>
   </section>
 </template>
@@ -306,36 +236,9 @@ function goToNotes(): void {
 .review-overview {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 22px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-}
-
-.review-overview__header {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
-.review-overview__title {
-  font-size: 17px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.review-overview__subtitle {
-  margin-top: 4px;
-  color: var(--color-text-muted);
-  font-size: 12px;
-}
-
-.review-overview__refresh {
-  height: 32px;
-  padding: 0 12px;
-  font-size: 12px;
+  gap: 14px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 .review-alert {
@@ -384,251 +287,56 @@ function goToNotes(): void {
   text-align: center;
 }
 
-.overview-hero {
+.overview-queue, .overview-queue__ready, .overview-empty, .overview-progress header {
   display: flex;
-  gap: 16px;
-  align-items: stretch;
-  justify-content: space-between;
-  padding: 18px 20px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-}
-
-.overview-hero__main {
-  min-width: 0;
-}
-
-.overview-hero__eyebrow {
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.overview-hero__value {
-  margin-top: 4px;
-  color: var(--color-text);
-  font-size: 32px;
-  font-weight: 700;
-  line-height: 1.15;
-  letter-spacing: -0.03em;
-}
-
-.overview-hero__value span {
-  color: var(--color-text-muted);
-  font-size: 16px;
-  font-weight: 500;
-  letter-spacing: 0;
-}
-
-.overview-hero__hint {
-  margin-top: 8px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  line-height: 1.65;
-}
-
-.overview-streak {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 10px;
   align-items: center;
-  align-self: center;
-  padding: 10px 14px;
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: var(--radius-md);
-}
-
-.overview-streak__text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.overview-streak__text span {
-  color: var(--color-text-secondary);
-  font-size: 11px;
-}
-
-.overview-streak__text strong {
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.overview-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
-  gap: 10px;
-}
-
-.overview-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 13px 14px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-.overview-stat__label {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
-.overview-stat__value {
-  color: var(--color-text);
-  font-size: 22px;
-  font-weight: 650;
-  line-height: 1.25;
-}
-
-.overview-stat__sub {
-  color: var(--color-text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.overview-notices {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.overview-notice {
-  padding: 9px 12px;
-  font-size: 12px;
-  line-height: 1.5;
-  border-radius: var(--radius-md);
-}
-
-.overview-notice--warning {
-  color: var(--color-warning);
-  background: var(--color-warning-soft);
-  border: 1px solid var(--color-warning-soft);
-}
-
-.overview-next-due {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
-
-.overview-queue {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 4px;
-}
-
-.overview-empty {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding: 16px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-}
-
-.overview-empty__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: var(--radius-md);
-}
-
-.overview-empty__body {
-  min-width: 0;
-}
-
-.overview-empty__message {
-  color: var(--color-text);
-  font-size: 13px;
-  font-weight: 550;
-  line-height: 1.6;
-  white-space: pre-line;
-}
-
-.overview-empty__hint {
-  margin-top: 4px;
-  color: var(--color-text-muted);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.overview-queue__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.overview-queue__ready {
-  display: flex;
   flex-wrap: wrap;
   gap: 14px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 15px 16px;
+}
+.overview-queue {
+  padding: 24px clamp(18px, 2cqi, 36px);
   background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border-left: 3px solid var(--color-accent);
+  justify-content: space-between;
 }
-
-.overview-queue__title {
-  color: var(--color-text);
+.overview-queue__ready { width: 100%; justify-content: space-between; }
+.overview-start { height: 40px; padding-inline: 22px; font-size: 14px; }
+.overview-empty { flex: 1 1 240px; flex-wrap: nowrap; }
+.overview-empty__icon { color: var(--color-accent); }
+.overview-queue__title, .overview-empty__message { font-size: 20px; font-weight: 600; }
+.overview-queue__hint, .overview-empty__hint { margin-top: 6px; color: var(--color-text-secondary); }
+.overview-notices, .overview-progress, .overview-details {
   font-size: 13px;
-  font-weight: 600;
-}
-
-.overview-queue__hint {
-  margin-top: 3px;
   color: var(--color-text-muted);
-  font-size: 12px;
-  line-height: 1.6;
 }
-
-.overview-start {
-  min-width: 160px;
+.overview-notice--warning { padding: 6px 0; color: var(--color-warning); }
+.overview-next-due { display: flex; gap: 6px; align-items: center; }
+.overview-progress, .overview-details { padding-block: 18px; border-top: 1px solid var(--color-border); }
+.overview-progress h2 { font-size: var(--font-section); color: var(--color-text); }
+.overview-progress button { margin-left: auto; height: 30px; }
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 18px 5%;
+  margin: 18px 0;
 }
-
-@media (max-width: 640px) {
-  .review-overview {
-    padding: 16px;
-  }
-
-  .review-overview__header,
-  .overview-hero {
-    flex-wrap: wrap;
-  }
-
-  .overview-streak {
-    align-self: stretch;
-  }
-
-  .overview-queue__ready,
-  .overview-start {
-    width: 100%;
-  }
-
-  .overview-start {
-    min-width: 0;
-  }
+.progress-item p { color: var(--color-text-secondary); font-size: 14px; }
+.progress-item strong { font-size: 18px; margin-left: 8px; color: var(--color-text); }
+.progress-item progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 10px 0;
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  accent-color: var(--color-accent);
 }
+.progress-item progress::-webkit-progress-bar { background: var(--color-surface-hover); }
+.progress-item progress::-webkit-progress-value { background: var(--color-accent); }
+.overview-details summary { cursor: pointer; color: var(--color-text-secondary); font-size: 14px; }
+.overview-details dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 8px 32px; }
+.overview-details dl div { display: flex; justify-content: space-between; gap: 6px; }
+.overview-details dd { color: var(--color-text); margin: 0; }
 </style>

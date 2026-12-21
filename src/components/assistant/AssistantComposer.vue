@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import type { ChatMode } from '@/types/assistant'
 import {
@@ -36,10 +36,9 @@ const canSend = computed(
 )
 
 const placeholder = computed(() => {
-  if (props.disabled && props.disabledReason) return props.disabledReason
   return props.mode === 'agent'
     ? '描述你想如何整理当前笔记或知识点…'
-    : '输入你的问题，Enter 发送，Shift+Enter 换行…'
+    : '输入问题…'
 })
 
 const sendTitle = computed(() => {
@@ -67,9 +66,21 @@ watch(
   },
 )
 
+// 输入内容不变时，切换面板和缩放窗口也会改变换行数。
+let observer: ResizeObserver | undefined
 onMounted(() => {
   resizeTextarea()
+  if (!textareaRef.value || typeof ResizeObserver === 'undefined') return
+  let lastWidth = textareaRef.value.offsetWidth
+  observer = new ResizeObserver(() => {
+    const width = textareaRef.value?.offsetWidth
+    if (!width || width === lastWidth) return
+    lastWidth = width
+    resizeTextarea()
+  })
+  observer.observe(textareaRef.value)
 })
+onBeforeUnmount(() => observer?.disconnect())
 
 function onInput(event: Event) {
   emit('update:modelValue', (event.target as HTMLTextAreaElement).value)
@@ -216,7 +227,7 @@ defineExpose({ focus, setDraft })
   height: 26px;
   padding: 0 10px;
   color: var(--color-accent);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   background: var(--color-accent-soft);
   border: 1px solid var(--color-accent-border);
@@ -261,7 +272,7 @@ defineExpose({ focus, setDraft })
   overflow-y: hidden;
   color: var(--color-text);
   font: inherit;
-  font-size: 13px;
+  font-size: 14px;
   line-height: 1.6;
   resize: none;
   background: transparent;
@@ -291,7 +302,7 @@ defineExpose({ focus, setDraft })
 .composer__count {
   flex: 0 0 auto;
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -302,7 +313,7 @@ defineExpose({ focus, setDraft })
 
 .composer__hint,
 .composer__blocked {
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.45;
 }
 
@@ -360,7 +371,7 @@ defineExpose({ focus, setDraft })
   border-radius: 2px;
 }
 
-@media (max-width: 620px) {
+@container chat (max-width: 620px) {
   .composer {
     padding: 10px 12px 12px;
   }

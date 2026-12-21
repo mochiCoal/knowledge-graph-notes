@@ -76,6 +76,9 @@ export const useNotesStore = defineStore('notes', () => {
   const lastSavedAt = ref<Date | null>(null)
   const isLoading = ref(false)
   const isLoadingNote = ref(false)
+  const loadFailed = ref(false)
+  let requestedNoteId: string | undefined
+  let noteRequest = 0
   const isLoadingSuggestions = ref(false)
   const errorMessage = ref<string | null>(null)
   const suggestionsError = ref<string | null>(null)
@@ -201,7 +204,7 @@ export const useNotesStore = defineStore('notes', () => {
   }
 
   /** 初始化工作区：加载数据并恢复上次选择的知识点 */
-  async function initialize(force = false): Promise<void> {
+  async function initialize(force = false, pointId?: string, noteId?: string): Promise<void> {
     if (initialized.value && !force) return
 
     initialized.value = true
@@ -218,9 +221,9 @@ export const useNotesStore = defineStore('notes', () => {
       }
 
       const lastPoint = pointById(readLastPointId())
-      const target = lastPoint ?? knowledgePoints.value[0] ?? null
+      const target = pointById(pointId ?? null) ?? lastPoint ?? knowledgePoints.value[0] ?? null
       if (target) {
-        await selectPoint(target.id)
+        await selectPoint(target.id, target.id === pointId ? noteId : undefined)
       } else {
         clearSelection()
         persistLastPointId(null)
@@ -253,8 +256,9 @@ export const useNotesStore = defineStore('notes', () => {
     }
   }
 
-  async function selectPoint(pointId: string): Promise<void> {
-    if (selectedPointId.value === pointId) return
+  async function selectPoint(pointId: string, noteId?: string): Promise<void> {
+    if (selectedPointId.value === pointId && !loadFailed.value &&
+        (!noteId || note.value?.id === noteId)) return
 
     const saved = await flushSave()
     if (!saved) {
@@ -275,39 +279,44 @@ export const useNotesStore = defineStore('notes', () => {
     lastSavedAt.value = null
     errorMessage.value = null
 
-    await Promise.all([loadNote(pointId), loadSuggestions(pointId)])
+    await Promise.all([loadNote(pointId, noteId), loadSuggestions(pointId)])
   }
 
-  async function loadNote(pointId: string): Promise<void> {
+  async function loadNote(pointId: string, noteId?: string): Promise<void> {
+    const request = ++noteRequest
+    requestedNoteId = noteId
+    loadFailed.value = false
     isLoadingNote.value = true
-
     try {
-      const existing = await notesApi.getNote(pointId)
-      if (selectedPointId.value !== pointId) return
+      const existing = await notesApi.getNote(pointId, noteId)
+      if (request !== noteRequest || selectedPointId.value !== pointId) return
+      if (!existing) return
 
-      if (existing) {
-        note.value = existing
-        draft.title = existing.title
-        draft.content = existing.content
-        saveStatus.value = 'saved'
-        lastSavedAt.value = new Date(existing.updated_at)
-
-        try {
-          noteTags.value = await tagsApi.listNoteTags(existing.id)
-        } catch (error) {
-          errorMessage.value = errorText(error)
-        }
+      note.value = existing
+      draft.title = existing.title
+      draft.content = existing.content
+      saveStatus.value = 'saved'
+      lastSavedAt.value = new Date(existing.updated_at)
+      try {
+        const tags = await tagsApi.listNoteTags(existing.id)
+        if (request === noteRequest && note.value?.id === existing.id) noteTags.value = tags
+      } catch (error) {
+        if (request === noteRequest) errorMessage.value = errorText(error)
       }
     } catch (error) {
-      if (selectedPointId.value === pointId) {
+      if (request === noteRequest && selectedPointId.value === pointId) {
         errorMessage.value = errorText(error)
-        saveStatus.value = 'error'
+        loadFailed.value = true
       }
     } finally {
-      if (selectedPointId.value === pointId) {
-        isLoadingNote.value = false
-      }
+      if (request === noteRequest) isLoadingNote.value = false
     }
+  }
+
+  async function retryLoad(): Promise<void> {
+    if (!selectedPointId.value) return
+    errorMessage.value = null
+    await loadNote(selectedPointId.value, requestedNoteId)
   }
 
   /** 重新加载当前知识点的笔记（导入 Markdown 后刷新草稿） */
@@ -389,7 +398,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   /** 立即保存（自动保存计时器与手动 Ctrl+S 共用） */
   async function saveNow(options: { force?: boolean } = {}): Promise<void> {
-    if (!selectedPointId.value) return
+    if (!selectedPointId.value || loadFailed.value || isLoadingNote.value) return
 
     if (saveTimer !== null) {
       window.clearTimeout(saveTimer)
@@ -425,6 +434,7 @@ export const useNotesStore = defineStore('notes', () => {
         const saved = await notesApi.saveNote(payload)
         if (selectedPointId.value !== pointId) return
 
+        errorMessage.value = null
         note.value = saved
         lastSavedAt.value = new Date(saved.updated_at)
 
@@ -477,6 +487,9 @@ export const useNotesStore = defineStore('notes', () => {
 
   /** 清空当前编辑器状态（选中的知识点被删除时使用） */
   function clearSelection(): void {
+    noteRequest += 1
+    isLoadingNote.value = false
+    loadFailed.value = false
     selectedPointId.value = null
     note.value = null
     noteTags.value = []
@@ -536,7 +549,7 @@ export const useNotesStore = defineStore('notes', () => {
 
   async function addTagToNote(name: string): Promise<void> {
     const trimmed = name.trim()
-    if (!trimmed || !selectedPointId.value) return
+    if (!trimmed || !selectedPointId.value || loadFailed.value || isLoadingNote.value) return
 
     const saved = await flushSave()
     if (!saved) {
@@ -593,6 +606,8 @@ export const useNotesStore = defineStore('notes', () => {
     lastSavedAt,
     isLoading,
     isLoadingNote,
+    loadFailed,
+    retryLoad,
     isLoadingSuggestions,
     errorMessage,
     suggestionsError,
@@ -610,6 +625,7 @@ export const useNotesStore = defineStore('notes', () => {
     refreshSuggestions,
     acceptSuggestion,
     rejectSuggestion,
+    relationTypeOf,
     relationLabel,
     relationColor,
     deleteCurrentNote,

@@ -839,7 +839,7 @@ function onButtonClick(button: ChatActionButton) {
   height: 12px;
 }
 
-@media (max-width: 560px) {
+@container chat (max-width: 560px) {
   .action-card__field {
     grid-template-columns: 60px minmax(0, 1fr);
   }

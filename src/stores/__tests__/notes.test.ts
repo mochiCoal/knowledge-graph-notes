@@ -4,6 +4,7 @@ import { useNotesStore } from '@/stores/notes'
 import type { KnowledgePoint, Note } from '@/types'
 
 const notesApiMock = vi.hoisted(() => ({
+  getNote: vi.fn(),
   saveNote: vi.fn(),
   deleteNote: vi.fn(),
 }))
@@ -17,11 +18,11 @@ vi.mock('@/services/courses', () => ({
 }))
 
 vi.mock('@/services/relations', () => ({
-  relationsApi: {},
+  relationsApi: { generateSuggestions: async () => [] },
 }))
 
 vi.mock('@/services/tags', () => ({
-  tagsApi: {},
+  tagsApi: { listNoteTags: async () => [] },
 }))
 
 function deferred<T>() {
@@ -84,6 +85,7 @@ beforeEach(() => {
     },
   })
   setActivePinia(createPinia())
+  notesApiMock.getNote.mockReset()
   notesApiMock.saveNote.mockReset()
   notesApiMock.deleteNote.mockReset()
 })
@@ -154,5 +156,53 @@ describe('notes store 保存与删除竞态', () => {
     expect(order).toEqual(['save:start', 'delete'])
     expect(store.note).toBeNull()
     expect(store.draft.content).toBe('')
+  })
+})
+
+describe('长文写作与精确定位', () => {
+  it('中文连续输入合并保存，失败保留长文和原笔记，重试清除失败提示', async () => {
+    const store = prepareStore()
+    const content = '事务隔离与并发控制。'.repeat(2000)
+    notesApiMock.saveNote.mockRejectedValueOnce(new Error('写入失败'))
+    store.updateContent(content)
+    await vi.advanceTimersByTimeAsync(500)
+    store.updateContent(content + '中文')
+    await vi.advanceTimersByTimeAsync(800)
+    expect(notesApiMock.saveNote).toHaveBeenCalledTimes(1)
+    expect(store.saveStatus).toBe('error')
+    expect(store.draft.content).toBe(content + '中文')
+    notesApiMock.saveNote.mockResolvedValueOnce(makeNote('note-1', content + '中文', '2026-05-02'))
+    await store.saveNow()
+    expect(store.errorMessage).toBeNull()
+    expect(store.saveStatus).toBe('saved')
+    expect(store.note?.content).toBe(content + '中文')
+  })
+
+  it('同一知识点内切换文章，迟到的读取结果不会覆盖当前文章', async () => {
+    const store = prepareStore()
+    const slow = deferred<Note>()
+    notesApiMock.getNote.mockReturnValueOnce(slow.promise)
+      .mockResolvedValueOnce(makeNote('note-3', '第三篇', '2026-05-03'))
+    const first = store.selectPoint('kp-1', 'note-2')
+    await Promise.resolve()
+    await store.selectPoint('kp-1', 'note-3')
+    slow.resolve(makeNote('note-2', '第二篇', '2026-05-02'))
+    await first
+    expect(notesApiMock.getNote).toHaveBeenLastCalledWith('kp-1', 'note-3')
+    expect(store.note?.id).toBe('note-3')
+    expect(store.draft.content).toBe('第三篇')
+  })
+
+  it('指定文章读取失败只重试读取，不把空白草稿写回其他文章', async () => {
+    const store = prepareStore()
+    notesApiMock.getNote.mockRejectedValueOnce(new Error('读取失败'))
+    await store.selectPoint('kp-1', 'note-2')
+    expect(store.loadFailed).toBe(true)
+    await store.flushSave()
+    expect(notesApiMock.saveNote).not.toHaveBeenCalled()
+    notesApiMock.getNote.mockResolvedValueOnce(makeNote('note-2', '第二篇', '2026-05-02'))
+    await store.retryLoad()
+    expect(store.loadFailed).toBe(false)
+    expect(store.draft.content).toBe('第二篇')
   })
 })

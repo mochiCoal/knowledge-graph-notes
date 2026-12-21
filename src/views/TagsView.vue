@@ -160,10 +160,7 @@ function openInLibrary(): void {
 
 <template>
   <div class="page">
-    <PageHeader
-      title="标签管理"
-      description="创建、重命名与删除标签，并查看每个标签下的笔记，用标签对笔记进行分类和检索。"
-    >
+    <PageHeader title="标签">
       <template #actions>
         <button
           type="button"
@@ -174,7 +171,7 @@ function openInLibrary(): void {
           <AppIcon name="refresh" :size="15" />
           刷新
         </button>
-        <button type="button" class="primary-button" @click="openCreate">
+        <button v-if="!showInitialEmpty" type="button" class="primary-button" @click="openCreate">
           <AppIcon name="plus" :size="16" />
           新建标签
         </button>
@@ -198,7 +195,7 @@ function openInLibrary(): void {
     </div>
 
     <div v-if="notice" class="notice-bar" role="status">
-      <AppIcon name="sparkles" :size="15" />
+      <AppIcon name="check" :size="15" />
       <span>{{ notice }}</span>
       <button type="button" class="alert-bar__dismiss" @click="notice = null">关闭</button>
     </div>
@@ -222,14 +219,14 @@ function openInLibrary(): void {
         <AppIcon name="tag" :size="22" />
       </div>
       <h3>还没有标签</h3>
-      <p>创建标签后，就能在笔记里给内容分类，并按标签快速检索笔记。</p>
+      <p>给笔记加上标签，方便日后查找。</p>
       <button type="button" class="primary-button" @click="openCreate">
         <AppIcon name="plus" :size="16" />
         新建标签
       </button>
     </div>
 
-    <div v-else class="tags-layout">
+    <div v-else class="knowledge-panes tags-layout">
       <aside class="pane pane--tags" aria-label="标签列表">
         <header class="pane__head">
           <h2>全部标签</h2>
@@ -409,52 +406,7 @@ function openInLibrary(): void {
 
 <style scoped>
 .tags-layout {
-  display: grid;
-  grid-template-columns: 260px minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
-
-.pane {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
-}
-
-.pane__head {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 7px;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 10px 0 16px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.pane__head h2 {
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.count-badge {
-  flex: 0 0 auto;
-  padding: 0 7px;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 18px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
+  grid-template-columns: clamp(220px, 22%, 360px) minmax(0, 1fr);
 }
 
 .pane__head-actions {
@@ -467,7 +419,7 @@ function openInLibrary(): void {
 .pane__head-button {
   height: 28px;
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .pane__head-button--danger:hover {
@@ -476,33 +428,17 @@ function openInLibrary(): void {
   border-color: var(--color-danger);
 }
 
-.pane__body {
-  padding: 8px;
-  overflow-y: auto;
-}
-
 .pane__body--tags {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(62vh, 640px);
+  max-height: 62vh;
 }
 
 .pane__body--notes {
   min-height: 220px;
-  max-height: min(64vh, 680px);
-  padding: 10px;
-}
-
-.pane__foot {
-  flex: 0 0 auto;
-  padding: 9px 16px;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  border-top: 1px solid var(--color-border);
+  max-height: 64vh;
+  padding-block: 10px;
 }
 
 .pane__foot--split {
@@ -542,7 +478,7 @@ function openInLibrary(): void {
   min-width: 0;
   height: 100%;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   background: transparent;
   border: none;
   outline: none;
@@ -583,11 +519,11 @@ function openInLibrary(): void {
   width: 100%;
   padding: 8px 10px;
   color: var(--color-text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   background: transparent;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast);
@@ -614,7 +550,7 @@ function openInLibrary(): void {
 .tag-option__count {
   flex: 0 0 auto;
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 400;
 }
 
@@ -639,29 +575,15 @@ function openInLibrary(): void {
   font-size: 12px;
 }
 
-.tag-note-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
+.tag-note-list { container: tagNotes / inline-size; }
 .tag-note {
   display: flex;
   gap: 12px;
   align-items: center;
-  padding: 11px 12px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  transition:
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast);
+  padding: 14px 8px;
+  border-bottom: 1px solid var(--color-border);
 }
-
-.tag-note:hover {
-  border-color: var(--color-accent);
-  box-shadow: var(--shadow-sm);
-}
+.tag-note:hover { background: var(--color-surface-soft); }
 
 .tag-note__main {
   display: flex;
@@ -678,7 +600,7 @@ function openInLibrary(): void {
 .tag-note__title {
   overflow: hidden;
   color: var(--color-text);
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -692,7 +614,7 @@ function openInLibrary(): void {
 .tag-note__meta {
   overflow: hidden;
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -705,20 +627,27 @@ function openInLibrary(): void {
 }
 
 .tag-chip {
-  padding: 0 7px;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  line-height: 18px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+@container tagNotes (min-width: 720px) {
+  .tag-note__main {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) auto;
+    column-gap: 14px;
+    align-items: center;
+  }
+  .tag-note__path { grid-area: 2 / 1; }
+  .tag-note__tags { grid-area: 1 / 2 / 3 / 3; }
+  .tag-note__meta { grid-area: 1 / 3 / 3 / 4; }
 }
 
 .tag-note__open {
   flex: 0 0 auto;
   height: 28px;
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .text-button {
@@ -727,7 +656,7 @@ function openInLibrary(): void {
   align-items: center;
   padding: 0;
   color: var(--color-accent-strong);
-  font-size: 10.5px;
+  font-size: 12px;
   background: none;
   border: none;
 }
@@ -741,8 +670,6 @@ function openInLibrary(): void {
   gap: 8px;
   padding: 56px 18px;
   background: var(--color-surface);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-lg);
 }
 
 .tags-empty .primary-button {
@@ -765,7 +692,7 @@ function openInLibrary(): void {
   gap: 8px;
   align-items: center;
   padding: 10px 14px;
-  font-size: 12.5px;
+  font-size: 13px;
   border-radius: var(--radius-sm);
 }
 
@@ -792,7 +719,9 @@ function openInLibrary(): void {
   text-underline-offset: 3px;
 }
 
-@media (max-width: 900px) {
+@container page (max-width: 620px) {
+  .pane__body--tags { max-height: 35vh; }
+  .pane__head { flex-wrap: wrap; }
   .tags-layout {
     grid-template-columns: minmax(0, 1fr);
   }

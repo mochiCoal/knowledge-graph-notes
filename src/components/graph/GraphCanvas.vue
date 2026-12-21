@@ -35,6 +35,7 @@ const props = defineProps<{
   showHierarchyEdges: boolean
   showEdgeLabels: boolean
   selectedId: string | null
+  focusIds: Set<string> | null
 }>()
 
 const emit = defineEmits<{
@@ -117,43 +118,6 @@ function graphMeta(): {
   return { paths, scopes }
 }
 
-/** 选中节点的一跳邻域：父节点、子节点与语义关联的另一端 */
-function neighborIds(pointId: string | null): Set<string> {
-  const result = new Set<string>()
-  if (!pointId) return result
-
-  const point = props.points.find((item) => item.id === pointId)
-  if (!point) return result
-
-  const visible = new Set(props.points.map((item) => item.id))
-  if (point.parent_id && visible.has(point.parent_id)) result.add(point.parent_id)
-
-  for (const item of props.points) {
-    if (item.parent_id === pointId) result.add(item.id)
-  }
-
-  for (const relation of props.relations) {
-    if (relation.source_id === pointId && visible.has(relation.target_id)) {
-      result.add(relation.target_id)
-    }
-    if (relation.target_id === pointId && visible.has(relation.source_id)) {
-      result.add(relation.source_id)
-    }
-  }
-
-  return result
-}
-
-/** 聚焦集合：选中节点及其一跳邻域；孤立节点不做弱化 */
-function focusIds(pointId: string | null): Set<string> | null {
-  if (!pointId) return null
-
-  const neighbors = neighborIds(pointId)
-  if (neighbors.size === 0) return null
-
-  return new Set([pointId, ...neighbors])
-}
-
 function buildNodes(): GraphFlowNode[] {
   const positions =
     props.layout === 'hierarchy'
@@ -161,7 +125,6 @@ function buildNodes(): GraphFlowNode[] {
       : layoutForce(props.points, props.relations)
   const counts = relationCounts()
   const { paths, scopes } = graphMeta()
-  const active = focusIds(props.selectedId)
 
   return props.points.map((point, index) => ({
     id: point.id,
@@ -170,7 +133,6 @@ function buildNodes(): GraphFlowNode[] {
     data: {
       point,
       relationCount: counts.get(point.id) ?? 0,
-      dimmed: active ? !active.has(point.id) : false,
       scope: scopes.get(point.id) ?? null,
       pathLabel: paths.get(point.id) ?? point.title,
     },
@@ -188,8 +150,7 @@ function buildEdges(): Edge<GraphEdgeData>[] {
   const result: Edge<GraphEdgeData>[] = []
   const ids = new Set(props.points.map((point) => point.id))
   const selectedId = props.selectedId
-  // 与节点一致：孤立节点选中时不弱化任何连线
-  const focused = focusIds(selectedId) !== null
+  const focused = props.focusIds !== null
 
   if (props.showHierarchyEdges) {
     for (const point of props.points) {
@@ -288,10 +249,15 @@ function scheduleFit(): void {
   fitTimer = window.setTimeout(() => {
     fitTimer = null
     void nextTick(() => {
-      void fitView({ padding: 0.22, duration: 380, minZoom: 0.08, maxZoom: 1.35 })
+      void fitView({
+        nodes: props.focusIds ? [...props.focusIds] : undefined,
+        padding: 0.22, duration: 380, minZoom: 0.08, maxZoom: 1.35,
+      })
     })
   }, 90)
 }
+
+defineExpose({ scheduleFit })
 
 function rebuildGraph(): void {
   if (props.points.length === 0) {
@@ -342,23 +308,7 @@ watch(
   rebuildEdges,
 )
 
-watch(
-  () => props.selectedId,
-  (selectedId) => {
-    const active = focusIds(selectedId)
-
-    for (const node of nodes.value) {
-      node.selected = node.id === selectedId
-      // 整体替换 data，确保 Vue Flow 内部的节点组件能收到更新
-      if (node.data) {
-        node.data = { ...node.data, dimmed: active ? !active.has(node.id) : false }
-      }
-    }
-
-    // 标签与弱化状态依赖选中项，重建边的成本远低于重排节点
-    rebuildEdges()
-  },
-)
+watch(() => props.selectedId, rebuildEdges)
 
 onMounted(rebuildGraph)
 

@@ -1,4 +1,6 @@
-import { ref, watch } from 'vue'
+import { editorLayout } from '@/utils/editorLayout'
+import { useAppStore } from './app'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { EditorMode } from '@/types'
 
@@ -33,9 +35,8 @@ function readLayout(): StoredLayout {
   const fallback: StoredLayout = {
     sidebarWidth: 260,
     sidebarCollapsed: false,
-    // 窗口较窄时默认隐藏右侧面板，把空间留给编辑区
-    metaOpen: typeof window !== 'undefined' ? window.innerWidth >= 1180 : true,
-    editorMode: 'split',
+    metaOpen: true,
+    editorMode: 'edit',
   }
 
   try {
@@ -64,21 +65,62 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const initial = readLayout()
 
   const sidebarWidth = ref(initial.sidebarWidth)
-  const sidebarCollapsed = ref(initial.sidebarCollapsed)
-  const metaOpen = ref(initial.metaOpen)
+  const preferCollapsed = ref(initial.sidebarCollapsed)
+  const preferMeta = ref(initial.metaOpen)
   const editorMode = ref<EditorMode>(initial.editorMode)
   const resizing = ref(false)
+
+  const positions = new Map<string, { start: number; end: number; top: number; preview: number }>()
+  const app = useAppStore()
+  const width = ref(window.innerWidth)
+  const css = getComputedStyle(document.documentElement)
+  const size = (name: string) => parseFloat(css.getPropertyValue(name))
+  const navWidth = size('--sidebar-width')
+  const railWidth = size('--sidebar-width-collapsed')
+  const metaWidth = size('--meta-width')
+  const drawer = ref<'directory' | 'meta' | null>(null)
+  const layout = computed(() => editorLayout({
+    width: width.value, navWidth, railWidth, metaWidth,
+    directoryWidth: sidebarWidth.value,
+    showDirectory: !preferCollapsed.value,
+    showMeta: preferMeta.value,
+    compact: app.preferredCollapsed,
+    expandNav: app.expandedOverride,
+    mode: editorMode.value,
+  }))
+  const sidebarCollapsed = computed(() => app.focusMode ||
+    (!layout.value.directory && drawer.value !== 'directory'))
+  const metaOpen = computed(() => !app.focusMode && (layout.value.meta || drawer.value === 'meta'))
+
+  function resetTemporaryLayout() {
+    drawer.value = null
+    app.expandedOverride = false
+  }
+  watch([width, editorMode], resetTemporaryLayout)
+  watch(layout, (next) => {
+    if (drawer.value && next[drawer.value]) drawer.value = null
+  })
 
   function setSidebarWidth(width: number): void {
     sidebarWidth.value = clampWidth(width)
   }
 
   function toggleSidebar(): void {
-    sidebarCollapsed.value = !sidebarCollapsed.value
+    if (drawer.value === 'directory') {
+      drawer.value = null
+      return
+    }
+    preferCollapsed.value = !sidebarCollapsed.value
+    drawer.value = !preferCollapsed.value && !layout.value.directory ? 'directory' : null
   }
 
   function toggleMeta(): void {
-    metaOpen.value = !metaOpen.value
+    if (drawer.value === 'meta') {
+      drawer.value = null
+      return
+    }
+    preferMeta.value = !metaOpen.value
+    drawer.value = preferMeta.value && !layout.value.meta ? 'meta' : null
   }
 
   function setEditorMode(mode: EditorMode): void {
@@ -93,12 +135,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     resizing.value = false
   }
 
-  watch([sidebarWidth, sidebarCollapsed, metaOpen, editorMode], () => {
+  watch([sidebarWidth, preferCollapsed, preferMeta, editorMode], () => {
     try {
       const layout: StoredLayout = {
         sidebarWidth: sidebarWidth.value,
-        sidebarCollapsed: sidebarCollapsed.value,
-        metaOpen: metaOpen.value,
+        sidebarCollapsed: preferCollapsed.value,
+        metaOpen: preferMeta.value,
         editorMode: editorMode.value,
       }
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(layout))
@@ -108,6 +150,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   })
 
   return {
+    positions,
+    width,
+    layout,
+    drawer,
+    resetTemporaryLayout,
     sidebarWidth,
     sidebarCollapsed,
     metaOpen,

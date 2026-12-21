@@ -9,6 +9,7 @@ import { ASSISTANT_SAMPLE_QUESTIONS } from '@/utils/assistant'
 import type { AgentStepEntry, AgentStepSummary } from '@/utils/assistantSteps'
 
 const props = defineProps<{
+  topic?: string
   messages: ChatMessage[]
   conversationId: string | null
   loading?: boolean
@@ -29,6 +30,12 @@ const emit = defineEmits<{
   'reject-action': [actionId: string]
   'undo-action': [actionId: string]
 }>()
+
+const topicQuestions = [
+  '根据笔记解释这个知识点，举一个例子',
+  '这个知识点和哪些概念容易混淆？',
+  '围绕这个知识点出三道自测题，先不显示答案',
+]
 
 const scroller = ref<HTMLElement | null>(null)
 const pinnedToBottom = ref(true)
@@ -128,14 +135,11 @@ function isStopping(message: ChatMessage): boolean {
       </div>
 
       <div v-else-if="props.messages.length === 0" class="message-list__welcome">
-        <span class="message-list__welcome-icon">
-          <AppIcon name="assistant" :size="28" />
-        </span>
-        <h2>有什么可以帮你？</h2>
-        <p>围绕课程、知识点与笔记提问，回答会尽量引用你的本地笔记内容。</p>
+        <h2>{{ props.topic || '从笔记中提问' }}</h2>
+        <p>{{ props.topic ? '可以围绕这个知识点提问。' : '输入课程、知识点或笔记中的关键词。' }}</p>
         <div class="message-list__samples">
           <button
-            v-for="question in ASSISTANT_SAMPLE_QUESTIONS"
+            v-for="question in props.topic ? topicQuestions : ASSISTANT_SAMPLE_QUESTIONS"
             :key="question"
             class="sample-card"
             type="button"
@@ -242,72 +246,34 @@ function isStopping(message: ChatMessage): boolean {
   display: flex;
   flex: 1;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  min-height: 240px;
-  padding: 24px 12px;
-  text-align: center;
+  min-height: min-content;
+  padding: 20px 3cqi;
+  overflow-wrap: anywhere;
 }
-
-.message-list__welcome-icon {
-  display: grid;
-  place-items: center;
-  width: 54px;
-  height: 54px;
-  margin-bottom: 14px;
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 16px;
-}
-
-.message-list__welcome h2 {
-  margin: 0;
-  color: var(--color-text);
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.message-list__welcome p {
-  max-width: 420px;
-  margin: 8px 0 0;
-  color: var(--color-text-muted);
-  font-size: 12.5px;
-  line-height: 1.65;
-}
-
+.message-list__welcome h2 { font-size: var(--font-page); margin-bottom: 6px; }
+.message-list__welcome p { color: var(--color-text-muted); }
 .message-list__samples {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: center;
-  max-width: 620px;
-  margin-top: 20px;
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 24px;
 }
-
 .sample-card {
-  display: inline-flex;
-  gap: 8px;
+  display: flex;
+  gap: 10px;
   align-items: center;
-  padding: 8px 12px;
+  justify-content: space-between;
+  padding: 14px 2px;
+  text-align: left;
   color: var(--color-text-secondary);
-  font-size: 12px;
-  line-height: 1.4;
-  cursor: pointer;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--transition-fast),
-    background-color var(--transition-fast),
-    color var(--transition-fast);
+  background: none;
+  border: none;
+  border-top: 1px solid var(--color-border-strong);
 }
-
-.sample-card:hover {
-  color: var(--color-text);
-  background: var(--color-surface-hover);
-  border-color: var(--color-accent-border);
-}
+.sample-card:hover { color: var(--color-accent-strong); border-color: var(--color-accent); }
 
 .sample-card svg {
   flex: 0 0 auto;
@@ -364,7 +330,15 @@ function isStopping(message: ChatMessage): boolean {
   transform: rotate(90deg);
 }
 
-@media (max-width: 620px) {
+@container chat (max-width: 780px) {
+  .message-list__samples {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .sample-card { padding: 8px 2px; }
+}
+
+@container chat (max-width: 620px) {
   .message-list__scroll {
     padding: 16px 12px;
   }

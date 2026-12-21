@@ -126,7 +126,7 @@ onBeforeUnmount(() => {
     <header class="settings-header">
       <div>
         <h2>复习设置</h2>
-        <p>调整每日限额、日界线与 FSRS-7 调度参数；保存后立即影响后续队列与间隔计算。</p>
+        <p>保存后，新的复习限额和间隔设置立即生效。</p>
       </div>
       <button
         type="button"
@@ -280,10 +280,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
-  padding: 22px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
+  padding-block: 4px;
 }
 
 .settings-header {
@@ -371,7 +368,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: 44px 16px;
   color: var(--color-text-muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .settings-state--block {
@@ -400,7 +397,7 @@ onBeforeUnmount(() => {
 
 .setting-field__label {
   color: var(--color-text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
 }
 
@@ -475,7 +472,7 @@ onBeforeUnmount(() => {
 }
 
 .settings-actions__status {
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .settings-dirty {
@@ -512,7 +509,7 @@ onBeforeUnmount(() => {
 .model-card__head p {
   margin-top: 2px;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -539,7 +536,7 @@ onBeforeUnmount(() => {
 .model-meta dd {
   margin: 3px 0 0;
   color: var(--color-text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
 }
 
@@ -555,13 +552,13 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm);
 }
 
-@media (max-width: 700px) {
+@container page (max-width: 700px) {
   .settings-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 520px) {
+@container page (max-width: 520px) {
   .settings-panel {
     padding: 16px;
   }

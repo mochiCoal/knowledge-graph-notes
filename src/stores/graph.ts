@@ -146,6 +146,24 @@ export const useGraphStore = defineStore('graph', () => {
     selectedPointId.value ? (pointIndex.value.get(selectedPointId.value) ?? null) : null,
   )
 
+  // 程序化选中和画布点击共用同一份聚焦状态，筛选变化后同步更新一跳邻居。
+  const focusIds = computed(() => {
+    const point = selectedPoint.value
+    if (!point) return null
+    const ids = new Set([point.id])
+    if (showHierarchyEdges.value) {
+      if (point.parent_id) ids.add(point.parent_id)
+      for (const item of visiblePoints.value) {
+        if (item.parent_id === point.id) ids.add(item.id)
+      }
+    }
+    for (const relation of visibleRelations.value) {
+      if (relation.source_id === point.id) ids.add(relation.target_id)
+      if (relation.target_id === point.id) ids.add(relation.source_id)
+    }
+    return ids
+  })
+
   const selectedPointPath = computed<GraphPoint[]>(() => {
     const path: GraphPoint[] = []
     const visited = new Set<string>()
@@ -403,6 +421,7 @@ export const useGraphStore = defineStore('graph', () => {
     selectedPointId,
     selectedPoint,
     selectedPointPath,
+    focusIds,
     selectedRelations,
     allPoints,
     visiblePoints,

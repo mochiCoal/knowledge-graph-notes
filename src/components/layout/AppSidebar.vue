@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { useReviewStore } from '@/stores/review'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -8,7 +10,23 @@ import { useAppStore } from '@/stores/app'
 const route = useRoute()
 const appStore = useAppStore()
 const { sidebarCollapsed } = storeToRefs(appStore)
-const primaryNavItems = navItems.filter((item) => item.path !== '/settings')
+const review = useReviewStore()
+const groups = [...new Set(navItems.map(item => item.group))]
+  .filter(group => group !== '底部')
+  .map(title => ({ title, items: navItems.filter(item => item.group === title) }))
+
+// 复习页面自行刷新队列，避免后台刷新覆盖正在进行的评分反馈。
+function refreshDue() {
+  if (route.name && route.name !== 'review' && !review.isSessionActive) {
+    void review.loadOverview()
+  }
+}
+
+watch([() => route.name, () => review.isSessionActive], refreshDue, {
+  immediate: true, flush: 'post',
+})
+onMounted(() => window.addEventListener('focus', refreshDue))
+onBeforeUnmount(() => window.removeEventListener('focus', refreshDue))
 
 function isActive(path: string): boolean {
   if (path === '/') return route.path === '/'
@@ -18,21 +36,31 @@ function isActive(path: string): boolean {
 
 <template>
   <aside class="sidebar" :class="{ 'is-collapsed': sidebarCollapsed }">
+    <button class="nav-item search" aria-label="全局搜索" :data-tooltip="sidebarCollapsed ? '全局搜索 Ctrl K' : undefined" @click="appStore.openSearch()">
+      <AppIcon name="search" :size="17" />
+      <span v-if="!sidebarCollapsed">全局搜索</span>
+      <kbd v-if="!sidebarCollapsed">Ctrl K</kbd>
+    </button>
     <nav class="sidebar__nav" aria-label="主导航">
-      <RouterLink
-        v-for="item in primaryNavItems"
-        :key="item.path"
-        :to="item.path"
-        class="nav-item"
-        :class="{ 'is-active': isActive(item.path) }"
-        :aria-label="item.title"
-        :data-tooltip="sidebarCollapsed ? item.title : undefined"
-      >
-        <span class="nav-item__icon">
-          <AppIcon :name="item.icon" :size="18" />
-        </span>
-        <span class="nav-item__label">{{ item.title }}</span>
-      </RouterLink>
+      <section v-for="group in groups" :key="group.title" :aria-label="group.title">
+        <h2 v-if="!sidebarCollapsed">{{ group.title }}</h2>
+        <RouterLink
+          v-for="item in group.items"
+          :key="item.path"
+          :to="item.path"
+          class="nav-item"
+          :class="{ 'is-active': isActive(item.path) }"
+          :aria-current="isActive(item.path) ? 'page' : undefined"
+          :aria-label="item.title"
+          :data-tooltip="sidebarCollapsed ? item.title : undefined"
+        >
+          <span class="nav-item__icon"><AppIcon :name="item.icon" :size="18" /></span>
+          <span class="nav-item__label">{{ item.title }}</span>
+          <span v-if="item.path === '/review' && review.dueCount && !review.errorMessage" class="badge">
+            {{ review.dueCount }}
+          </span>
+        </RouterLink>
+      </section>
     </nav>
 
     <footer class="sidebar__footer">
@@ -60,10 +88,7 @@ function isActive(path: string): boolean {
   width: var(--sidebar-width);
   height: 100%;
   min-height: 0;
-  padding: 12px 10px;
-  background: var(--color-bg);
-  border: 0;
-  transition: width var(--transition-base);
+  padding: var(--shell-tab-inset) var(--shell-nav-padding) var(--shell-nav-padding);
 }
 
 .sidebar.is-collapsed {
@@ -76,9 +101,9 @@ function isActive(path: string): boolean {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--shell-nav-gap);
   min-height: 0;
-  padding-top: 4px;
+  padding-top: var(--shell-nav-gap);
 }
 
 .nav-item,
@@ -86,15 +111,15 @@ function isActive(path: string): boolean {
   position: relative;
   display: flex;
   flex: 0 0 auto;
-  gap: 11px;
+  gap: var(--shell-nav-padding);
   align-items: center;
   height: 38px;
-  padding: 0 10px;
+  padding: 0 var(--shell-nav-padding);
   color: var(--color-text-secondary);
-  font-size: 13px;
+  font-size: var(--font-ui);
   font-weight: 500;
   white-space: nowrap;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   transition:
     color var(--transition-fast),
     background-color var(--transition-fast);
@@ -108,14 +133,9 @@ function isActive(path: string): boolean {
 
 .nav-item.is-active,
 .sidebar__settings.is-active {
-  color: var(--color-text);
+  color: var(--shell-accent);
   font-weight: 600;
-  background: var(--color-surface-hover);
-}
-
-.nav-item.is-active .nav-item__icon,
-.sidebar__settings.is-active {
-  color: var(--color-accent-strong);
+  background: var(--shell-selected);
 }
 
 .nav-item__icon {
@@ -179,5 +199,56 @@ function isActive(path: string): boolean {
   visibility: visible;
   opacity: 1;
   transform: translate(0, -50%);
+}
+.nav-item.search {
+  height: var(--shell-tab-height);
+  background: var(--color-bg);
+  border: 1px solid var(--shell-border);
+}
+.search:hover {
+  border-color: var(--color-border-strong);
+}
+kbd {
+  margin-left: auto;
+  color: var(--color-text-muted);
+  font: 12px var(--font-sans);
+}
+h2 {
+  margin: 0 var(--shell-nav-padding) 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+.is-collapsed section + section {
+  padding-top: 10px;
+  border-top: 1px solid var(--color-border);
+}
+.badge {
+  margin-left: auto;
+  padding: 0 4px;
+  color: var(--color-accent-strong);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.is-collapsed .badge {
+  position: absolute;
+  top: -3px;
+  right: -6px;
+  padding: 0 4px;
+  color: var(--color-accent-contrast);
+  background: var(--color-accent);
+  font-size: 10px;
+}
+@media (max-height: 720px) {
+  .sidebar__nav { gap: 9px; padding-top: 10px; }
+  .nav-item { height: 34px; }
+}
+@media (max-height: 600px) {
+  .sidebar__nav { overflow-y: auto; }
+  .is-collapsed [data-tooltip]::after {
+    position: fixed;
+    top: 48px;
+    left: 68px;
+  }
 }
 </style>

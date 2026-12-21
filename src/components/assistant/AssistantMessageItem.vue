@@ -194,9 +194,7 @@ function onSourceNavigate(source: ChatSource) {
   height: 28px;
   margin-top: 2px;
   color: var(--color-accent);
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 8px;
+
 }
 
 .assistant-row__body {
@@ -206,8 +204,8 @@ function onSourceNavigate(source: ChatSource) {
 }
 
 .message__bubble {
-  max-width: min(100%, 760px);
-  font-size: 13.5px;
+  max-width: 100%;
+  font-size: 14px;
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
@@ -218,25 +216,14 @@ function onSourceNavigate(source: ChatSource) {
   color: var(--color-text);
   white-space: pre-wrap;
   background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 14px 14px 4px 14px;
+  border-radius: var(--radius-lg);
 }
 
-.message__bubble--assistant {
-  padding: 11px 14px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 4px 14px 14px 14px;
-  box-shadow: var(--shadow-sm);
-}
-
-.message--error .message__bubble--assistant,
-.message--cancelled .message__bubble--assistant {
-  border-color: var(--color-border);
-}
+.message__bubble--assistant { padding: 3px 0; }
 
 .message__markdown {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .message__markdown.is-streaming > :deep(:last-child)::after {
@@ -395,7 +382,7 @@ function onSourceNavigate(source: ChatSource) {
   }
 }
 
-@media (max-width: 520px) {
+@container chat (max-width: 620px) {
   .assistant-row__body {
     max-width: 100%;
   }

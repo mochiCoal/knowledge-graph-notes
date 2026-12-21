@@ -7,6 +7,7 @@ export interface NavItem {
   title: string
   icon: IconName
   order: number
+  group: string
 }
 
 /**
@@ -24,7 +25,8 @@ const items: NavItem[] = routes.flatMap((route) => {
 
   return [
     {
-      path: route.path,
+      path: meta.navPath ?? route.path,
+      group: meta.group ?? '工作区',
       title: meta.title ?? route.path,
       icon: meta.icon,
       order: meta.order ?? Number.MAX_SAFE_INTEGER,

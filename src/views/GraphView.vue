@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import GraphCanvas from '@/components/graph/GraphCanvas.vue'
@@ -7,6 +7,7 @@ import GraphDetailPanel from '@/components/graph/GraphDetailPanel.vue'
 import { useGraphStore } from '@/stores/graph'
 import type { GraphLayoutMode } from '@/types'
 
+const canvas = ref<InstanceType<typeof GraphCanvas> | null>(null)
 const route = useRoute()
 const store = useGraphStore()
 
@@ -48,15 +49,26 @@ const layoutOptions: { value: GraphLayoutMode; label: string; icon: 'tree' | 'gr
 onMounted(async () => {
   if (!store.initialized) {
     await store.initialize(queryCourseId)
-    return
-  }
-
-  if (queryCourseId && queryCourseId !== store.activeCourseId) {
+  } else if (queryCourseId && queryCourseId !== store.activeCourseId) {
     await store.selectCourse(queryCourseId)
   } else {
     await store.refresh()
   }
+
+  const point = route.query.point
+  if (typeof point === 'string') {
+    resetGraph()
+    store.revealPoint(point)
+  }
 })
+
+function resetGraph() {
+  store.selectPoint(null)
+  store.setMaxDepth(null)
+  store.selectAllTypes()
+  store.setShowHierarchyEdges(true)
+  canvas.value?.scheduleFit()
+}
 
 function onCourseChange(event: Event): void {
   const value = (event.target as HTMLSelectElement).value
@@ -97,6 +109,12 @@ watch(
       </div>
 
       <div class="graph-header__side">
+        <RouterLink
+          v-if="route.query.from"
+          class="ghost-button"
+          :to="{ name: 'notes', query: { point: route.query.from, note: route.query.fromNote } }"
+        >返回原笔记</RouterLink>
+        <button type="button" class="ghost-button" @click="resetGraph">恢复全图</button>
         <div v-if="store.activeCourse" class="graph-header__stats">
           <span class="graph-header__stat">
             <strong>{{ store.visiblePoints.length }}</strong>
@@ -158,7 +176,7 @@ watch(
       <p>知识图谱以课程为单位组织知识点，先创建课程并补充知识点。</p>
       <RouterLink to="/courses" class="primary-button">
         <AppIcon name="courses" :size="16" />
-        前往课程管理
+        前往课程
       </RouterLink>
     </div>
 
@@ -264,12 +282,14 @@ watch(
       <div class="graph-body">
         <div class="graph-stage">
           <GraphCanvas
+            ref="canvas"
             :points="store.visiblePoints"
             :relations="store.visibleRelations"
             :layout="store.layout"
             :show-hierarchy-edges="store.showHierarchyEdges"
             :show-edge-labels="store.showEdgeLabels"
             :selected-id="store.selectedPointId"
+            :focus-ids="store.focusIds"
             @select="onSelect"
           />
 
@@ -283,7 +303,7 @@ watch(
               <AppIcon name="tree" :size="22" />
             </div>
             <h3>这门课程还没有知识点</h3>
-            <p>知识点管理支持多级目录；创建知识点后即可在这里查看结构。</p>
+            <p>知识点支持多级目录；创建知识点后即可在这里查看结构。</p>
             <RouterLink
               :to="{ name: 'knowledge-points', params: { courseId: store.activeCourseId ?? undefined } }"
               class="primary-button"

@@ -23,22 +23,25 @@ defineProps<{
 <style scoped>
 .page-header {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 12px 16px;
 }
 
 .page-header__text {
   display: flex;
+  flex: 1 1 185px;
   flex-direction: column;
   gap: 6px;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
 .page-header__title {
-  font-size: 28px;
+  font-size: var(--font-page);
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.5;
   letter-spacing: -0.025em;
 }
 
@@ -51,22 +54,13 @@ defineProps<{
 
 .page-header__actions {
   display: flex;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
-  padding-top: 2px;
 }
 
-@media (max-width: 600px) {
-  .page-header {
-    flex-direction: column;
-    gap: 16px;
-  }
-
-  .page-header__title {
-    font-size: 25px;
-  }
-
+@container page (max-width: 460px) {
   .page-header__actions {
     width: 100%;
   }

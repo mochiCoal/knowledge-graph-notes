@@ -6,6 +6,7 @@ import type { KnowledgePoint } from '@/types'
 
 const props = defineProps<{
   open: boolean
+  creatingNote?: boolean
   /** 打开时默认选中的课程 */
   courseId?: string | null
   /** 打开时默认选中的父知识点 */
@@ -95,8 +96,9 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal :open="open" title="新建知识点" @close="emit('close')">
+  <BaseModal :open="open" :title="creatingNote ? '新建笔记' : '新建知识点'" @close="emit('close')">
     <form id="knowledge-point-form" class="form-stack" @submit.prevent="submit">
+      <p v-if="creatingNote">先为笔记创建所属知识点。开始输入正文后，笔记会自动保存。</p>
       <label class="field">
         <span class="field__label">所属课程</span>
         <select v-model="courseId" class="select">
@@ -157,7 +159,7 @@ async function submit(): Promise<void> {
         class="primary-button"
         :disabled="submitting || !title.trim() || !courseId"
       >
-        {{ submitting ? '创建中…' : '创建知识点' }}
+        {{ submitting ? '创建中…' : creatingNote ? '创建并写笔记' : '创建知识点' }}
       </button>
     </template>
   </BaseModal>

@@ -1273,13 +1273,10 @@ onBeforeUnmount(() => {
   <section class="index-settings">
     <div class="index-settings__head">
       <div class="index-settings__title">
-        <span class="index-settings__icon">
-          <AppIcon name="sparkles" :size="16" />
-        </span>
         <div>
-          <h2>智能能力 · 检索索引</h2>
+          <h2>检索索引</h2>
           <p>
-            本地索引常驻本机；云端索引与融合检索按需启用，外发内容始终由你授权并控制范围。
+            默认在本机检索。启用云端检索前，请先确认允许发送的内容。
           </p>
         </div>
       </div>
@@ -2359,10 +2356,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .index-settings {
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
 }
 
 .index-settings__head {
@@ -2378,21 +2373,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
 }
 
-.index-settings__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-top: 1px;
-  color: var(--color-text-secondary);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-}
-
 .index-settings__head h2 {
-  font-size: 14px;
+  font-size: var(--font-section);
   font-weight: 600;
 }
 
@@ -3523,13 +3505,13 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-@media (max-width: 640px) {
+@container settings (max-width: 640px) {
   .local-only-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 600px) {
+@container settings (max-width: 600px) {
   .index-settings__head {
     padding: 16px 16px 0;
   }

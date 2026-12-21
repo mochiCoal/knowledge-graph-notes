@@ -12,6 +12,8 @@ declare module 'vue-router' {
     icon?: IconName
     /** 是否出现在侧边导航栏 */
     nav?: boolean
+    group?: '工作区' | '知识体系' | '学习' | '底部'
+    navPath?: string
     /** 导航排序，数字越小越靠前 */
     order?: number
     /** 上级页面，用于面包屑（例如课程详情 -> 课程管理） */

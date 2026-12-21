@@ -8,6 +8,7 @@ import AssistantComposer from '@/components/assistant/AssistantComposer.vue'
 import AssistantConversationList from '@/components/assistant/AssistantConversationList.vue'
 import AssistantMessageList from '@/components/assistant/AssistantMessageList.vue'
 import AssistantTopBar from '@/components/assistant/AssistantTopBar.vue'
+import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { useAssistantStore } from '@/stores/assistant'
 import type { ChatConversationSummary, ChatMode, ChatSource } from '@/types/assistant'
 import { getAssistantIndexNotice, parseAssistantRouteQuery } from '@/utils/assistant'
@@ -16,6 +17,22 @@ import { resolveSourceNavigation } from '@/utils/assistantCitations'
 const route = useRoute()
 const router = useRouter()
 const assistant = useAssistantStore()
+
+const topic = ref('')
+watch(
+  () => assistant.contextKnowledgePointId,
+  async (id) => {
+    topic.value = ''
+    if (!id) return
+    try {
+      const { point } = await knowledgePointsApi.detail(id)
+      if (assistant.contextKnowledgePointId === id) topic.value = point.title
+    } catch {
+      // 名称仅用于展示，获取失败时仍可使用原有的知识点上下文。
+    }
+  },
+  { immediate: true },
+)
 
 const draft = ref('')
 const mobilePane = ref<'list' | 'chat'>('chat')
@@ -87,7 +104,7 @@ async function consumeRouteQuery() {
 }
 
 function goSettings() {
-  void router.push('/settings')
+  void router.push({ path: '/settings', query: { section: 'intelligence' } })
 }
 
 function retryList() {
@@ -246,6 +263,7 @@ watch(
         :loading="assistant.listLoading"
         :error="assistant.listError"
         :deleting-id="assistant.deletingConversationId"
+        @back="mobilePane = 'chat'"
         @create="openNewConversation"
         @select="selectConversation"
         @rename="openRename"
@@ -265,6 +283,7 @@ watch(
         :selected-provider-id="assistant.selectedProviderId"
         :providers-loading="assistant.providersLoading"
         :saving-provider="assistant.savingProviderId"
+        :topic="topic"
         :context-knowledge-point-id="assistant.contextKnowledgePointId"
         @toggle-conversations="mobilePane = 'list'"
         @mode-change="handleModeChange"
@@ -273,12 +292,9 @@ watch(
 
       <div v-if="hasNotices" class="assistant-page__notices">
         <div v-if="providerGuideVisible" class="assistant-guide" role="status">
-          <span class="assistant-guide__icon">
-            <AppIcon name="assistant" :size="20" />
-          </span>
           <div class="assistant-guide__body">
             <strong>尚未配置对话模型</strong>
-            <p>请先在设置中配置本地 Ollama 或 OpenAI 兼容服务，再开始与学习助手对话。</p>
+            <p>可选本地 Ollama 或兼容 OpenAI 的服务。</p>
           </div>
           <button class="primary-button assistant-guide__btn" type="button" @click="goSettings">
             前往设置
@@ -317,6 +333,7 @@ watch(
 
       <AssistantMessageList
         :messages="messages"
+        :topic="topic"
         :conversation-id="assistant.currentConversationId"
         :loading="assistant.detailLoading"
         :error="assistant.detailError"
@@ -402,26 +419,25 @@ watch(
 
 <style scoped>
 .assistant-page {
-  display: grid;
-  grid-template-columns: 264px minmax(0, 1fr);
+  container: assistant / inline-size;
+  display: flex;
   width: 100%;
-  height: calc(100dvh - 176px);
-  min-height: 460px;
+  height: 100%;
   overflow: hidden;
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
 }
 
 .assistant-page__sidebar {
   display: grid;
+  flex: 0 0 clamp(232px, 18cqi, 340px);
   min-width: 0;
   min-height: 0;
 }
 
 .assistant-page__main {
+  container: chat / inline-size;
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
@@ -447,18 +463,6 @@ watch(
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-}
-
-.assistant-guide__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 10px;
 }
 
 .assistant-guide__body {
@@ -594,13 +598,11 @@ watch(
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 960px) {
-  .assistant-page {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
+/* 会话列和聊天区共用同一断点，切换全局导航时也会重新计算。 */
+@container assistant (max-width: 820px) {
   .assistant-page__sidebar {
     display: none;
+    flex-basis: 100%;
   }
 
   .assistant-page.is-mobile-list .assistant-page__sidebar {
@@ -612,21 +614,18 @@ watch(
   }
 }
 
-@media (max-width: 800px) {
-  .assistant-page {
-    height: calc(100dvh - 168px);
-    min-height: 420px;
-  }
-}
-
-@media (max-width: 520px) {
-  .assistant-page {
-    height: calc(100dvh - 156px);
-    min-height: 380px;
-  }
-
+@container chat (max-width: 520px) {
   .assistant-page__notices {
     padding: 8px 12px 0;
+  }
+
+  .assistant-banner {
+    flex-wrap: wrap;
+  }
+
+  .assistant-banner__code {
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .assistant-retrieval-hint {

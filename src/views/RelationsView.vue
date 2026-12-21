@@ -54,8 +54,9 @@ const activeTypeUsage = computed(
   () => store.types.find((type) => type.id === store.typeFilter)?.usage_count ?? 0,
 )
 
-onMounted(() => {
-  void store.initialize(queryCourseId, queryPointId)
+onMounted(async () => {
+  await store.initialize(queryCourseId, queryPointId)
+  if (route.query.create === '1' && store.selectedPointId === queryPointId) openCreate()
 })
 
 // 全局搜索等入口在知识关联页内跳转到另一个知识点时，路由复用组件，
@@ -233,10 +234,7 @@ function scorePercent(score: number): number {
 
 <template>
   <div class="page relations-page">
-    <PageHeader
-      title="知识点关联"
-      description="为知识点建立前置、相关、包含、对比等语义关联，并依据名称、描述与笔记内容获取可解释的本地推荐。"
-    >
+    <PageHeader title="知识点关联">
       <template #actions>
         <button type="button" class="ghost-button" :disabled="store.isLoading" @click="refresh">
           <AppIcon name="refresh" :size="15" />
@@ -275,7 +273,7 @@ function scorePercent(score: number): number {
     </div>
 
     <div v-if="notice" class="notice-bar" role="status">
-      <AppIcon name="sparkles" :size="15" />
+      <AppIcon name="check" :size="15" />
       <span>{{ notice }}</span>
       <button type="button" class="alert-bar__dismiss" @click="notice = null">关闭</button>
     </div>
@@ -299,14 +297,14 @@ function scorePercent(score: number): number {
         <AppIcon name="courses" :size="22" />
       </div>
       <h3>还没有课程</h3>
-      <p>知识点关联建立在课程的知识点之上，先创建课程和知识点再来建立关联。</p>
+      <p>先在课程中添加知识点，再建立关联。</p>
       <RouterLink to="/courses" class="primary-button">
         <AppIcon name="courses" :size="16" />
-        前往课程管理
+        前往课程
       </RouterLink>
     </div>
 
-    <div v-else class="relations-layout">
+    <div v-else class="knowledge-panes relations-layout">
       <aside class="pane pane--points" aria-label="课程与知识点">
         <header class="pane__head">
           <h2>课程与知识点</h2>
@@ -429,10 +427,7 @@ function scorePercent(score: number): number {
                 class="relation-card"
               >
                 <div class="relation-card__head">
-                  <span
-                    class="type-chip"
-                    :style="{ color: relation.relation_color, borderColor: relation.relation_color }"
-                  >
+                  <span class="type-chip">
                     <span
                       class="type-chip__dot"
                       :style="{ background: relation.relation_color }"
@@ -474,11 +469,10 @@ function scorePercent(score: number): number {
                 <p v-if="relation.description" class="relation-card__desc">
                   {{ relation.description }}
                 </p>
-                <p v-else class="relation-card__desc is-empty">暂无关联描述</p>
 
                 <div class="relation-card__foot">
                   <span class="relation-card__path">
-                    {{ relation.source_course_name }} / {{ relation.target_course_name }}
+                    {{ relation.source_course_name }}<template v-if="relation.target_course_name !== relation.source_course_name"> / {{ relation.target_course_name }}</template>
                   </span>
                   <div class="relation-card__actions">
                     <button type="button" class="ghost-button card-button" @click="openEdit(relation)">
@@ -559,11 +553,6 @@ function scorePercent(score: number): number {
         </header>
 
         <div class="pane__body pane__body--suggestions">
-          <p class="suggestion-intro">
-            <AppIcon name="sparkles" :size="14" />
-            根据名称、描述与笔记内容在本地计算，接受后会写入正式关联。
-          </p>
-
           <div v-if="store.isLoadingSuggestions" class="pane-state">
             <span class="spinner" />
             <span>正在分析文本相似度…</span>
@@ -577,10 +566,10 @@ function scorePercent(score: number): number {
 
           <div v-else-if="!store.selectedPoint" class="empty-panel">
             <div class="empty-panel__icon">
-              <AppIcon name="sparkles" :size="18" />
+              <AppIcon name="link" :size="18" />
             </div>
             <h3>选择知识点后生成建议</h3>
-            <p>建议只比较同一课程内的知识点，避免跨课程噪声。</p>
+            <p>只比较同一课程中的知识点。</p>
           </div>
 
           <template v-else>
@@ -637,11 +626,11 @@ function scorePercent(score: number): number {
 
             <div v-else class="empty-panel suggestion-empty">
               <div class="empty-panel__icon">
-                <AppIcon name="sparkles" :size="18" />
+                <AppIcon name="link" :size="18" />
               </div>
               <h3>暂未发现合适的关联</h3>
               <p>
-                补充知识点描述或笔记内容后再试；已接受与已忽略的知识点对不会重复推荐。
+                补充知识点描述或笔记后可以再试。
               </p>
               <button type="button" class="ghost-button" @click="refreshSuggestions">
                 重新生成
@@ -651,7 +640,7 @@ function scorePercent(score: number): number {
         </div>
 
         <footer class="pane__foot">
-          建议是辅助结果，最终关联由你确认；忽略后不再推荐同一知识点对
+          建议在本机生成。接受后建立关联，忽略后不再推荐。
         </footer>
       </aside>
     </div>
@@ -684,46 +673,13 @@ function scorePercent(score: number): number {
 
 <style scoped>
 .relations-layout {
-  display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 330px;
-  gap: 14px;
-  align-items: start;
-}
-
-.pane {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
-}
-
-.pane__head {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 7px;
-  align-items: center;
-  min-height: 44px;
-  padding: 0 10px 0 16px;
-  border-bottom: 1px solid var(--color-border);
+  grid-template-columns: clamp(220px, 19%, 360px) minmax(0, 1fr) clamp(310px, 27%, 500px);
 }
 
 .pane__head--wrap {
   flex-wrap: wrap;
   padding-top: 6px;
   padding-bottom: 6px;
-}
-
-.pane__head h2 {
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .pane__head-actions {
@@ -737,7 +693,7 @@ function scorePercent(score: number): number {
 .pane__head-button {
   height: 28px;
   padding: 0 9px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .pane__head-action {
@@ -752,51 +708,23 @@ function scorePercent(score: number): number {
   opacity: 0.4;
 }
 
-.count-badge {
-  flex: 0 0 auto;
-  padding: 0 7px;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 18px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-}
-
-.pane__body {
-  padding: 8px;
-  overflow-y: auto;
-}
-
 .pane__body--points {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(62vh, 640px);
+  max-height: 62vh;
 }
 
 .pane__body--relations {
   min-height: 240px;
-  max-height: min(64vh, 680px);
-  padding: 10px;
+  max-height: 64vh;
+  padding-block: 10px;
 }
 
 .pane__body--suggestions {
   min-height: 220px;
-  max-height: min(64vh, 680px);
-  padding: 10px;
-}
-
-.pane__foot {
-  flex: 0 0 auto;
-  padding: 9px 16px;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  border-top: 1px solid var(--color-border);
+  max-height: 64vh;
+  padding-block: 10px;
 }
 
 .pane__foot--split {
@@ -818,7 +746,7 @@ function scorePercent(score: number): number {
   max-width: 150px;
   height: 28px;
   padding: 0 6px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .search-field {
@@ -851,7 +779,7 @@ function scorePercent(score: number): number {
   min-width: 0;
   height: 100%;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   background: transparent;
   border: none;
   outline: none;
@@ -892,11 +820,11 @@ function scorePercent(score: number): number {
   width: 100%;
   padding: 8px 10px;
   color: var(--color-text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   background: transparent;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast);
@@ -924,7 +852,7 @@ function scorePercent(score: number): number {
   flex: 0 0 auto;
   padding: 0 6px;
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 16px;
   background: var(--color-surface-soft);
@@ -940,33 +868,18 @@ function scorePercent(score: number): number {
 .pane-hint {
   padding: 10px 4px;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
-.relation-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
+.relation-list { container: relations / inline-size; }
 .relation-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 12px 13px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  transition:
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast);
+  gap: 6px;
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--color-border);
 }
-
-.relation-card:hover {
-  border-color: var(--color-border-strong);
-  box-shadow: var(--shadow-sm);
-}
-
+.relation-card:hover { background: var(--color-surface-soft); }
 .relation-card__head {
   display: flex;
   gap: 8px;
@@ -976,16 +889,11 @@ function scorePercent(score: number): number {
 
 .type-chip {
   display: inline-flex;
-  gap: 5px;
+  gap: 6px;
   align-items: center;
-  padding: 0 8px;
-  font-size: 10.5px;
-  line-height: 20px;
-  background: var(--color-surface);
-  border: 1px solid currentcolor;
-  border-radius: 999px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
-
 .type-chip__dot {
   width: 6px;
   height: 6px;
@@ -994,13 +902,13 @@ function scorePercent(score: number): number {
 
 .type-chip__direction {
   color: var(--color-text-muted);
-  font-size: 9.5px;
+  font-size: 12px;
 }
 
 .relation-card__time {
   flex: 0 0 auto;
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .relation-endpoints {
@@ -1012,7 +920,7 @@ function scorePercent(score: number): number {
 
 .endpoint {
   max-width: 45%;
-  padding: 2px 6px;
+  padding: 2px;
   overflow: hidden;
   color: var(--color-text);
   font-size: 13px;
@@ -1048,11 +956,6 @@ function scorePercent(score: number): number {
   overflow-wrap: anywhere;
 }
 
-.relation-card__desc.is-empty {
-  color: var(--color-text-muted);
-  font-style: italic;
-}
-
 .relation-card__foot {
   display: flex;
   gap: 10px;
@@ -1064,7 +967,7 @@ function scorePercent(score: number): number {
 .relation-card__path {
   overflow: hidden;
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1078,7 +981,7 @@ function scorePercent(score: number): number {
 .card-button {
   height: 26px;
   padding: 0 8px;
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .card-button--danger:hover:not(:disabled) {
@@ -1092,22 +995,6 @@ function scorePercent(score: number): number {
   padding: 0 12px;
 }
 
-.suggestion-intro {
-  display: flex;
-  gap: 6px;
-  align-items: flex-start;
-  padding: 0 2px 8px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.suggestion-intro svg {
-  flex: 0 0 auto;
-  margin-top: 1px;
-  color: var(--color-accent);
-}
-
 .suggestion-list {
   display: flex;
   flex-direction: column;
@@ -1118,10 +1005,8 @@ function scorePercent(score: number): number {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 11px 12px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  padding: 12px 6px;
+  border-bottom: 1px solid var(--color-border);
 }
 
 .suggestion-card__head {
@@ -1133,7 +1018,7 @@ function scorePercent(score: number): number {
 
 .suggestion-card__title {
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -1142,7 +1027,7 @@ function scorePercent(score: number): number {
 .suggestion-card__score {
   flex: 0 0 auto;
   color: var(--color-accent-strong);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -1170,7 +1055,7 @@ function scorePercent(score: number): number {
   position: relative;
   padding-left: 11px;
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.6;
 }
 
@@ -1187,7 +1072,7 @@ function scorePercent(score: number): number {
 
 .suggestion-card__meta {
   color: var(--color-text-muted);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .suggestion-card__actions {
@@ -1210,7 +1095,7 @@ function scorePercent(score: number): number {
   margin-top: 4px;
   height: 28px;
   padding: 0 12px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .pane-state {
@@ -1240,7 +1125,7 @@ function scorePercent(score: number): number {
   align-items: center;
   padding: 0;
   color: var(--color-accent-strong);
-  font-size: 10.5px;
+  font-size: 12px;
   background: none;
   border: none;
 }
@@ -1254,8 +1139,6 @@ function scorePercent(score: number): number {
   gap: 8px;
   padding: 56px 18px;
   background: var(--color-surface);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-lg);
 }
 
 .relations-empty .primary-button {
@@ -1278,7 +1161,7 @@ function scorePercent(score: number): number {
   gap: 8px;
   align-items: center;
   padding: 10px 14px;
-  font-size: 12.5px;
+  font-size: 13px;
   border-radius: var(--radius-sm);
 }
 
@@ -1305,7 +1188,20 @@ function scorePercent(score: number): number {
   text-underline-offset: 3px;
 }
 
-@media (max-width: 1180px) {
+@container relations (min-width: 540px) {
+  .relation-card {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr) 148px;
+    gap: 6px 14px;
+    align-items: center;
+  }
+  .relation-card__head { flex-direction: column; align-items: flex-start; }
+  .relation-card__foot { flex-direction: column-reverse; align-items: flex-end; min-width: 0; grid-area: 1 / 3; }
+  .relation-card__path { max-width: 100%; }
+  .relation-card__desc { grid-column: 2 / -1; }
+}
+
+@container page (max-width: 960px) {
   .relations-layout {
     grid-template-columns: 210px minmax(0, 1fr);
   }
@@ -1320,11 +1216,11 @@ function scorePercent(score: number): number {
 
   .suggestion-list {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   }
 }
 
-@media (max-width: 760px) {
+@container page (max-width: 620px) {
   .relations-layout {
     grid-template-columns: minmax(0, 1fr);
   }

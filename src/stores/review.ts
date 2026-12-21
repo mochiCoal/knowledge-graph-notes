@@ -60,6 +60,10 @@ function emptyQueueCounts(): ReviewQueueCounts {
  */
 export const useReviewStore = defineStore('review', () => {
   const overview = ref<ReviewOverview | null>(null)
+  const dueCount = computed(() => {
+    const today = overview.value?.today
+    return today ? today.due_learning + today.due_review : 0
+  })
   const settings = ref<ReviewSettingsView | null>(null)
   const queue = ref<ReviewQueueItem[]>([])
   const queueCounts = ref<ReviewQueueCounts>(emptyQueueCounts())
@@ -447,6 +451,7 @@ export const useReviewStore = defineStore('review', () => {
 
   return {
     overview,
+    dueCount,
     settings,
     queue,
     queueCounts,

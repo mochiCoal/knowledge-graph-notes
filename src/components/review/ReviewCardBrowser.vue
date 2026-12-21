@@ -305,7 +305,7 @@ onBeforeUnmount(() => {
           <span class="total-badge" aria-live="polite">共 {{ formatNumber(total) }} 张</span>
         </div>
         <p class="card-browser__subtitle">
-          按条件筛选卡片并跳回原笔记；内容修改后可通过重建重新匹配，既有学习进度不会重置。
+          重建卡片会保留学习进度。
           <template v-if="review.overview">
             · 活跃 {{ formatNumber(review.overview.totals.active_cards) }} 张 · 孤儿
             {{ formatNumber(review.overview.totals.orphaned_cards) }} 张
@@ -601,10 +601,7 @@ onBeforeUnmount(() => {
   gap: 14px 18px;
   align-items: flex-start;
   justify-content: space-between;
-  padding: 18px 20px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
+  padding-block: 4px;
 }
 
 .card-browser__heading {
@@ -630,7 +627,7 @@ onBeforeUnmount(() => {
 .total-badge {
   padding: 1px 8px;
   color: var(--color-accent-strong);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 20px;
   background: var(--color-accent-soft);
@@ -663,7 +660,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: center;
   padding: 10px 14px;
-  font-size: 12.5px;
+  font-size: 13px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
 }
@@ -717,7 +714,7 @@ onBeforeUnmount(() => {
 
 .filter-field .select,
 .filter-field .input {
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .keyword-box {
@@ -785,7 +782,7 @@ onBeforeUnmount(() => {
   align-items: baseline;
   justify-content: space-between;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .card-list {
@@ -915,7 +912,7 @@ onBeforeUnmount(() => {
   align-items: center;
   min-width: 0;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
@@ -994,7 +991,7 @@ onBeforeUnmount(() => {
   padding: 4px 0 8px;
 }
 
-@media (max-width: 980px) {
+@container page (max-width: 980px) {
   .browser-filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1009,7 +1006,7 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 680px) {
+@container page (max-width: 680px) {
   .card-browser__header,
   .card-row {
     padding: 14px;

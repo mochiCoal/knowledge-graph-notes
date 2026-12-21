@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -8,6 +9,7 @@ import { useNotesStore } from '@/stores/notes'
 import { useThemeStore } from '@/stores/theme'
 
 const appWindow = isTauri() ? getCurrentWindow() : null
+const router = useRouter()
 const appStore = useAppStore()
 const notesStore = useNotesStore()
 const themeStore = useThemeStore()
@@ -61,16 +63,18 @@ onMounted(async () => {
   }
 
   const stopClose = await appWindow.onCloseRequested(async (event) => {
-    if (isClosing.value) return
-
     event.preventDefault()
+    if (isClosing.value) return
     isClosing.value = true
 
     try {
-      await notesStore.flushSave()
-    } finally {
-      // 使用 destroy 直接销毁窗口，避免再次触发 closeRequested 造成循环
+      if (!await notesStore.flushSave()) {
+        await router.push({ name: 'notes' })
+        return
+      }
       await appWindow.destroy()
+    } finally {
+      isClosing.value = false
     }
   })
   if (disposed) {
@@ -141,11 +145,11 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
         <div v-if="openMenu === 'file'" class="title-bar__dropdown" role="menu">
           <RouterLink to="/notes" role="menuitem" @click="closeMenu">
             <AppIcon name="notes" :size="15" />
-            打开笔记工作区
+            写笔记
           </RouterLink>
           <RouterLink to="/courses" role="menuitem" @click="closeMenu">
             <AppIcon name="courses" :size="15" />
-            课程管理
+            课程
           </RouterLink>
           <RouterLink to="/note-library" role="menuitem" @click="closeMenu">
             <AppIcon name="library" :size="15" />
@@ -166,11 +170,11 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
         <div v-if="openMenu === 'edit'" class="title-bar__dropdown" role="menu">
           <RouterLink to="/knowledge-points" role="menuitem" @click="closeMenu">
             <AppIcon name="tree" :size="15" />
-            知识点管理
+            知识点
           </RouterLink>
           <RouterLink to="/tags" role="menuitem" @click="closeMenu">
             <AppIcon name="tag" :size="15" />
-            标签管理
+            标签
           </RouterLink>
           <RouterLink to="/relations" role="menuitem" @click="closeMenu">
             <AppIcon name="link" :size="15" />
@@ -248,6 +252,7 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
 
     <button
       type="button"
+      v-if="appStore.focusMode"
       class="title-bar__search"
       :class="{ 'is-active': appStore.searchOpen }"
       aria-label="打开全局搜索"
@@ -257,15 +262,6 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
       <AppIcon name="search" :size="15" />
       <kbd>Ctrl K</kbd>
     </button>
-
-    <RouterLink
-      to="/settings"
-      class="title-bar__avatar"
-      aria-label="本地用户设置"
-      title="本地工作区"
-    >
-      本
-    </RouterLink>
 
     <div v-if="appWindow" class="window-controls">
       <button
@@ -305,14 +301,9 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
   position: relative;
   z-index: 100;
   display: flex;
-  flex: 0 0 var(--header-height);
   align-items: center;
-  height: var(--header-height);
   min-width: 0;
-  padding-left: 10px;
-  background: var(--color-bg);
-  border: 0;
-  box-shadow: none;
+  padding-left: var(--shell-nav-padding);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -445,26 +436,6 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
   line-height: 16px;
 }
 
-.title-bar__avatar {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 25px;
-  height: 25px;
-  margin-right: 10px;
-  color: var(--color-accent-strong);
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 50%;
-  transition: background-color var(--transition-fast);
-}
-
-.title-bar__avatar:hover {
-  background: var(--color-surface-hover);
-}
-
 .window-controls {
   display: flex;
   flex: 0 0 auto;
@@ -521,10 +492,6 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
 @media (max-width: 560px) {
   .title-bar__search kbd {
     display: none;
-  }
-
-  .title-bar__avatar {
-    margin-right: 6px;
   }
 }
 </style>

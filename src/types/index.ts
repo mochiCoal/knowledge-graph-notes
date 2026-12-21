@@ -64,8 +64,6 @@ export interface GraphNodeData {
   point: GraphPoint
   /** 参与当前图谱绘制的语义关联数量 */
   relationCount: number
-  /** 选中其他节点时，不在一跳邻域内需要弱化 */
-  dimmed: boolean
   /** 同名知识点的区分信息（父级标题或序号），无歧义时为 null */
   scope: string | null
   /** 完整层级路径，用于悬浮提示 */

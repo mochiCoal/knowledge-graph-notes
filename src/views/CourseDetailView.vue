@@ -203,7 +203,6 @@ async function exportCurrentCourse(): Promise<void> {
   <div class="page">
     <PageHeader
       :title="course?.name ?? '课程详情'"
-      description="查看课程信息、知识点结构与笔记 / 知识图谱入口。"
     >
       <template #actions>
         <RouterLink to="/courses" class="ghost-button">返回列表</RouterLink>
@@ -258,127 +257,103 @@ async function exportCurrentCourse(): Promise<void> {
     </div>
 
     <template v-else-if="course">
-      <section class="stat-grid" aria-label="课程统计">
-        <article class="stat-tile">
-          <span class="stat-tile__icon">
-            <AppIcon name="graph" :size="18" />
-          </span>
-          <div class="stat-tile__body">
-            <strong>{{ course.knowledge_point_count }}</strong>
-            <span>知识点</span>
-          </div>
-        </article>
-
-        <article class="stat-tile">
-          <span class="stat-tile__icon">
-            <AppIcon name="notes" :size="18" />
-          </span>
-          <div class="stat-tile__body">
-            <strong>{{ course.note_count }}</strong>
-            <span>笔记</span>
-          </div>
-        </article>
-
-        <article class="stat-tile stat-tile--wide">
-          <span class="stat-tile__icon">
-            <AppIcon name="courses" :size="18" />
-          </span>
-          <div class="stat-tile__body">
-            <strong class="stat-tile__date">{{ formatDate(course.updated_at) }}</strong>
-            <span>最近更新</span>
-          </div>
-        </article>
+      <section class="course-meta" aria-label="课程统计">
+        <span>{{ points.length }} 个知识点</span>
+        <span>{{ course.note_count }} 篇笔记</span>
+        <span>更新于 {{ formatDate(course.updated_at) }}</span>
       </section>
 
-      <section class="detail-card">
-        <header class="detail-card__head">
-          <h2>课程简介</h2>
-          <span>创建于 {{ formatDate(course.created_at) }}</span>
-        </header>
-        <div class="detail-card__body">
-          <p class="course-description" :class="{ 'is-empty': !course.description }">
-            {{ course.description || '暂无课程描述，点击右上角「编辑」补充课程简介。' }}
-          </p>
-        </div>
-      </section>
+      <div class="course-sections">
+        <section class="detail-card">
+          <header class="detail-card__head">
+            <h2>课程简介</h2>
+            <span>创建于 {{ formatDate(course.created_at) }}</span>
+          </header>
+          <div class="detail-card__body">
+            <p class="course-description" :class="{ 'is-empty': !course.description }">
+              {{ course.description || '还没有课程简介。' }}
+            </p>
+          </div>
+        </section>
 
-      <section class="detail-card">
-        <header class="detail-card__head">
-          <h2>
-            知识点结构
-            <span class="count-badge">{{ points.length }}</span>
-          </h2>
-          <RouterLink :to="`/knowledge-points/${courseId}`" class="text-link">
-            管理知识点
-          </RouterLink>
-        </header>
-
-        <ul v-if="flatPoints.length" class="point-list">
-          <li v-for="{ point, depth } in flatPoints" :key="point.id" class="point-item">
-            <RouterLink
-              :to="{ path: `/knowledge-points/${courseId}`, query: { point: point.id } }"
-              class="point-row"
-              :style="{ paddingLeft: `${18 + depth * 18}px` }"
-              :title="`在知识点管理中查看「${point.title}」`"
-            >
-              <span class="point-row__dot" aria-hidden="true" />
-              <span class="point-row__title">{{ point.title }}</span>
-              <span v-if="point.description" class="point-row__desc">
-                {{ point.description }}
-              </span>
-              <AppIcon name="arrow-right" :size="14" class="point-row__arrow" />
+        <section class="detail-card detail-card--points">
+          <header class="detail-card__head">
+            <h2>
+              知识点结构
+              <span class="count-badge">{{ points.length }}</span>
+            </h2>
+            <RouterLink :to="`/knowledge-points/${courseId}`" class="text-link">
+              管理知识点
             </RouterLink>
-          </li>
-        </ul>
+          </header>
 
-        <div v-else class="point-empty">
-          <p>这门课程还没有知识点。</p>
-          <RouterLink :to="`/knowledge-points/${courseId}`" class="text-link">
-            前往知识点管理创建第一个知识点
+          <ul v-if="flatPoints.length" class="point-list">
+            <li v-for="{ point, depth } in flatPoints" :key="point.id" class="point-item">
+              <RouterLink
+                :to="{ path: `/knowledge-points/${courseId}`, query: { point: point.id } }"
+                class="point-row"
+                :style="{ paddingLeft: `${18 + depth * 18}px` }"
+                :title="`在知识点中查看「${point.title}」`"
+              >
+                <span class="point-row__dot" aria-hidden="true" />
+                <span class="point-row__title">{{ point.title }}</span>
+                <span v-if="point.description" class="point-row__desc">
+                  {{ point.description }}
+                </span>
+                <AppIcon name="arrow-right" :size="14" class="point-row__arrow" />
+              </RouterLink>
+            </li>
+          </ul>
+
+          <div v-else class="point-empty">
+            <p>这门课程还没有知识点。</p>
+            <RouterLink :to="`/knowledge-points/${courseId}`" class="text-link">
+              前往知识点创建第一个知识点
+            </RouterLink>
+          </div>
+        </section>
+
+        <section class="quick-grid" aria-label="课程快捷入口">
+          <RouterLink to="/notes" class="quick-card">
+            <span class="quick-card__icon">
+              <AppIcon name="notes" :size="19" />
+            </span>
+            <span class="quick-card__text">
+              <strong>笔记工作区</strong>
+              <span>在知识点下编写 Markdown 笔记</span>
+            </span>
+            <AppIcon name="arrow-right" :size="16" class="quick-card__arrow" />
           </RouterLink>
-        </div>
-      </section>
 
-      <section class="quick-grid" aria-label="课程快捷入口">
-        <RouterLink to="/notes" class="quick-card">
-          <span class="quick-card__icon">
-            <AppIcon name="notes" :size="19" />
-          </span>
-          <span class="quick-card__text">
-            <strong>笔记工作区</strong>
-            <span>在知识点下编写 Markdown 笔记</span>
-          </span>
-          <AppIcon name="arrow-right" :size="16" class="quick-card__arrow" />
-        </RouterLink>
+          <RouterLink
+            :to="{ name: 'relations', query: { course: courseId } }"
+            class="quick-card"
+          >
+            <span class="quick-card__icon">
+              <AppIcon name="link" :size="19" />
+            </span>
+            <span class="quick-card__text">
+              <strong>知识关联</strong>
+              <span>建立前置、相关、对比等语义联系</span>
+            </span>
+            <AppIcon name="arrow-right" :size="16" class="quick-card__arrow" />
+          </RouterLink>
 
-        <RouterLink
-          :to="{ name: 'relations', query: { course: courseId } }"
-          class="quick-card"
-        >
-          <span class="quick-card__icon">
-            <AppIcon name="link" :size="19" />
-          </span>
-          <span class="quick-card__text">
-            <strong>知识关联</strong>
-            <span>建立前置、相关、对比等语义联系</span>
-          </span>
-          <AppIcon name="arrow-right" :size="16" class="quick-card__arrow" />
-        </RouterLink>
-
-        <RouterLink
-          :to="{ name: 'graph', query: { course: courseId } }"
-          class="quick-card"
-        >
-          <span class="quick-card__icon">
-            <AppIcon name="graph" :size="19" />
-          </span>
-          <span class="quick-card__text">
-            <strong>知识图谱</strong>
-            <span>查看课程知识结构与语义关联网络</span>
-          </span>
-          <AppIcon name="arrow-right" :size="16" class="quick-card__arrow" />
-        </RouterLink>
-      </section>
+          <RouterLink
+            :to="{ name: 'graph', query: { course: courseId } }"
+            class="quick-card"
+          >
+            <span class="quick-card__icon">
+              <AppIcon name="graph" :size="19" />
+            </span>
+            <span class="quick-card__text">
+              <strong>知识图谱</strong>
+              <span>查看课程知识结构与语义关联网络</span>
+            </span>
+            <AppIcon name="arrow-right" :size="16" class="quick-card__arrow" />
+          </RouterLink>
+        </section>
+      </div>
     </template>
 
     <CourseFormDialog
@@ -401,71 +376,14 @@ async function exportCurrentCourse(): Promise<void> {
 </template>
 
 <style scoped>
-.stat-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 14px;
-}
-
-.stat-tile {
+.course-meta {
   display: flex;
-  gap: 12px;
-  align-items: center;
-  padding: 16px 18px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
-}
-
-.stat-tile--wide {
-  grid-column: span 1;
-}
-
-.stat-tile__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border-radius: 10px;
-}
-
-.stat-tile__body {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.stat-tile__body strong {
-  overflow: hidden;
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.stat-tile__body strong.stat-tile__date {
-  font-size: 14px;
-  letter-spacing: 0;
-}
-
-.stat-tile__body span {
+  flex-wrap: wrap;
+  gap: 6px 20px;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 13px;
 }
-
-.detail-card {
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-}
+.detail-card { min-width: 0; border-top: 1px solid var(--color-border); }
 
 .detail-card__head {
   display: flex;
@@ -473,7 +391,7 @@ async function exportCurrentCourse(): Promise<void> {
   gap: 6px 12px;
   align-items: baseline;
   justify-content: space-between;
-  padding: 15px 22px;
+  padding: 14px 0;
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -487,22 +405,13 @@ async function exportCurrentCourse(): Promise<void> {
 
 .detail-card__head > span {
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
-.count-badge {
-  padding: 0 7px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 18px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-}
+.count-badge { color: var(--color-text-muted); font-size: 13px; font-weight: 400; }
 
 .detail-card__body {
-  padding: 18px 22px 20px;
+  padding: 16px 0;
 }
 
 .course-description {
@@ -584,7 +493,7 @@ async function exportCurrentCourse(): Promise<void> {
 .point-row__desc {
   overflow: hidden;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -613,7 +522,7 @@ async function exportCurrentCourse(): Promise<void> {
 
 .quick-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -621,30 +530,11 @@ async function exportCurrentCourse(): Promise<void> {
   display: flex;
   gap: 12px;
   align-items: center;
-  padding: 16px 18px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast);
+  padding: 12px 6px;
+  border-top: 1px solid var(--color-border);
 }
-
-.quick-card:hover {
-  border-color: var(--color-accent);
-  box-shadow: var(--shadow-md);
-}
-
-.quick-card__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border-radius: 11px;
-}
+.quick-card:hover { background: var(--color-surface-soft); }
+.quick-card__icon { color: var(--color-text-muted); display: flex; }
 
 .quick-card__text {
   display: flex;
@@ -654,14 +544,14 @@ async function exportCurrentCourse(): Promise<void> {
 }
 
 .quick-card__text strong {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
 }
 
 .quick-card__text span {
   overflow: hidden;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -731,5 +621,27 @@ async function exportCurrentCourse(): Promise<void> {
   color: var(--color-success);
   background: var(--color-success-soft);
   border-color: var(--color-success);
+}
+
+.course-sections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-section);
+  align-items: start;
+}
+
+@container page (min-width: 1120px) {
+  .course-sections {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    grid-template-rows: auto 1fr;
+  }
+
+  .detail-card--points {
+    grid-area: 1 / 2 / 3 / 3;
+  }
+
+  .quick-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

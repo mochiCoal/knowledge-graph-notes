@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import RowMenu from '@/components/common/RowMenu.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import CourseFormDialog from '@/components/courses/CourseFormDialog.vue'
 import { exportCoursePackage, importCoursePackage } from '@/services/courseTransfer'
@@ -12,8 +14,17 @@ import { formatDateTime } from '@/utils/format'
 import { buildCourseDeleteConfirmDescription } from '@/utils/review'
 
 const courses = useCoursesStore()
+const menu = ref<InstanceType<typeof RowMenu> | null>(null)
 
-const formOpen = ref(false)
+function courseMenu(event: MouseEvent, course: Course) {
+  menu.value?.open(event, [
+    { label: '编辑课程', icon: 'pencil', run: () => openEdit(course) },
+    { label: '导出课程包', icon: 'download', run: () => exportCourse(course), disabled: exportingId.value === course.id },
+    { label: '删除课程', icon: 'trash', run: () => requestDelete(course), danger: true },
+  ])
+}
+
+const formOpen = ref(useRoute().query.create === '1')
 const editingCourse = ref<Course | null>(null)
 const pendingDelete = ref<Course | null>(null)
 const deleteReviewCardCount = ref(0)
@@ -161,16 +172,13 @@ async function importCourse(): Promise<void> {
 
 <template>
   <div class="page">
-    <PageHeader
-      title="课程管理"
-      description="课程是知识点与笔记的组织入口，在这里完成课程的增删改查。"
-    >
+    <PageHeader title="课程">
       <template #actions>
         <button type="button" class="ghost-button" :disabled="importing" @click="importCourse">
           <AppIcon name="upload" :size="15" />
           {{ importing ? '正在导入…' : '导入课程' }}
         </button>
-        <button type="button" class="primary-button" @click="openCreate">
+        <button v-if="courses.items.length || courses.errorMessage" type="button" class="primary-button" @click="openCreate">
           <AppIcon name="plus" :size="16" />
           新建课程
         </button>
@@ -217,7 +225,7 @@ async function importCourse(): Promise<void> {
         <AppIcon name="courses" :size="22" />
       </div>
       <h3>还没有课程</h3>
-      <p>创建第一门课程，用它来组织知识点与 Markdown 笔记。</p>
+      <p>可以新建一门课程，也可以导入已有的课程包。</p>
       <button type="button" class="primary-button" @click="openCreate">
         <AppIcon name="plus" :size="16" />
         新建课程
@@ -225,79 +233,38 @@ async function importCourse(): Promise<void> {
     </div>
 
     <template v-else>
-      <div class="list-meta">
-        <span>共 {{ courses.items.length }} 门课程</span>
-        <span>数据保存在本地 SQLite，重启应用后仍然存在</span>
-      </div>
-
-      <section class="course-grid" aria-label="课程列表">
-        <article v-for="course in courses.items" :key="course.id" class="course-card">
-          <header class="course-card__head">
-            <span class="course-card__icon">
-              <AppIcon name="courses" :size="18" />
-            </span>
-
-            <div class="course-card__titles">
-              <RouterLink :to="`/courses/${course.id}`" class="course-card__name">
-                {{ course.name }}
-              </RouterLink>
-              <span class="course-card__updated">
-                更新于 {{ formatDateTime(course.updated_at) }}
-              </span>
-            </div>
-
-            <div class="course-card__actions">
-              <button
-                type="button"
-                class="card-action"
-                title="导出课程包"
-                aria-label="导出课程包"
-                :disabled="exportingId === course.id"
-                @click="exportCourse(course)"
-              >
-                <AppIcon name="download" :size="15" />
-              </button>
-              <button
-                type="button"
-                class="card-action"
-                title="编辑课程"
-                aria-label="编辑课程"
-                @click="openEdit(course)"
-              >
-                <AppIcon name="pencil" :size="15" />
-              </button>
-              <button
-                type="button"
-                class="card-action card-action--danger"
-                title="删除课程"
-                aria-label="删除课程"
-                @click="requestDelete(course)"
-              >
-                <AppIcon name="trash" :size="15" />
-              </button>
-            </div>
-          </header>
-
-          <p class="course-card__description" :class="{ 'is-empty': !course.description }">
-            {{ course.description || '暂无课程描述' }}
-          </p>
-
-          <footer class="course-card__foot">
-            <div class="course-card__stats">
-              <span><strong>{{ course.knowledge_point_count }}</strong> 知识点</span>
-              <span class="course-card__dot" aria-hidden="true">·</span>
-              <span><strong>{{ course.note_count }}</strong> 笔记</span>
-            </div>
-
-            <RouterLink :to="`/courses/${course.id}`" class="course-card__link">
-              进入课程
-              <AppIcon name="arrow-right" :size="14" />
-            </RouterLink>
-          </footer>
+      <section class="course-list" aria-label="课程列表">
+        <div class="course-row course-row--labels">
+          <span>课程名称 · {{ courses.items.length }} 门</span>
+          <span>知识点</span>
+          <span>笔记</span>
+          <span>最近更新</span>
+        </div>
+        <article v-for="course in courses.items" :key="course.id" class="course-row" @contextmenu.prevent="courseMenu($event, course)">
+          <RouterLink :to="`/courses/${course.id}`" class="course-row__name" :title="course.description || course.name">
+            <strong>{{ course.name }}</strong>
+            <span v-if="course.description">{{ course.description }}</span>
+          </RouterLink>
+          <span>{{ course.knowledge_point_count }}<span class="mobile-label"> 个知识点</span></span>
+          <span>{{ course.note_count }}<span class="mobile-label"> 篇笔记</span></span>
+          <time>{{ formatDateTime(course.updated_at) }}</time>
+          <button
+            type="button"
+            class="icon-button course-row__actions"
+            title="更多操作"
+            :aria-label="`${course.name} 的更多操作`"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            @click="courseMenu($event, course)"
+          >
+            <span v-if="exportingId === course.id" class="spinner" />
+            <AppIcon v-else name="more" :size="18" />
+          </button>
         </article>
       </section>
     </template>
 
+    <RowMenu ref="menu" />
     <CourseFormDialog
       :open="formOpen"
       :course="editingCourse"
@@ -318,185 +285,46 @@ async function importCourse(): Promise<void> {
 </template>
 
 <style scoped>
-.list-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  align-items: baseline;
-  justify-content: space-between;
-  color: var(--color-text-muted);
-  font-size: 12px;
-}
-
-.course-grid {
+.course-row {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.course-card {
-  display: flex;
-  flex-direction: column;
+  grid-template-columns: minmax(0, 1fr) 10% 10% 16% 32px;
+  align-items: center;
   gap: 12px;
-  min-height: 178px;
-  padding: 18px 20px 16px;
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-  transition:
-    background-color var(--transition-fast),
-    border-color var(--transition-fast),
-    box-shadow var(--transition-fast),
-    transform var(--transition-fast);
-}
-
-.course-card:hover {
-  background: var(--color-surface-raised);
-  border-color: var(--color-accent-border);
-  box-shadow: var(--shadow-card-hover);
-  transform: translateY(-2px);
-}
-
-.course-card__head {
-  display: flex;
-  gap: 11px;
-  align-items: flex-start;
-}
-
-.course-card__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 34px;
-  height: 34px;
+  padding: 14px 10px;
+  min-height: 68px;
+  border-bottom: 1px solid var(--color-border);
   color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.course-row--labels {
+  min-height: 0;
+  padding-block: 10px;
   background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
+  font-size: 13px;
 }
-
-.course-card__titles {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+.course-row__name { display: grid; gap: 4px; min-width: 0; }
+.course-row__name::after { content: ""; position: absolute; inset: 0; }
+.course-row__name strong { color: var(--color-text); font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.course-row__name span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.course-row__name span, time { font-size: 13px; color: var(--color-text-muted); }
+.course-row__name:hover strong { color: var(--color-accent-strong); }
+article:hover, article:focus-within { background: var(--color-surface-soft); }
+.course-row__actions { position: relative; }
+.mobile-label { display: none; }
+@container page (max-width: 710px) {
+  .course-row {
+    grid-template-columns: auto auto 1fr;
+    gap: 6px 14px;
+    font-size: 12px;
+    padding-inline: 0;
+  }
+  .course-row__name { grid-column: 1 / -1; padding-right: 40px; }
+  .mobile-label { display: inline; }
+  .course-row--labels span:not(:first-child) { display: none; }
+  .course-row--labels { background: transparent; }
+  .course-row__actions { position: absolute; top: 8px; right: 0; opacity: 1; }
 }
-
-.course-card__name {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--color-text);
-  font-size: 14.5px;
-  font-weight: 600;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  transition: color var(--transition-fast);
-}
-
-.course-card__name:hover {
-  color: var(--color-accent-strong);
-}
-
-.course-card__updated {
-  color: var(--color-text-muted);
-  font-size: 11px;
-}
-
-.course-card__actions {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 2px;
-  margin-left: auto;
-}
-
-.card-action {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  color: var(--color-text-muted);
-  background: transparent;
-  border: none;
-  border-radius: 6px;
-  transition:
-    background-color var(--transition-fast),
-    color var(--transition-fast);
-}
-
-.card-action:hover {
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-}
-
-.card-action--danger:hover {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
-}
-
-.course-card__description {
-  display: -webkit-box;
-  flex: 1;
-  min-height: 38px;
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: 12.5px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-
-.course-card__description.is-empty {
-  color: var(--color-text-muted);
-}
-
-.course-card__foot {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  align-items: center;
-  justify-content: space-between;
-  padding-top: 12px;
-  border-top: 1px solid var(--color-border);
-}
-
-.course-card__stats {
-  display: flex;
-  gap: 5px;
-  align-items: baseline;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-}
-
-.course-card__stats strong {
-  color: var(--color-text);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.course-card__dot {
-  color: var(--color-border-strong);
-}
-
-.course-card__link {
-  display: inline-flex;
-  gap: 4px;
-  align-items: center;
-  color: var(--color-accent-strong);
-  font-size: 12px;
-  font-weight: 500;
-  transition: gap var(--transition-fast);
-}
-
-.course-card__link:hover {
-  gap: 7px;
-}
-
 .list-state {
   display: flex;
   gap: 10px;
@@ -515,8 +343,6 @@ async function importCourse(): Promise<void> {
   gap: 8px;
   padding: 56px 18px;
   background: var(--color-surface);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-lg);
 }
 
 .course-empty .primary-button,
@@ -553,34 +379,4 @@ async function importCourse(): Promise<void> {
   border-color: var(--color-success);
 }
 
-.card-action:disabled {
-  cursor: progress;
-  opacity: 0.45;
-}
-
-@media (max-width: 860px) {
-  .course-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 600px) {
-  .course-card {
-    padding: 16px;
-  }
-
-  .course-card__head {
-    gap: 8px;
-  }
-
-  .course-card__icon {
-    width: 30px;
-    height: 30px;
-  }
-
-  .card-action {
-    width: 24px;
-    height: 24px;
-  }
-}
 </style>

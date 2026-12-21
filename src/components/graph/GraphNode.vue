@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Handle, Position, type NodeProps } from '@vue-flow/core'
+import { useGraphStore } from '@/stores/graph'
 import AppIcon from '@/components/common/AppIcon.vue'
 import type { GraphNodeData } from '@/types'
 
+const graph = useGraphStore()
 const props = defineProps<NodeProps<GraphNodeData>>()
 
 const depthLabel = computed(() =>
@@ -17,8 +19,8 @@ const depthLabel = computed(() =>
     :class="{
       'graph-node--root': data.point.depth === 0,
       'graph-node--related': data.relationCount > 0,
-      'graph-node--selected': selected,
-      'graph-node--dimmed': data.dimmed,
+      'graph-node--selected': graph.selectedPointId === data.point.id,
+      'graph-node--dimmed': graph.focusIds && !graph.focusIds.has(data.point.id),
     }"
   >
     <!-- 连接点仅用于 Vue Flow 内部识别边的端点，实际几何由边路由的浮动锚点计算 -->

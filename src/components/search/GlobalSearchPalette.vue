@@ -84,10 +84,12 @@ function resetState(): void {
   }
 }
 
+let trigger: HTMLElement | null = null
 watch(
   () => props.open,
   async (open) => {
     if (!open) {
+      void nextTick(() => trigger?.focus({ preventScroll: true }))
       // 关闭时让仍在进行的请求失效，避免结果在重新打开前被旧请求写回
       requestId += 1
       if (searchTimer !== null) {
@@ -97,6 +99,7 @@ watch(
       return
     }
 
+    trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
     resetState()
     await nextTick()
     inputRef.value?.focus()
@@ -183,7 +186,7 @@ function navigateTo(hit: SearchHit): void {
     }
   } else if (hit.kind === 'note') {
     if (hit.knowledge_point_id) {
-      void router.push({ name: 'notes', query: { point: hit.knowledge_point_id } })
+      void router.push({ name: 'notes', query: { point: hit.knowledge_point_id, note: hit.id } })
     } else {
       void router.push({ name: 'note-library' })
     }

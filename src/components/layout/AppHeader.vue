@@ -5,31 +5,9 @@ import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import { useAppStore } from '@/stores/app'
 
-interface Crumb {
-  title: string
-  path: string
-}
-
 const route = useRoute()
 const appStore = useAppStore()
 const { sidebarCollapsed } = storeToRefs(appStore)
-
-/** 根据当前路由的 title / parent 元信息生成面包屑 */
-const crumbs = computed<Crumb[]>(() => {
-  if (route.path === '/') {
-    return [{ title: '首页', path: '/' }]
-  }
-
-  const items: Crumb[] = [{ title: '首页', path: '/' }]
-
-  if (route.meta.parent) {
-    items.push(route.meta.parent)
-  }
-
-  items.push({ title: route.meta.title ?? '未知页面', path: route.path })
-
-  return items
-})
 
 const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏' : '收起侧边栏'))
 </script>
@@ -47,13 +25,13 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
     </button>
 
     <nav class="breadcrumb" aria-label="面包屑导航">
-      <template v-for="(crumb, index) in crumbs" :key="crumb.path">
-        <span v-if="index > 0" class="breadcrumb__separator" aria-hidden="true">/</span>
-        <RouterLink v-if="index < crumbs.length - 1" :to="crumb.path" class="breadcrumb__link">
-          {{ crumb.title }}
+      <template v-if="route.meta.parent">
+        <RouterLink :to="route.meta.parent.path" class="breadcrumb__link">
+          {{ route.meta.parent.title }}
         </RouterLink>
-        <span v-else class="breadcrumb__current">{{ crumb.title }}</span>
+        <span class="breadcrumb__separator" aria-hidden="true">/</span>
       </template>
+      <span class="breadcrumb__current" aria-current="page">{{ route.meta.title ?? '未知页面' }}</span>
     </nav>
   </header>
 </template>
@@ -62,13 +40,9 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
 .app-header {
   display: flex;
   flex: 0 0 auto;
-  gap: 12px;
+  gap: var(--shell-tab-inset);
   align-items: center;
-  height: 40px;
-  padding: 0 24px 0 14px;
-  background: var(--color-bg);
-  border: 0;
-  box-shadow: none;
+  padding: var(--shell-tab-inset) var(--shell-nav-padding) 0;
 }
 
 .breadcrumb {
@@ -76,8 +50,9 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
   flex: 1;
   gap: 8px;
   align-items: center;
+  height: var(--shell-tab-height);
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .breadcrumb__link {
@@ -90,20 +65,24 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
 }
 
 .breadcrumb__separator {
-  color: var(--color-border-strong);
+  color: var(--color-text-muted);
 }
 
 .breadcrumb__current {
+  align-content: center;
+  height: 100%;
+  padding-inline: 14px;
   overflow: hidden;
-  color: var(--color-text-secondary);
-  font-weight: 500;
+  color: var(--shell-accent);
+  font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
+  background: var(--shell-selected);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
 @media (max-width: 600px) {
   .app-header {
-    gap: 8px;
     padding-right: 12px;
     padding-left: 8px;
   }

@@ -106,6 +106,7 @@ pub fn run() {
             commands::knowledge_point::move_knowledge_point_to_course,
             commands::knowledge_point::delete_knowledge_point,
             commands::note::get_note,
+            commands::note::list_point_notes,
             commands::note::save_note,
             commands::note::delete_note,
             commands::note::list_notes,

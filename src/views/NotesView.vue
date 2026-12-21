@@ -1,65 +1,103 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import NoteMetaPanel from '@/components/notes/NoteMetaPanel.vue'
 import NoteWorkspace from '@/components/notes/NoteWorkspace.vue'
 import NotesSidebar from '@/components/notes/NotesSidebar.vue'
+import { useAppStore } from '@/stores/app'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
 
 const route = useRoute()
+const router = useRouter()
 const notes = useNotesStore()
 const workspace = useWorkspaceStore()
+const app = useAppStore()
+const directory = ref<InstanceType<typeof NotesSidebar> | null>(null)
+const pointId = () => typeof route.query.point === 'string' ? route.query.point : undefined
+const noteId = () => typeof route.query.note === 'string' ? route.query.note : undefined
+let ready = false
+
+function measure() {
+  workspace.width = window.innerWidth
+}
+workspace.resetTemporaryLayout()
+measure()
+watch(
+  () => workspace.layout.compact,
+  value => { app.compactNavigation = value },
+  { immediate: true },
+)
 
 onMounted(async () => {
-  // 课程管理页可能改动课程 / 知识点：已初始化时静默刷新目录，
-  // 首次进入才显示加载状态。
-  if (notes.initialized) {
-    await notes.refreshCatalog()
-  } else {
-    await notes.initialize()
+  window.addEventListener('resize', measure)
+  if (notes.initialized) await notes.refreshCatalog()
+  else await notes.initialize(false, pointId(), noteId())
+  if (!directory.value) return
+  ready = true
+  const target = pointId()
+  const article = noteId()
+  if (target && (target !== notes.selectedPointId || (article && article !== notes.note?.id))) {
+    await notes.selectPoint(target, article)
   }
-
-  // 知识点管理页的「在笔记中打开」会带上 point 查询参数
-  const pointId = typeof route.query.point === 'string' ? route.query.point : ''
-  if (pointId && pointId !== notes.selectedPointId) {
-    await notes.selectPoint(pointId)
+  if (route.query.create === '1') {
+    directory.value?.startNote()
+    void router.replace({ name: 'notes' })
   }
 })
 
-// 全局搜索等入口在笔记页内跳转到另一个知识点时，路由复用组件，
-// 需要监听 query 变化并切换当前笔记。
-watch(
-  () => route.query.point,
-  (value) => {
-    const pointId = typeof value === 'string' ? value : ''
-    if (pointId && pointId !== notes.selectedPointId) {
-      void notes.selectPoint(pointId)
-    }
-  },
-)
+watch([pointId, noteId], ([point, note]) => {
+  if (ready && point) void notes.selectPoint(point, note)
+})
+watch(() => notes.selectedPointId, point => {
+  workspace.drawer = null
+  // 从目录手动换文时清掉上一条深链接的文章 ID。
+  if (ready && point && route.name === 'notes' && point !== pointId()) {
+    void router.replace({ name: 'notes', query: { point } })
+  }
+})
 
 onBeforeUnmount(() => {
-  // 离开笔记页前把未保存的草稿落盘
+  window.removeEventListener('resize', measure)
+  workspace.resetTemporaryLayout()
+  app.focusMode = false
+  app.compactNavigation = false
   void notes.flushSave()
 })
 </script>
 
 <template>
-  <div class="notes-layout">
-    <NotesSidebar />
+  <div class="notes-layout" @keydown.esc="workspace.drawer = null">
+    <button v-if="workspace.drawer && !app.focusMode" class="shade" aria-label="关闭面板" @click="workspace.drawer = null" />
+    <NotesSidebar ref="directory" :class="{ drawer: workspace.drawer === 'directory' }" />
     <NoteWorkspace />
-    <NoteMetaPanel v-if="workspace.metaOpen" />
+    <NoteMetaPanel v-if="workspace.metaOpen" :class="{ drawer: workspace.drawer === 'meta' }" />
   </div>
 </template>
 
 <style scoped>
 .notes-layout {
   display: flex;
+  position: relative;
   width: 100%;
   height: 100%;
   min-height: 0;
   overflow: hidden;
   background: var(--color-bg);
 }
+.shade {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  border: none;
+  background: var(--color-overlay);
+}
+.notes-layout .drawer {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  box-shadow: var(--shadow-pop);
+}
+.drawer.notes-sidebar { left: 0; }
+.drawer.note-meta { right: 0; }
 </style>

@@ -15,6 +15,7 @@ const workspace = useWorkspaceStore()
 const collapsedCourses = ref<Set<string>>(new Set())
 const courseDialogOpen = ref(false)
 const pointDialogOpen = ref(false)
+const creatingNote = ref(false)
 const pointDialogCourseId = ref<string | null>(null)
 const pointDialogParentId = ref<string | null>(null)
 
@@ -45,7 +46,8 @@ function onCourseSaved(course: Course): void {
   notes.addCourse(course)
 }
 
-function openPointDialog(courseId?: string, parentId?: string): void {
+function openPointDialog(courseId?: string, parentId?: string, forNote = false): void {
+  creatingNote.value = forNote
   if (!notes.courses.length) {
     openCourseDialog()
     return
@@ -55,6 +57,8 @@ function openPointDialog(courseId?: string, parentId?: string): void {
   pointDialogParentId.value = parentId ?? null
   pointDialogOpen.value = true
 }
+
+defineExpose({ startNote: () => openPointDialog(undefined, undefined, true) })
 
 // 侧边栏宽度拖拽
 const resizeStartX = ref(0)
@@ -222,6 +226,7 @@ onBeforeUnmount(() => {
     />
     <KnowledgePointFormDialog
       :open="pointDialogOpen"
+      :creating-note="creatingNote"
       :course-id="pointDialogCourseId"
       :parent-id="pointDialogParentId"
       @close="pointDialogOpen = false"
@@ -240,13 +245,12 @@ onBeforeUnmount(() => {
   background: var(--color-sidebar);
   border-right: 1px solid var(--color-border);
   transition:
-    width 180ms ease,
     background-color var(--transition-base),
     border-color var(--transition-base);
 }
 
 .notes-sidebar.is-collapsed {
-  border-right-color: transparent;
+  display: none;
 }
 
 .notes-sidebar.is-resizing {

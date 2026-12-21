@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useAppStore } from '@/stores/app'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import MarkdownImportDialog from './MarkdownImportDialog.vue'
@@ -21,6 +22,8 @@ import {
 import type { EditorMode } from '@/types'
 import type { NoteReviewSummary } from '@/types/review'
 
+const app = useAppStore()
+const route = useRoute()
 const router = useRouter()
 const notes = useNotesStore()
 const workspace = useWorkspaceStore()
@@ -29,6 +32,23 @@ const DELETE_NOTE_CONFIRM_BASE = '删除后无法恢复，确定要删除这条�
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const previewRef = ref<HTMLElement | null>(null)
+const focusLabel = computed(() => app.focusMode ? '退出专注模式' : '进入专注模式')
+const source = computed(() => typeof route.query.from === 'string' ? route.query.from : null)
+
+function toggleFocus() {
+  const editor = textareaRef.value
+  const preview = previewRef.value
+  const top = editor?.scrollTop ?? 0
+  const reading = preview?.scrollTop ?? 0
+  app.focusMode = !app.focusMode
+  void nextTick(() => {
+    if (editor && workspace.editorMode !== 'preview') {
+      editor.focus({ preventScroll: true })
+      editor.scrollTop = top
+    }
+    if (preview) preview.scrollTop = reading
+  })
+}
 const confirmDeleteOpen = ref(false)
 const deleteConfirmMessage = ref(DELETE_NOTE_CONFIRM_BASE)
 const deleting = ref(false)
@@ -77,15 +97,12 @@ const deleteConfirmDescription = computed(() =>
   deleteError.value ? `删除失败：${deleteError.value}` : deleteConfirmMessage.value,
 )
 
-function onTitleInput(event: Event): void {
-  notes.updateTitle((event.target as HTMLInputElement).value)
-}
-
-function onContentInput(event: Event): void {
-  notes.updateContent((event.target as HTMLTextAreaElement).value)
-}
+// v-model 在中文输入法组合结束后才提交，避免把候选拼音写入自动保存。
+const title = computed({ get: () => notes.draft.title, set: notes.updateTitle })
+const content = computed({ get: () => notes.draft.content, set: notes.updateContent })
 
 function onEditorKeydown(event: KeyboardEvent): void {
+  if (event.isComposing) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
     void notes.saveNow()
@@ -113,20 +130,39 @@ function onEditorScroll(): void {
   })
 }
 
-watch(
-  () => notes.selectedPointId,
-  () => {
-    resetPaneScroll()
-  },
-)
+watch(() => workspace.editorMode, (mode, previous) => {
+  if (mode === 'split' && previous === 'edit') onEditorScroll()
+})
 
-// 笔记加载完成后回到顶部，避免复用的 textarea 保留上一条笔记的滚动位置
-watch(
-  () => notes.isLoadingNote,
-  (loading) => {
-    if (!loading) resetPaneScroll()
-  },
-)
+// 在 DOM 换文前保存原文位置。按笔记 ID 区分同一知识点下的文章。
+function rememberPosition(id = notes.note?.id) {
+  const el = textareaRef.value
+  if (!el || !id) return
+  workspace.positions.set(id, {
+    start: el.selectionStart, end: el.selectionEnd,
+    top: el.scrollTop, preview: previewRef.value?.scrollTop ?? 0,
+  })
+}
+
+function restorePosition() {
+  const saved = notes.note && workspace.positions.get(notes.note.id)
+  void nextTick(() => {
+    const el = textareaRef.value
+    if (el) {
+      el.setSelectionRange(saved?.start ?? 0, saved?.end ?? 0)
+      el.scrollTop = saved?.top ?? 0
+    }
+    if (previewRef.value) previewRef.value.scrollTop = saved?.preview ?? 0
+  })
+}
+
+onMounted(restorePosition)
+watch(() => notes.isLoadingNote, loading => {
+  if (!loading) restorePosition()
+})
+watch(() => notes.note?.id, (id, previous) => {
+  if (previous && id !== previous) rememberPosition(previous)
+}, { flush: 'sync' })
 
 watch(
   () => [notes.note?.id ?? null, notes.note?.updated_at ?? null, notes.saveStatus] as const,
@@ -142,23 +178,6 @@ watch(
   },
   { immediate: true },
 )
-
-function resetPaneScroll(): void {
-  void nextTick(() => {
-    // 等一帧，确保新的 Markdown 内容已经完成布局
-    window.requestAnimationFrame(() => {
-      const textarea = textareaRef.value
-      if (textarea) {
-        if (document.activeElement === textarea) {
-          textarea.blur()
-        }
-        textarea.scrollTop = 0
-        textarea.setSelectionRange(0, 0)
-      }
-      if (previewRef.value) previewRef.value.scrollTop = 0
-    })
-  })
-}
 
 function notify(type: FileNotice['type'], text: string): void {
   fileNotice.value = { type, text }
@@ -176,13 +195,12 @@ function notify(type: FileNotice['type'], text: string): void {
   }
 }
 
-function openImport(): void {
+async function openImport(): Promise<void> {
   if (!hasSelection.value) return
 
   fileNotice.value = null
   // 先把当前草稿落盘，避免导入覆盖后丢失未保存的编辑
-  void notes.flushSave()
-  importOpen.value = true
+  if (await notes.flushSave()) importOpen.value = true
 }
 
 async function exportNote(): Promise<void> {
@@ -220,8 +238,7 @@ async function openAiOrganize(): Promise<void> {
   const target = buildAssistantOrganizeRoute(notes.selectedPointId)
   if (!target) return
   fileNotice.value = null
-  await notes.flushSave()
-  await router.push(target)
+  if (await notes.flushSave()) await router.push(target)
 }
 
 async function onImported(pointId: string, title: string): Promise<void> {
@@ -246,6 +263,7 @@ async function onImported(pointId: string, title: string): Promise<void> {
 }
 
 onBeforeUnmount(() => {
+  rememberPosition()
   if (scrollFrame) window.cancelAnimationFrame(scrollFrame)
   if (noticeTimer !== null) window.clearTimeout(noticeTimer)
   reviewSummaryRequest += 1
@@ -288,6 +306,7 @@ async function loadToolbarReviewSummary(
 
 function openReviewSection(): void {
   if (!hasSelection.value) return
+  if (app.focusMode) toggleFocus()
   if (!workspace.metaOpen) workspace.toggleMeta()
 
   void nextTick(() => {
@@ -382,6 +401,7 @@ async function confirmDelete(): Promise<void> {
   <section class="note-workspace" aria-label="笔记编辑区">
     <header class="note-toolbar">
       <button
+        v-if="!app.focusMode"
         type="button"
         class="icon-button"
         :class="{ 'is-active': !workspace.sidebarCollapsed }"
@@ -392,6 +412,15 @@ async function confirmDelete(): Promise<void> {
         <AppIcon name="panel-left" :size="17" />
       </button>
 
+      <RouterLink
+        v-if="source"
+        class="icon-button"
+        :to="{ name: 'notes', query: { point: source, note: route.query.fromNote } }"
+        title="返回原笔记"
+        aria-label="返回原笔记"
+      >
+        <AppIcon name="undo" :size="16" />
+      </RouterLink>
       <div class="note-toolbar__right">
         <SaveStatusIndicator
           v-if="hasSelection"
@@ -408,6 +437,7 @@ async function confirmDelete(): Promise<void> {
             class="mode-switch__option"
             :class="{ 'is-active': workspace.editorMode === mode.value }"
             :aria-pressed="workspace.editorMode === mode.value"
+            :aria-label="mode.label"
             :title="mode.label"
             @click="workspace.setEditorMode(mode.value)"
           >
@@ -421,7 +451,7 @@ async function confirmDelete(): Promise<void> {
           class="icon-button"
           title="导入 Markdown"
           aria-label="导入 Markdown"
-          :disabled="!hasSelection"
+          :disabled="!hasSelection || notes.isLoadingNote || notes.loadFailed"
           @click="openImport"
         >
           <AppIcon name="upload" :size="16" />
@@ -443,7 +473,7 @@ async function confirmDelete(): Promise<void> {
           class="review-entry"
           title="用 AI 整理当前笔记"
           aria-label="用 AI 整理当前笔记"
-          :disabled="!hasSelection"
+          :disabled="!hasSelection || notes.isLoadingNote || notes.loadFailed"
           @click="openAiOrganize"
         >
           <AppIcon name="sparkles" :size="15" />
@@ -456,7 +486,7 @@ async function confirmDelete(): Promise<void> {
           :class="{ 'review-entry--empty': reviewSummary !== null && reviewCardCount === 0 }"
           :title="reviewEntryTitle"
           :aria-label="reviewEntryTitle"
-          :disabled="!hasSelection"
+          :disabled="!hasSelection || notes.isLoadingNote || notes.loadFailed"
           @click="openReviewSection"
         >
           <AppIcon name="review" :size="15" />
@@ -478,6 +508,18 @@ async function confirmDelete(): Promise<void> {
 
         <button
           type="button"
+          class="review-entry"
+          :aria-label="focusLabel"
+          :title="focusLabel"
+          :aria-pressed="app.focusMode"
+          @click="toggleFocus"
+        >
+          <AppIcon :name="app.focusMode ? 'restore' : 'focus'" :size="17" />
+          <span v-if="app.focusMode">退出专注</span>
+        </button>
+        <button
+          v-if="!app.focusMode"
+          type="button"
           class="icon-button"
           :class="{ 'is-active': workspace.metaOpen }"
           :title="workspace.metaOpen ? '隐藏辅助面板' : '显示辅助面板'"
@@ -489,10 +531,15 @@ async function confirmDelete(): Promise<void> {
       </div>
     </header>
 
-    <div v-if="notes.errorMessage" class="workspace-banner" role="alert">
+    <div v-if="workspace.editorMode === 'split' && hasSelection" class="split-hint">
+      分屏较窄，可切换到<button @click="workspace.setEditorMode('preview')">单栏预览</button>
+    </div>
+
+    <div v-if="notes.errorMessage || notes.loadFailed" class="workspace-banner" role="alert">
       <AppIcon name="alert" :size="14" />
-      <span class="workspace-banner__text">{{ notes.errorMessage }}</span>
-      <button type="button" class="workspace-banner__close" @click="notes.dismissError()">
+      <span class="workspace-banner__text">{{ notes.errorMessage || '读取笔记失败' }}</span>
+      <button v-if="notes.loadFailed" class="workspace-banner__close" @click="notes.retryLoad()">重新读取</button>
+      <button v-else type="button" class="workspace-banner__close" @click="notes.dismissError()">
         关闭
       </button>
     </div>
@@ -545,11 +592,11 @@ async function confirmDelete(): Promise<void> {
           <input
             class="note-title"
             type="text"
-            :value="notes.draft.title"
+            :disabled="notes.isLoadingNote || notes.loadFailed"
+            v-model="title"
             maxlength="200"
             placeholder="笔记标题"
             aria-label="笔记标题"
-            @input="onTitleInput"
           />
           <span v-if="notes.isLoadingNote" class="note-title__loading">
             <span class="spinner" />
@@ -560,7 +607,7 @@ async function confirmDelete(): Promise<void> {
               class="template-button"
               title="在光标处插入问答卡模板"
               aria-label="插入问答卡模板"
-              :disabled="notes.isLoadingNote"
+              :disabled="notes.isLoadingNote || notes.loadFailed"
               @click="insertCardTemplate('basic')"
             >
               <AppIcon name="plus" :size="12" />
@@ -571,7 +618,7 @@ async function confirmDelete(): Promise<void> {
               class="template-button"
               title="在光标处插入挖空卡模板"
               aria-label="插入挖空卡模板"
-              :disabled="notes.isLoadingNote"
+              :disabled="notes.isLoadingNote || notes.loadFailed"
               @click="insertCardTemplate('cloze')"
             >
               <AppIcon name="plus" :size="12" />
@@ -587,11 +634,11 @@ async function confirmDelete(): Promise<void> {
             <textarea
               ref="textareaRef"
               class="note-textarea"
-              :value="notes.draft.content"
+              :disabled="notes.isLoadingNote || notes.loadFailed"
+              v-model="content"
               spellcheck="false"
               aria-label="Markdown 编辑区"
               placeholder="开始记录…&#10;&#10;支持 Markdown 标题、列表、引用、代码块与表格。"
-              @input="onContentInput"
               @keydown="onEditorKeydown"
               @scroll="onEditorScroll"
             />
@@ -600,12 +647,11 @@ async function confirmDelete(): Promise<void> {
 
         <div
           v-show="workspace.editorMode !== 'edit'"
-          ref="previewRef"
           class="note-pane note-pane--preview"
         >
-          <div class="note-pane__inner">
+          <div ref="previewRef" class="note-pane__inner">
             <article
-              v-if="notes.draft.content.trim()"
+              v-if="workspace.editorMode !== 'edit' && notes.draft.content.trim()"
               class="markdown-body preview-body"
               v-html="renderedContent"
             />
@@ -653,7 +699,8 @@ async function confirmDelete(): Promise<void> {
   flex: 0 0 auto;
   gap: 8px;
   align-items: center;
-  height: 46px;
+  min-height: 46px;
+  flex-wrap: wrap;
   padding: 0 10px;
   background: var(--color-editor);
   border-bottom: 1px solid var(--color-border);
@@ -699,7 +746,9 @@ async function confirmDelete(): Promise<void> {
 
 .note-toolbar__right {
   display: flex;
-  flex: 0 0 auto;
+  flex: 1;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 7px;
   align-items: center;
   margin-left: auto;
@@ -891,7 +940,7 @@ async function confirmDelete(): Promise<void> {
   min-width: 0;
   padding: 0;
   color: var(--color-text);
-  font-size: 30px;
+  font-size: var(--font-document-title);
   font-weight: 700;
   line-height: 1.3;
   letter-spacing: -0.025em;
@@ -988,8 +1037,8 @@ async function confirmDelete(): Promise<void> {
   overflow-y: auto;
   color: var(--color-text);
   font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.9;
+  font-size: var(--font-reading);
+  line-height: var(--leading-reading);
   tab-size: 2;
   background: transparent;
   border: none;
@@ -1007,6 +1056,8 @@ async function confirmDelete(): Promise<void> {
 }
 
 .preview-body {
+  font-size: var(--font-reading);
+  line-height: var(--leading-reading);
   max-width: 780px;
   margin: 0 auto;
 }
@@ -1018,7 +1069,7 @@ async function confirmDelete(): Promise<void> {
   text-align: center;
 }
 
-@media (max-width: 1180px) {
+@container (max-width: 880px) {
   .mode-switch__label {
     display: none;
   }
@@ -1035,7 +1086,7 @@ async function confirmDelete(): Promise<void> {
 }
 
 /* 编辑区本身较窄时（例如窗口被压缩或辅助面板展开），分屏改为上下排列 */
-@container (max-width: 760px) {
+@container (max-width: 800px) {
   .review-entry__label {
     display: none;
   }
@@ -1071,6 +1122,26 @@ async function confirmDelete(): Promise<void> {
 
   .note-pane--preview .note-pane__inner {
     padding: 16px 20px 40px;
+  }
+}
+.note-workspace:has(.note-panes--split) .note-heading { max-width: none; }
+.mode-switch__option.is-active { color: var(--color-accent-strong); font-weight: 600; }
+.note-title:focus-visible { box-shadow: 0 2px var(--color-accent); }
+.note-textarea:focus-visible { box-shadow: inset 2px 0 var(--color-accent); }
+.split-hint { display: none; }
+@container (max-width: 1060px) {
+  .split-hint {
+    display: block;
+    padding: 4px 20px;
+    color: var(--color-text-secondary);
+    font-size: 12px;
+    background: var(--color-surface-soft);
+  }
+  .split-hint button {
+    color: var(--color-accent-strong);
+    border: 0;
+    background: none;
+    text-decoration: underline;
   }
 }
 </style>

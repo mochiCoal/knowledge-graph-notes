@@ -115,7 +115,7 @@ function onChange(event: Event) {
   transform: rotate(90deg);
 }
 
-@media (max-width: 520px) {
+@container chat (max-width: 520px) {
   .provider-select {
     max-width: 190px;
   }

@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 const SIDEBAR_STORAGE_KEY = 'kgn:sidebar-collapsed'
@@ -26,15 +26,22 @@ function persistCollapsed(collapsed: boolean): void {
  * 搜索面板由 AppLayout 挂载，任何页面都可以通过 `openSearch()` 打开。
  */
 export const useAppStore = defineStore('app', () => {
-  const sidebarCollapsed = ref(readStoredCollapsed())
+  const preferredCollapsed = ref(readStoredCollapsed())
+  const compactNavigation = ref(false)
+  const expandedOverride = ref(false)
+  const focusMode = ref(false)
+  const sidebarCollapsed = computed(() =>
+    preferredCollapsed.value || (compactNavigation.value && !expandedOverride.value),
+  )
   const searchOpen = ref(false)
 
   function toggleSidebar(): void {
-    sidebarCollapsed.value = !sidebarCollapsed.value
+    setSidebarCollapsed(!sidebarCollapsed.value)
   }
 
   function setSidebarCollapsed(collapsed: boolean): void {
-    sidebarCollapsed.value = collapsed
+    preferredCollapsed.value = collapsed
+    expandedOverride.value = !collapsed
   }
 
   function openSearch(): void {
@@ -49,10 +56,14 @@ export const useAppStore = defineStore('app', () => {
     searchOpen.value = !searchOpen.value
   }
 
-  watch(sidebarCollapsed, persistCollapsed)
+  watch(preferredCollapsed, persistCollapsed)
 
   return {
     sidebarCollapsed,
+    preferredCollapsed,
+    compactNavigation,
+    expandedOverride,
+    focusMode,
     searchOpen,
     toggleSidebar,
     setSidebarCollapsed,

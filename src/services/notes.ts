@@ -34,8 +34,11 @@ export const notesApi = {
       description: input.description,
     }),
 
-  getNote: (knowledgePointId: string) =>
-    invokeCommand<Note | null>('get_note', { knowledgePointId }),
+  getNote: (knowledgePointId: string, noteId?: string) =>
+    invokeCommand<Note | null>('get_note', { knowledgePointId, noteId }),
+
+  listPointNotes: (knowledgePointId: string) =>
+    invokeCommand<[string, string][]>('list_point_notes', { knowledgePointId }),
 
   saveNote: (input: SaveNoteInput) =>
     invokeCommand<Note>('save_note', {

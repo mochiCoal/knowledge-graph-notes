@@ -18,7 +18,7 @@ const transitionName = ref(isImmersive.value ? 'page-fade' : 'page')
 /**
  * 实际生效的沉浸式布局。
  *
- * 内容区 padding / 最大宽度在旧页面完全离场后再切换（before-enter），
+ * 内容区边距和高度在旧页面完全离场后再切换（before-enter），
  * 避免正在淡出的旧页面突然收缩，也保证新页面一入场就是最终布局。
  */
 const appliedImmersive = ref(isImmersive.value)
@@ -53,11 +53,11 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleGlobalKeydow
 </script>
 
 <template>
-  <div class="app-shell">
-    <AppSidebar />
+  <div class="app-body" :class="{ 'app-body--focus': appStore.focusMode }">
+    <AppSidebar v-show="!appStore.focusMode" />
 
     <div class="app-main">
-      <AppHeader />
+      <AppHeader v-show="!appStore.focusMode" />
 
       <main
         ref="contentRef"
@@ -82,12 +82,15 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleGlobalKeydow
 </template>
 
 <style scoped>
-.app-shell {
+.app-body {
   display: flex;
-  flex: 1;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--color-bg);
+}
+
+.app-body--focus {
+  padding-left: var(--shell-inset);
 }
 
 .app-main {
@@ -95,42 +98,50 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleGlobalKeydow
   flex: 1;
   flex-direction: column;
   min-width: 0;
+  padding: 0 var(--shell-inset) var(--shell-inset) 0;
 }
 
 .app-content {
   flex: 1;
-  padding: 28px 32px 64px;
+  min-width: 0;
+  min-height: 0;
+  padding: 24px var(--space-page) 64px;
   overflow-y: auto;
   background: var(--color-bg);
+  border: 1px solid var(--shell-border);
+  border-radius: var(--shell-panel-radius);
   scrollbar-gutter: stable;
 }
 
 .app-content__inner {
   width: 100%;
-  max-width: 1180px;
-  margin: 0 auto;
+}
+
+/* 普通页面按扣除全局导航和边距后的实际宽度切换布局。 */
+.app-content__inner:not(.app-content__inner--flush) {
+  container: page / inline-size;
 }
 
 /* 沉浸式页面：占满整个内容区，由页面自己管理滚动 */
 .app-content--flush {
+  scrollbar-gutter: auto;
   padding: 0;
   overflow: hidden;
 }
 
 .app-content__inner--flush {
   height: 100%;
-  max-width: none;
 }
 
 @media (max-width: 800px) {
-  .app-content {
+  .app-content:not(.app-content--flush) {
     padding: 28px 24px 56px;
     scrollbar-gutter: auto;
   }
 }
 
 @media (max-width: 520px) {
-  .app-content {
+  .app-content:not(.app-content--flush) {
     padding: 24px 16px 48px;
   }
 }

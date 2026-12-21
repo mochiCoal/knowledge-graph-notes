@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import BaseModal from '@/components/common/BaseModal.vue'
+import { notesApi } from '@/services/notes'
+import type { KnowledgePoint, KnowledgeRelation } from '@/types'
 import AppIcon from '@/components/common/AppIcon.vue'
 import NoteReviewSection from '@/components/notes/NoteReviewSection.vue'
 import { useNotesStore } from '@/stores/notes'
@@ -9,6 +13,66 @@ import type { RelationSuggestion, Tag } from '@/types'
 
 const notes = useNotesStore()
 const workspace = useWorkspaceStore()
+
+const router = useRouter()
+const choices = ref<[string, string][]>([])
+const destination = ref<KnowledgePoint | null>(null)
+const relationError = ref('')
+const origin = computed(() => ({
+  from: notes.selectedPointId ?? undefined,
+  fromNote: notes.note?.id,
+}))
+
+function direction(relation: KnowledgeRelation) {
+  if (!notes.relationTypeOf(relation.relation_type)?.directed) return '↔'
+  return relation.source_id === notes.selectedPointId ? '→' : '←'
+}
+
+const pointPaths = computed(() => {
+  const byId = new Map(notes.knowledgePoints.map(point => [point.id, point]))
+  const courses = new Map(notes.courses.map(course => [course.id, course.name]))
+  return notes.relatedItems.map(({ point }) => {
+    const path = []
+    const seen = new Set<string>()
+    let parent = point.parent_id
+    while (parent && !seen.has(parent)) {
+      seen.add(parent)
+      const item = byId.get(parent)
+      if (!item) break
+      path.unshift(item.title)
+      parent = item.parent_id
+    }
+    return [courses.get(point.course_id), ...path].join(' / ')
+  })
+})
+
+async function openRelated(point: KnowledgePoint) {
+  relationError.value = ''
+  destination.value = point
+  try {
+    const result = await notesApi.listPointNotes(point.id)
+    if (point.id !== destination.value?.id) return
+    if (!result.length) {
+      await router.push({
+        name: 'knowledge-points', params: { courseId: point.course_id },
+        query: { point: point.id, ...origin.value },
+      })
+    } else if (result.length === 1) {
+      await openNote(result[0][0])
+    } else {
+      choices.value = result
+    }
+  } catch (error) {
+    relationError.value = errorText(error)
+  }
+}
+
+async function openNote(id: string) {
+  const target = destination.value
+  choices.value = []
+  if (!target || !await notes.flushSave() || destination.value?.id !== target.id) return
+  await router.push({ name: 'notes', query: { point: target.id, note: id, ...origin.value } })
+}
 
 const tagInput = ref('')
 const tagError = ref('')
@@ -23,6 +87,9 @@ const hasSelection = computed(() => notes.selectedPoint !== null)
 watch(
   () => notes.selectedPointId,
   () => {
+    destination.value = null
+    choices.value = []
+    relationError.value = ''
     suggestionBusyId.value = null
     suggestionError.value = ''
     suggestionNotice.value = ''
@@ -140,6 +207,7 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
       <p>选择知识点后可以查看所属课程、标签、相关知识点与关联建议。</p>
     </div>
 
+    <p v-else-if="notes.loadFailed" class="meta-section">请先重新读取笔记。</p>
     <div v-else class="note-meta__body">
       <section class="meta-section">
         <h3>所属知识点</h3>
@@ -153,6 +221,56 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
         <p class="meta-stat">
           更新于 {{ updatedLabel }} · {{ notes.characterCount }} 字
         </p>
+      </section>
+
+      <section class="meta-section">
+        <h3>
+          所属知识点的直接关联
+          <span class="meta-count">{{ notes.relatedItems.length }}</span>
+        </h3>
+
+        <ul v-if="notes.relatedItems.length" class="related-list">
+          <li v-for="(item, index) in notes.relatedItems" :key="item.relation.id">
+            <button
+              type="button"
+              class="related-item"
+              @click="openRelated(item.point)"
+            >
+              <span
+                class="related-item__dot"
+                :style="{ background: notes.relationColor(item.relation.relation_type) }"
+              />
+              <span class="related-item__type">
+                {{ notes.relationLabel(item.relation.relation_type) }} {{ direction(item.relation) }}
+              </span>
+              <span class="related-item__title">
+                {{ item.point.title }}
+                <small>{{ pointPaths[index] }}</small>
+              </span>
+            </button>
+          </li>
+        </ul>
+        <p v-else class="meta-hint">暂无直接关联。</p>
+
+        <p v-if="relationError" class="form-error" role="alert">{{ relationError }}</p>
+        <BaseModal :open="choices.length > 1" title="选择要打开的笔记" @close="choices = []">
+          <button v-for="[id, title] in choices" :key="id" class="related-item" @click="openNote(id)">
+            <AppIcon name="notes" :size="15" />{{ title }}
+          </button>
+        </BaseModal>
+        <RouterLink
+          :to="{ name: 'graph', query: { point: notes.selectedPointId, course: notes.selectedCourse?.id, ...origin } }"
+          class="meta-link"
+        >
+          <AppIcon name="graph" :size="13" />在图谱中查看
+        </RouterLink>
+        <RouterLink
+          :to="{ name: 'relations', query: { point: notes.selectedPointId, course: notes.selectedCourse?.id, create: notes.relatedItems.length ? undefined : '1' } }"
+          class="meta-link"
+        >
+          <AppIcon name="link" :size="12" />
+          {{ notes.relatedItems.length ? '管理关联' : '创建关联' }}
+        </RouterLink>
       </section>
 
       <NoteReviewSection />
@@ -203,41 +321,6 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
         <RouterLink to="/tags" class="meta-link">
           <AppIcon name="tag" :size="12" />
           管理全部标签
-        </RouterLink>
-      </section>
-
-      <section class="meta-section">
-        <h3>
-          相关知识点
-          <span class="meta-count">{{ notes.relatedItems.length }}</span>
-        </h3>
-
-        <ul v-if="notes.relatedItems.length" class="related-list">
-          <li v-for="item in notes.relatedItems" :key="item.relation.id">
-            <button
-              type="button"
-              class="related-item"
-              @click="notes.selectPoint(item.point.id)"
-            >
-              <span
-                class="related-item__dot"
-                :style="{ background: notes.relationColor(item.relation.relation_type) }"
-              />
-              <span class="related-item__title">{{ item.point.title }}</span>
-              <span class="related-item__type">
-                {{ notes.relationLabel(item.relation.relation_type) }}
-              </span>
-            </button>
-          </li>
-        </ul>
-        <p v-else class="meta-hint">暂无关联知识点，可以在知识关联页手动创建。</p>
-
-        <RouterLink
-          :to="{ name: 'relations', query: { point: notes.selectedPointId ?? undefined } }"
-          class="meta-link"
-        >
-          <AppIcon name="link" :size="12" />
-          管理知识点关联
         </RouterLink>
       </section>
 
@@ -312,9 +395,9 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
 <style scoped>
 .note-meta {
   display: flex;
-  flex: 0 0 288px;
+  flex: 0 0 var(--meta-width);
   flex-direction: column;
-  width: 288px;
+  width: var(--meta-width);
   height: 100%;
   overflow: hidden;
   background: var(--color-surface);
@@ -500,6 +583,8 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
   font-size: 11px;
 }
 
+.meta-link + .meta-link { margin-left: 16px; }
+
 .meta-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -547,14 +632,19 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
   overflow: hidden;
   color: var(--color-text);
   font-size: 12.5px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+
+.related-item__title small {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: 11px;
 }
 
 .related-item__type {
   flex: 0 0 auto;
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
 }
 
 .suggestion-state {

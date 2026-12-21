@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
+import RowMenu from '@/components/common/RowMenu.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import MarkdownImportDialog from '@/components/notes/MarkdownImportDialog.vue'
 import { exportNoteToMarkdown } from '@/services/markdownFiles'
 import { notesApi } from '@/services/notes'
 import { tagsApi } from '@/services/tags'
 import type { NoteSummary, TagSummary } from '@/types'
+import { renderMarkdown } from '@/utils/markdown'
 import { formatDateTime } from '@/utils/format'
 
 const route = useRoute()
@@ -22,6 +24,61 @@ const errorMessage = ref<string | null>(null)
 const exportingId = ref<string | null>(null)
 const importOpen = ref(false)
 const notice = ref<string | null>(null)
+
+const menu = ref<InstanceType<typeof RowMenu> | null>(null)
+
+function noteMenu(event: MouseEvent, note: NoteSummary) {
+  const row = event.currentTarget as HTMLElement
+  const trigger = row.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? row
+  menu.value?.open(event, [
+    { label: '打开笔记', icon: 'notes', run: () => openNote(note) },
+    { label: preview.value?.id === note.id ? '关闭预览' : '预览笔记', icon: 'eye', run: () => showPreview(note, trigger) },
+    { label: '导出为 Markdown', icon: 'download', run: () => exportNote(note), disabled: exportingId.value !== null },
+  ])
+}
+
+const preview = ref<NoteSummary | null>(null)
+const previewHtml = ref('')
+const previewError = ref('')
+const previewLoading = ref(false)
+const previewPanel = ref<HTMLElement | null>(null)
+let previewTrigger: HTMLElement | null = null
+let previewRequest = 0
+
+function closePreview(restoreFocus = true) {
+  previewRequest++
+  preview.value = null
+  previewHtml.value = ''
+  const trigger = previewTrigger
+  previewTrigger = null
+  if (restoreFocus) void nextTick(() => trigger?.focus())
+}
+
+async function showPreview(note: NoteSummary, trigger: EventTarget | null) {
+  if (preview.value?.id === note.id) {
+    closePreview()
+    return
+  }
+  const current = ++previewRequest
+  previewTrigger = trigger instanceof HTMLElement ? trigger : null
+  preview.value = note
+  previewHtml.value = ''
+  previewError.value = ''
+  previewLoading.value = true
+  await nextTick()
+  previewPanel.value?.focus({ preventScroll: true })
+  previewPanel.value?.scrollIntoView({ block: 'nearest' })
+  try {
+    const result = await notesApi.getNote(note.knowledge_point_id, note.id)
+    if (current !== previewRequest) return
+    if (result?.id === note.id) previewHtml.value = renderMarkdown(result.content)
+    else previewError.value = '笔记已不存在，请刷新列表。'
+  } catch (error) {
+    if (current === previewRequest) previewError.value = errorText(error)
+  } finally {
+    if (current === previewRequest) previewLoading.value = false
+  }
+}
 
 let searchTimer: number | null = null
 /** 搜索请求序号：避免慢的旧请求覆盖新结果 */
@@ -81,6 +138,7 @@ async function load(searchKeyword = keyword.value): Promise<void> {
       : await notesApi.listNotes(tagId)
 
     if (currentRequest === requestId) {
+      if (preview.value && !result.some(note => note.id === preview.value?.id)) closePreview(false)
       notes.value = result
     }
   } catch (error) {
@@ -132,7 +190,7 @@ function clearSearch(): void {
 }
 
 function openNote(note: NoteSummary): void {
-  void router.push({ name: 'notes', query: { point: note.knowledge_point_id } })
+  void router.push({ name: 'notes', query: { point: note.knowledge_point_id, note: note.id } })
 }
 
 async function exportNote(note: NoteSummary): Promise<void> {
@@ -185,10 +243,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page">
-    <PageHeader
-      title="笔记库"
-      description="集中检索所有知识点下的 Markdown 笔记，并支持从本地导入文件、导出为 .md。"
-    >
+    <PageHeader title="笔记库">
       <template #actions>
         <button type="button" class="primary-button" @click="importOpen = true">
           <AppIcon name="upload" :size="16" />
@@ -204,7 +259,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="notice" class="notice-bar" role="status">
-      <AppIcon name="sparkles" :size="15" />
+      <AppIcon name="check" :size="15" />
       <span>{{ notice }}</span>
       <button type="button" class="alert-bar__dismiss" @click="notice = null">关闭</button>
     </div>
@@ -293,7 +348,7 @@ onBeforeUnmount(() => {
             ? `没有笔记的标题或正文包含「${keyword.trim()}」，换个关键字试试。`
             : activeTag
               ? '给笔记添加这个标签后，它就会出现在这里。'
-              : '在笔记工作区选择一个知识点开始记录，或从本地导入 Markdown 文件。'
+              : '选择知识点开始写作，或导入 Markdown 文件。'
         }}
       </p>
       <button
@@ -318,51 +373,55 @@ onBeforeUnmount(() => {
       </RouterLink>
     </div>
 
-    <ul v-else class="note-list" aria-label="笔记列表">
-      <li v-for="note in notes" :key="note.id" class="note-item">
-        <button type="button" class="note-item__main" @click="openNote(note)">
-          <span class="note-item__title">{{ note.title }}</span>
-          <span class="note-item__excerpt">{{ note.excerpt || '（暂无正文）' }}</span>
-          <span v-if="note.tag_names.length" class="note-item__tags">
-            <span v-for="name in note.tag_names" :key="name" class="note-tag">
-              #{{ name }}
+    <div v-else class="library-results" :class="{ 'has-preview': preview }" @keydown.esc="closePreview()">
+      <ul class="note-list" aria-label="笔记列表">
+        <li v-for="note in notes" :key="note.id" class="note-item" @contextmenu.prevent="noteMenu($event, note)" :class="{ 'is-selected': preview?.id === note.id }">
+          <button type="button" class="note-item__main" @click="openNote(note)" :title="`打开 ${note.title}`">
+            <span class="note-item__subject">
+              <strong>{{ note.title }}</strong>
+              <span v-if="note.excerpt">{{ note.excerpt }}</span>
             </span>
-          </span>
-          <span class="note-item__meta">
-            <span class="note-item__path">
-              {{ note.course_name }} / {{ note.knowledge_point_title }}
+            <span class="note-item__location">
+              <span>{{ note.course_name }} / {{ note.knowledge_point_title }}</span>
+              <span v-if="note.tag_names.length">#{{ note.tag_names.join('  #') }}</span>
             </span>
-            <span class="note-item__dot" aria-hidden="true">·</span>
-            <span>{{ note.character_count }} 字</span>
-            <span class="note-item__dot" aria-hidden="true">·</span>
-            <span>更新于 {{ formatDateTime(note.updated_at) }}</span>
-          </span>
-        </button>
-
-        <div class="note-item__actions">
-          <button
-            type="button"
-            class="action-button"
-            :disabled="exportingId !== null"
-            title="导出为 Markdown"
-            @click="exportNote(note)"
-          >
-            <AppIcon name="download" :size="15" />
-            {{ exportingId === note.id ? '导出中…' : '导出' }}
+            <span class="note-item__meta">
+              <time>{{ formatDateTime(note.updated_at) }}</time>
+              <span>{{ note.character_count }} 字</span>
+            </span>
           </button>
-          <button
-            type="button"
-            class="action-button action-button--primary"
-            title="在笔记工作区打开"
-            @click="openNote(note)"
-          >
-            打开
-            <AppIcon name="arrow-right" :size="14" />
+          <div class="note-item__actions">
+            <button type="button" class="icon-button" title="预览笔记" :aria-label="`预览 ${note.title}`"
+              :aria-pressed="preview?.id === note.id" @click="showPreview(note, $event.currentTarget)">
+              <AppIcon name="eye" :size="16" />
+            </button>
+            <button
+              type="button" class="icon-button" title="更多操作" :aria-label="`${note.title} 的更多操作`"
+              aria-haspopup="menu" aria-expanded="false" @click="noteMenu($event, note)"
+            >
+              <span v-if="exportingId === note.id" class="spinner" />
+              <AppIcon v-else name="more" :size="17" />
+            </button>
+          </div>
+        </li>
+      </ul>
+      <aside v-if="preview" :key="preview.id" ref="previewPanel" tabindex="-1" class="note-preview" aria-label="笔记预览">
+        <header>
+          <button type="button" class="ghost-button" @click="openNote(preview)">打开笔记</button>
+          <button type="button" class="icon-button" aria-label="关闭预览" title="关闭预览 (Esc)" @click="closePreview()">
+            <AppIcon name="x" :size="17" />
           </button>
-        </div>
-      </li>
-    </ul>
+        </header>
+        <h2>{{ preview.title }}</h2>
+        <p>{{ preview.course_name }} / {{ preview.knowledge_point_title }}</p>
+        <p v-if="previewLoading" role="status">正在读取笔记…</p>
+        <p v-else-if="previewError" role="alert">{{ previewError }}</p>
+        <div v-else-if="previewHtml" class="markdown-body" v-html="previewHtml" />
+        <p v-else>这篇笔记还没有正文。</p>
+      </aside>
+    </div>
 
+    <RowMenu ref="menu" />
     <MarkdownImportDialog
       :open="importOpen"
       @close="importOpen = false"
@@ -386,7 +445,7 @@ onBeforeUnmount(() => {
   flex: 1 1 320px;
   gap: 8px;
   align-items: center;
-  max-width: 560px;
+  min-width: 0;
   height: 38px;
   padding: 0 10px 0 12px;
   background: var(--color-surface-soft);
@@ -443,8 +502,9 @@ onBeforeUnmount(() => {
 }
 
 .library-bar__meta {
+  overflow-wrap: anywhere;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 13px;
 }
 
 .tag-filters {
@@ -456,190 +516,84 @@ onBeforeUnmount(() => {
 
 .filter-chip {
   display: inline-flex;
-  gap: 5px;
   align-items: center;
-  height: 26px;
-  padding: 0 10px;
+  gap: 6px;
+  padding: 4px 9px;
+  font-size: 13px;
   color: var(--color-text-secondary);
-  font-size: 11.5px;
-  white-space: nowrap;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  transition:
-    color var(--transition-fast),
-    border-color var(--transition-fast),
-    background-color var(--transition-fast);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
 }
-
-.filter-chip:hover {
-  color: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.filter-chip.is-active {
+.filter-chip:hover { background: var(--color-surface-hover); }
+.filter-chip.is-active, .note-item.is-selected, [aria-pressed=true] {
   color: var(--color-accent-strong);
-  font-weight: 500;
   background: var(--color-accent-soft);
-  border-color: var(--color-accent);
 }
-
-.filter-chip__count {
-  color: var(--color-text-muted);
-  font-size: 10px;
-  font-weight: 400;
-}
-
-.filter-chip.is-active .filter-chip__count {
-  color: var(--color-accent-strong);
-}
-
-.filter-chip--link {
-  margin-left: auto;
-  color: var(--color-text-muted);
-  border-style: dashed;
-}
-
-.note-item__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.note-tag {
-  padding: 0 7px;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  line-height: 18px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-}
-
-.note-list {
-  display: flex;
-  flex-direction: column;
+.filter-chip__count { font-size: 12px; color: var(--color-text-muted); }
+.filter-chip--link { margin-left: auto; }
+.library-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
   border-top: 1px solid var(--color-border);
 }
-
-.note-item {
-  display: flex;
-  gap: 20px;
-  align-items: center;
-  padding: 18px 8px;
-  border-bottom: 1px solid var(--color-border);
-  transition: background-color var(--transition-fast);
-}
-
-.note-item:hover,
-.note-item:focus-within {
-  background: var(--color-surface-hover);
-}
-
+.library-results.has-preview { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+.note-list { container: entries / inline-size; }
+.note-item { display: flex; align-items: center; border-bottom: 1px solid var(--color-border); }
+.note-item:hover { background: var(--color-surface-soft); }
 .note-item__main {
-  display: flex;
+  display: grid;
   flex: 1;
-  flex-direction: column;
-  gap: 4px;
+  grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 10px;
   min-width: 0;
-  padding: 0;
-  text-align: left;
-  background: transparent;
-  border: none;
-}
-
-.note-item__title {
-  overflow: hidden;
-  color: var(--color-text);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.note-item__main:hover .note-item__title {
-  color: var(--color-accent-strong);
-}
-
-.note-item__excerpt {
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: 12.5px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.note-item__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  align-items: baseline;
+  font-size: 13px;
   color: var(--color-text-muted);
-  font-size: 11px;
+  text-align: left;
+  background: none;
+  border: 0;
 }
-
-.note-item__path {
-  overflow: hidden;
-  max-width: 100%;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.note-item__main > span { display: grid; gap: 4px; min-width: 0; }
+.note-item__main :is(strong, span span) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.note-item__main strong { font-size: 15px; color: var(--color-text); font-weight: 600; }
+.note-item__main:hover strong { color: var(--color-accent-strong); }
+.note-item__meta { text-align: right; font-size: 12px; }
+.note-item__actions { display: flex; padding-inline: 6px; }
+.note-preview {
+  position: sticky;
+  top: 0;
+  padding: 0 clamp(18px, 2cqi, 36px) 32px;
+  border-left: 1px solid var(--color-border);
+  max-height: calc(100dvh - 112px);
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
-
-.note-item__dot {
-  color: var(--color-border-strong);
-}
-
-.note-item__actions {
+.note-preview header {
+  position: sticky;
+  top: 0;
   display: flex;
-  flex: 0 0 auto;
-  gap: 6px;
   align-items: center;
-  opacity: 0;
-  transition: opacity var(--transition-fast);
-}
-
-.note-item:hover .note-item__actions,
-.note-item:focus-within .note-item__actions {
-  opacity: 1;
-}
-
-.action-button {
-  display: inline-flex;
-  gap: 5px;
-  align-items: center;
-  height: 30px;
-  padding: 0 10px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  white-space: nowrap;
+  justify-content: space-between;
+  padding-block: 10px;
   background: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  transition:
-    color var(--transition-fast),
-    border-color var(--transition-fast),
-    background-color var(--transition-fast);
 }
-
-.action-button:hover:not(:disabled) {
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent);
+.note-preview .markdown-body { font-size: var(--font-reading); }
+.note-preview h2 { margin-top: 20px; font-size: var(--font-page); }
+.note-preview > p { color: var(--color-text-muted); margin: 6px 0 24px; font-size: 13px; }
+@container entries (max-width: 680px) {
+  .note-item__main { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .note-item__main > .note-item__location { display: flex; gap: 10px; font-size: 12px; }
+  .note-item__main > .note-item__meta { display: flex; gap: 10px; }
+  .note-item__actions { flex-direction: column; padding: 0; }
 }
-
-.action-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.action-button--primary {
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border-color: transparent;
+@container page (max-width: 840px) {
+  .library-results.has-preview { grid-template-columns: minmax(0, 1fr); }
+  .has-preview .note-list { display: none; }
+  .note-preview { position: static; padding-inline: 0; border: 0; max-height: none; overflow: visible; }
 }
 
 .library-state {
@@ -656,8 +610,6 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 48px 18px;
   background: var(--color-surface);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-lg);
 }
 
 .library-empty .primary-button,
@@ -698,25 +650,4 @@ onBeforeUnmount(() => {
   text-underline-offset: 3px;
 }
 
-@media (hover: none) {
-  .note-item__actions {
-    opacity: 1;
-  }
-}
-
-@media (max-width: 760px) {
-  .note-item {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .note-item__actions {
-    justify-content: flex-end;
-    opacity: 1;
-  }
-
-  .search-field {
-    max-width: none;
-  }
-}
 </style>

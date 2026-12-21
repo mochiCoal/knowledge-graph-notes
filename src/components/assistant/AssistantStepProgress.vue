@@ -206,7 +206,7 @@ const detailsOpen = ref(false)
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 520px) {
+@container chat (max-width: 520px) {
   .step-progress__summary {
     padding: 7px 12px;
   }

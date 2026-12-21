@@ -7,26 +7,26 @@ import type { RouteRecordRaw } from 'vue-router'
  * 1. 业务页面统一使用懒加载，减小首屏体积；
  * 2. `meta.nav === true` 的顶级路由会自动出现在左侧导航栏（按 `meta.order` 排序），
  *    因此新增页面时只需在这里补充一条路由，无需再改导航组件；
- * 3. `meta.parent` 用于生成面包屑，例如课程详情页的上级是课程管理。
+ * 3. `meta.parent` 用于生成面包屑，例如课程详情页的上级是课程。
  */
 export const routes: RouteRecordRaw[] = [
   {
     path: '/',
     name: 'home',
     component: () => import('@/views/HomeView.vue'),
-    meta: { title: '首页', icon: 'home', nav: true, order: 1 },
+    meta: { title: '首页', icon: 'home', nav: true, group: '工作区', order: 1 },
   },
   {
     path: '/assistant',
     name: 'assistant',
     component: () => import('@/views/AssistantView.vue'),
-    meta: { title: '学习助手', icon: 'assistant', nav: true, order: 2 },
+    meta: { title: '学习助手', icon: 'assistant', nav: true, group: '工作区', order: 4, immersive: true },
   },
   {
     path: '/courses',
     name: 'courses',
     component: () => import('@/views/CoursesView.vue'),
-    meta: { title: '课程管理', icon: 'courses', nav: true, order: 3 },
+    meta: { title: '课程', icon: 'courses', nav: true, group: '知识体系', order: 5 },
   },
   {
     path: '/courses/:courseId',
@@ -36,7 +36,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       title: '课程详情',
       nav: false,
-      parent: { title: '课程管理', path: '/courses' },
+      parent: { title: '课程', path: '/courses' },
     },
   },
   {
@@ -44,49 +44,49 @@ export const routes: RouteRecordRaw[] = [
     name: 'knowledge-points',
     component: () => import('@/views/KnowledgePointsView.vue'),
     props: true,
-    meta: { title: '知识点管理', icon: 'tree', nav: true, order: 4 },
+    meta: { title: '知识点', icon: 'tree', nav: true, group: '知识体系', order: 6, navPath: '/knowledge-points' },
   },
   {
     path: '/notes',
     name: 'notes',
     component: () => import('@/views/NotesView.vue'),
-    meta: { title: '笔记', icon: 'notes', nav: true, order: 5, immersive: true },
+    meta: { title: '写笔记', icon: 'notes', nav: true, group: '工作区', order: 2, immersive: true },
   },
   {
     path: '/review',
     name: 'review',
     component: () => import('@/views/ReviewView.vue'),
-    meta: { title: '复习', icon: 'review', nav: true, order: 6 },
+    meta: { title: '复习', icon: 'review', nav: true, group: '学习', order: 10 },
   },
   {
     path: '/note-library',
     name: 'note-library',
     component: () => import('@/views/NoteLibraryView.vue'),
-    meta: { title: '笔记库', icon: 'library', nav: true, order: 7 },
+    meta: { title: '笔记库', icon: 'library', nav: true, group: '工作区', order: 3 },
   },
   {
     path: '/tags',
     name: 'tags',
     component: () => import('@/views/TagsView.vue'),
-    meta: { title: '标签管理', icon: 'tag', nav: true, order: 8 },
+    meta: { title: '标签', icon: 'tag', nav: true, group: '知识体系', order: 9 },
   },
   {
     path: '/relations',
     name: 'relations',
     component: () => import('@/views/RelationsView.vue'),
-    meta: { title: '知识关联', icon: 'link', nav: true, order: 9 },
+    meta: { title: '知识关联', icon: 'link', nav: true, group: '知识体系', order: 8 },
   },
   {
     path: '/graph',
     name: 'graph',
     component: () => import('@/views/GraphView.vue'),
-    meta: { title: '知识图谱', icon: 'graph', nav: true, order: 10, immersive: true },
+    meta: { title: '知识图谱', icon: 'graph', nav: true, group: '知识体系', order: 7, immersive: true },
   },
   {
     path: '/settings',
     name: 'settings',
     component: () => import('@/views/SettingsView.vue'),
-    meta: { title: '设置', icon: 'settings', nav: true, order: 11 },
+    meta: { title: '设置', icon: 'settings', nav: true, group: '底部', order: 11 },
   },
   {
     path: '/:pathMatch(.*)*',

@@ -304,11 +304,56 @@ fn ensure_markdown_extension(path: PathBuf) -> PathBuf {
     }
 }
 
-/// 查询某个知识点最近编辑的一条笔记
+/// 未指定笔记时沿用最近编辑顺序。指定笔记时必须同时匹配知识点。
 #[tauri::command]
-pub fn get_note(app: AppHandle, knowledge_point_id: String) -> Result<Option<Note>, String> {
+pub fn get_note(
+    app: AppHandle,
+    knowledge_point_id: String,
+    note_id: Option<String>,
+) -> Result<Option<Note>, String> {
     let conn = get_connection(&app)?;
-    find_latest_note_by_point(&conn, &knowledge_point_id)
+    resolve_point_note(&conn, &knowledge_point_id, note_id.as_deref())
+}
+
+fn resolve_point_note(
+    conn: &Connection,
+    knowledge_point_id: &str,
+    note_id: Option<&str>,
+) -> Result<Option<Note>, String> {
+    if let Some(id) = note_id {
+        let note = load_note(conn, id)?;
+        if note.knowledge_point_id != knowledge_point_id {
+            return Err("笔记与知识点不匹配，请刷新后重试".into());
+        }
+        return Ok(Some(note));
+    }
+    find_latest_note_by_point(conn, knowledge_point_id)
+}
+
+/// 跳转前只读取当前知识点的标题列表，避免扫描整个笔记库的正文。
+#[tauri::command]
+pub fn list_point_notes(
+    app: AppHandle,
+    knowledge_point_id: String,
+) -> Result<Vec<(String, String)>, String> {
+    let conn = get_connection(&app)?;
+    point_note_titles(&conn, &knowledge_point_id)
+}
+
+fn point_note_titles(
+    conn: &Connection,
+    knowledge_point_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, title FROM notes WHERE knowledge_point_id = ?1
+             ORDER BY updated_at DESC, rowid DESC",
+        )
+        .map_err(|e| db_error("读取直属笔记", e))?;
+    stmt.query_map([knowledge_point_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| db_error("读取直属笔记", e))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| db_error("读取直属笔记", e))
 }
 
 /// 在调用方已开启的事务中保存笔记并同步复习卡片（不开启 / 提交事务、不触发索引钩子）。
@@ -521,6 +566,32 @@ mod tests {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
         crate::db::run_migrations(&conn).expect("执行数据库迁移失败");
         conn
+    }
+
+    #[test]
+    fn point_titles_and_exact_note_respect_scope_and_recency() {
+        let conn = test_connection();
+        seed(&conn);
+        conn.execute(
+            "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+             VALUES ('extra', 'kp1', '同一知识点', '', '2026-06-01', '2026-06-01')",
+            [],
+        )
+        .unwrap();
+        let list = point_note_titles(&conn, "kp1").unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].0, "extra");
+        assert_eq!(list[1].0, "n1");
+        assert_eq!(
+            resolve_point_note(&conn, "kp1", None).unwrap().unwrap().id,
+            "extra"
+        );
+        let exact = resolve_point_note(&conn, "kp1", Some("n1"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(exact.id, "n1");
+        assert!(resolve_point_note(&conn, "kp1", Some("n2")).is_err());
+        assert!(resolve_point_note(&conn, "kp1", Some("missing")).is_err());
     }
 
     fn seed(conn: &Connection) {

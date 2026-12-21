@@ -5,7 +5,7 @@ import WindowResizeHandles from '@/components/layout/WindowResizeHandles.vue'
 </script>
 
 <template>
-  <div class="app-window">
+  <div class="app-shell">
     <TitleBar />
     <AppLayout />
     <WindowResizeHandles />
@@ -13,12 +13,13 @@ import WindowResizeHandles from '@/components/layout/WindowResizeHandles.vue'
 </template>
 
 <style scoped>
-.app-window {
-  display: flex;
-  flex-direction: column;
+.app-shell {
+  display: grid;
+  grid-template-rows: var(--header-height) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   overflow: hidden;
-  background: var(--color-bg);
+  background: var(--shell-bg);
 }
 </style>

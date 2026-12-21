@@ -110,7 +110,6 @@ onBeforeUnmount(() => {
     <header class="stats-header">
       <div>
         <h2>复习统计</h2>
-        <p>汇总所选区间内的复习日志、阶段分布与未来 7 天到期预测。</p>
       </div>
       <div class="stats-ranges" role="group" aria-label="统计区间">
         <button
@@ -338,10 +337,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
-  padding: 22px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
+  padding-block: 4px;
 }
 
 .stats-header {
@@ -445,7 +441,7 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: 48px 16px;
   color: var(--color-text-muted);
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .stats-state--block {
@@ -458,7 +454,7 @@ onBeforeUnmount(() => {
   gap: 7px;
   align-items: center;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .stats-summary {
@@ -472,15 +468,13 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 3px;
   min-width: 0;
-  padding: 12px 14px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  padding: 10px;
+  border-left: 2px solid var(--color-border-strong);
 }
 
 .summary-tile__label {
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .summary-tile strong {
@@ -504,10 +498,8 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
-  padding: 16px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  padding: 16px 0;
+  border-top: 1px solid var(--color-border);
 }
 
 .stats-card__head {
@@ -526,7 +518,7 @@ onBeforeUnmount(() => {
 .stats-card__head p {
   margin-top: 2px;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .chart-legend {
@@ -671,7 +663,7 @@ onBeforeUnmount(() => {
 .stats-table {
   width: 100%;
   min-width: 520px;
-  font-size: 11.5px;
+  font-size: 12px;
   border-collapse: collapse;
 }
 
@@ -856,13 +848,13 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-@media (max-width: 760px) {
+@container page (max-width: 760px) {
   .stats-columns {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 520px) {
+@container page (max-width: 520px) {
   .stats-panel {
     padding: 16px;
   }

@@ -2,7 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import { useKnowledgePointsStore } from '@/stores/knowledgePoints'
-import type { Course } from '@/types'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { notesApi } from '@/services/notes'
+import { relationsApi } from '@/services/relations'
+import type { Course, RelationDetail } from '@/types'
 import { formatDate } from '@/utils/format'
 
 const props = withDefaults(
@@ -22,7 +25,7 @@ const emit = defineEmits<{
   edit: []
   delete: []
   addChild: []
-  openNote: [pointId: string]
+  openNote: [pointId: string, noteId?: string]
   openRelations: [pointId: string]
   indent: []
   outdent: []
@@ -33,6 +36,14 @@ const emit = defineEmits<{
 const store = useKnowledgePointsStore()
 
 const targetCourseId = ref('')
+const confirming = ref(false)
+const sections = ['概览', '笔记', '关联'] as const
+const section = ref<typeof sections[number]>('概览')
+const articles = ref<[string, string][]>([])
+const relations = ref<RelationDetail[]>([])
+const loading = ref(false)
+const error = ref('')
+let request = 0
 
 const detail = computed(() => store.detail)
 const point = computed(() => detail.value?.point ?? null)
@@ -66,15 +77,53 @@ const canMoveCourse = computed(
   () => targetCourseId.value !== '' && !props.courseBusy && point.value !== null,
 )
 
+const transferMessage = computed(() => {
+  const target = otherCourses.value.find(course => course.id === targetCourseId.value)
+  const path = detail.value?.path.map(item => item.title).join(' / ')
+  return [
+    '来源：' + detail.value?.course_name + ' / ' + path,
+    '目标：' + target?.name + ' / ' + point.value?.title,
+    '所有子知识点和笔记将一起迁移。',
+  ].join('\n')
+})
+
+async function loadContent() {
+  const current = ++request
+  const id = point.value?.id
+  articles.value = []
+  relations.value = []
+  error.value = ''
+  if (!id) return
+  loading.value = true
+  try {
+    if (section.value === '关联') {
+      const result = await relationsApi.listForPoint(id)
+      if (current === request) relations.value = result
+    } else {
+      const result = await notesApi.listPointNotes(id)
+      if (current === request) articles.value = result
+    }
+  } catch {
+    if (current === request) error.value = '暂时无法读取内容'
+  } finally {
+    if (current === request) loading.value = false
+  }
+}
+
 watch(
   () => point.value?.id,
   () => {
     targetCourseId.value = ''
+    section.value = '概览'
+    confirming.value = false
   },
 )
 
+watch([point, section], loadContent, { immediate: true })
+
 function submitMoveCourse(): void {
   if (!canMoveCourse.value) return
+  confirming.value = false
   emit('moveCourse', targetCourseId.value)
 }
 </script>
@@ -110,16 +159,8 @@ function submitMoveCourse(): void {
         </div>
 
         <div class="detail-head__actions">
-          <button type="button" class="icon-button" title="编辑知识点" @click="emit('edit')">
+          <button type="button" class="icon-button" title="编辑知识点" aria-label="编辑知识点" @click="emit('edit')">
             <AppIcon name="pencil" :size="15" />
-          </button>
-          <button
-            type="button"
-            class="icon-button icon-button--danger"
-            title="删除知识点"
-            @click="emit('delete')"
-          >
-            <AppIcon name="trash" :size="15" />
           </button>
         </div>
       </header>
@@ -139,7 +180,16 @@ function submitMoveCourse(): void {
         </template>
       </nav>
 
-      <div class="detail-stats">
+      <div class="button-row tabs" role="group" aria-label="详情分区">
+        <button
+          v-for="item in sections"
+          :key="item"
+          :aria-pressed="section === item"
+          @click="section = item"
+        >{{ item }}</button>
+      </div>
+
+      <div v-if="section === '概览'" class="detail-stats">
         <div class="detail-stat">
           <strong>{{ detail.child_count }}</strong>
           <span>直接子项</span>
@@ -158,110 +208,118 @@ function submitMoveCourse(): void {
         </div>
       </div>
 
-      <section class="detail-section">
+      <section v-if="section === '概览'" class="detail-section">
         <h4>知识点描述</h4>
         <p class="detail-description" :class="{ 'is-empty': !point.description }">
           {{ point.description || '暂无描述，点击右上角编辑补充。' }}
         </p>
       </section>
 
-      <section class="detail-section">
-        <h4>
-          层级调整
-          <span class="detail-section__hint">通过调整父知识点改变层级</span>
-        </h4>
-        <div class="button-row">
-          <button
-            type="button"
-            class="ghost-button button-row__item"
-            :title="indentHint"
-            :disabled="!canIndent || hierarchyBusy"
-            @click="emit('indent')"
-          >
-            <AppIcon name="indent" :size="15" />
-            降为子级
-          </button>
-          <button
-            type="button"
-            class="ghost-button button-row__item"
-            :title="outdentHint"
-            :disabled="!canOutdent || hierarchyBusy"
-            @click="emit('outdent')"
-          >
-            <AppIcon name="outdent" :size="15" />
-            提升一级
-          </button>
-        </div>
-        <p class="detail-hint">{{ indentHint }}</p>
-        <p class="detail-hint">{{ outdentHint }}</p>
+      <p v-if="loading" role="status">读取中…</p>
+      <p v-else-if="error" role="alert">
+        {{ error }} <button class="ghost-button" @click="loadContent">重试</button>
+      </p>
+      <section v-else-if="section !== '关联'" class="detail-section">
+        <h4>直属笔记 · {{ articles.length }}</h4>
+        <button v-for="[id, title] in articles" :key="id" class="item" @click="emit('openNote', point.id, id)">
+          <AppIcon name="notes" :size="15" />{{ title }}
+        </button>
+        <button v-if="!articles.length" class="ghost-button" @click="emit('openNote', point.id)">写笔记</button>
       </section>
-
-      <section v-if="otherCourses.length" class="detail-section">
-        <h4>
-          所属课程
-          <span class="detail-section__hint">迁移时子知识点会一起移动</span>
-        </h4>
-        <p class="detail-course">
-          当前：<strong>{{ detail.course_name }}</strong>
-          <span v-if="detail.child_count > 0">（含 {{ detail.child_count }} 个子项）</span>
+      <section v-else class="detail-section">
+        <h4>{{ detail.outgoing_relation_count }} 条出边 · {{ detail.incoming_relation_count }} 条入边</h4>
+        <p v-for="rel in relations" :key="rel.id" class="detail-description">
+          {{ rel.source_title }} {{ rel.directed ? '→' : '↔' }} {{ rel.target_title }} · {{ rel.relation_label }}
         </p>
-        <div class="move-row">
-          <select v-model="targetCourseId" class="select" :disabled="courseBusy">
-            <option value="">选择目标课程</option>
-            <option v-for="course in otherCourses" :key="course.id" :value="course.id">
-              {{ course.name }}
-            </option>
-          </select>
-          <button
-            type="button"
-            class="ghost-button"
-            :disabled="!canMoveCourse"
-            @click="submitMoveCourse"
-          >
-            {{ courseBusy ? '迁移中…' : '迁移' }}
-          </button>
-        </div>
+        <button class="ghost-button" @click="emit('openRelations', point.id)">管理关联</button>
       </section>
 
-      <section class="detail-section">
-        <h4>
-          知识关联
-          <span class="detail-section__hint">
-            {{ detail.outgoing_relation_count }} 条出边 · {{ detail.incoming_relation_count }} 条入边
-          </span>
-        </h4>
-        <div class="button-row">
-          <button
-            type="button"
-            class="ghost-button button-row__item"
-            @click="emit('openRelations', point.id)"
-          >
-            <AppIcon name="link" :size="15" />
-            查看 / 管理关联
-          </button>
-        </div>
-        <p class="detail-hint">
-          语义关联与父子层级相互独立，可在知识关联页查看推荐并确认新的关系。
-        </p>
+      <section v-if="section === '概览'" class="detail-section">
+        <h4>子知识点 · {{ detail.child_count }}</h4>
+        <button
+          v-for="child in store.selectedNode?.children"
+          :key="child.id"
+          class="item"
+          @click="store.selectPoint(child.id)"
+        >
+          <AppIcon name="tree" :size="15" />{{ child.title }}
+        </button>
+        <button class="ghost-button" @click="emit('addChild')">
+          <AppIcon name="plus" :size="15" />新建子知识点
+        </button>
       </section>
 
-      <section class="detail-section">
-        <h4>快捷操作</h4>
-        <div class="button-row">
-          <button type="button" class="ghost-button button-row__item" @click="emit('addChild')">
-            <AppIcon name="plus" :size="15" />
-            新建子知识点
-          </button>
-          <button
-            type="button"
-            class="ghost-button button-row__item"
-            @click="emit('openNote', point.id)"
-          >
-            <AppIcon name="notes" :size="15" />
-            在笔记中打开
-          </button>
-        </div>
-      </section>
+      <details :key="point.id">
+        <summary>更多操作</summary>
+        <section class="detail-section">
+          <h4>
+            层级调整
+            <span class="detail-section__hint">通过调整父知识点改变层级</span>
+          </h4>
+          <div class="button-row">
+            <button
+              type="button"
+              class="ghost-button button-row__item"
+              :title="indentHint"
+              :disabled="!canIndent || hierarchyBusy"
+              @click="emit('indent')"
+            >
+              <AppIcon name="indent" :size="15" />
+              降为子级
+            </button>
+            <button
+              type="button"
+              class="ghost-button button-row__item"
+              :title="outdentHint"
+              :disabled="!canOutdent || hierarchyBusy"
+              @click="emit('outdent')"
+            >
+              <AppIcon name="outdent" :size="15" />
+              提升一级
+            </button>
+          </div>
+          <p class="detail-hint">{{ indentHint }}</p>
+          <p class="detail-hint">{{ outdentHint }}</p>
+        </section>
+
+        <section v-if="otherCourses.length" class="detail-section">
+          <h4>
+            所属课程
+            <span class="detail-section__hint">迁移时子知识点会一起移动</span>
+          </h4>
+          <p class="detail-course">
+            当前：<strong>{{ detail.course_name }}</strong>
+            <span v-if="detail.child_count > 0">（含 {{ detail.child_count }} 个子项）</span>
+          </p>
+          <div class="move-row">
+            <select v-model="targetCourseId" aria-label="迁移目标课程" class="select" :disabled="courseBusy">
+              <option value="">选择目标课程</option>
+              <option v-for="course in otherCourses" :key="course.id" :value="course.id">
+                {{ course.name }}
+              </option>
+            </select>
+            <button
+              type="button"
+              class="ghost-button"
+              :disabled="!canMoveCourse"
+              @click="confirming = true"
+            >
+              {{ courseBusy ? '迁移中…' : '迁移' }}
+            </button>
+          </div>
+        </section>
+
+        <button class="danger-button" @click="emit('delete')">删除知识点</button>
+      </details>
+      <ConfirmDialog
+        :open="confirming"
+        title="确认迁移知识点"
+        :message="transferMessage"
+        confirm-text="确认迁移"
+        confirm-tone="primary"
+        @cancel="confirming = false"
+        @confirm="submitMoveCourse"
+      />
 
       <footer class="detail-meta">
         <span>创建于 {{ formatDate(point.created_at) }}</span>
@@ -274,9 +332,10 @@ function submitMoveCourse(): void {
 <style scoped>
 .detail-panel {
   display: flex;
+  overflow-wrap: anywhere;
   flex-direction: column;
   gap: 14px;
-  padding: 16px 18px 18px;
+  padding: 16px 6px;
 }
 
 .detail-state {
@@ -320,15 +379,7 @@ function submitMoveCourse(): void {
   overflow-wrap: anywhere;
 }
 
-.level-badge {
-  align-self: flex-start;
-  padding: 0 7px;
-  color: var(--color-accent-strong);
-  font-size: 10.5px;
-  line-height: 18px;
-  background: var(--color-accent-soft);
-  border-radius: 999px;
-}
+.level-badge { color: var(--color-text-muted); font-size: 12px; }
 
 .detail-head__actions {
   display: flex;
@@ -336,10 +387,33 @@ function submitMoveCourse(): void {
   gap: 2px;
 }
 
-.icon-button--danger:hover {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
+.tabs button, .item {
+  flex: 1;
+  padding: 7px 10px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  border: 0;
+  background: transparent;
+  border-radius: var(--radius-sm);
 }
+.item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.item :deep(svg) { flex-shrink: 0; }
+.tabs { border-bottom: 1px solid var(--color-border); }
+.item:hover { background: var(--color-surface-soft); }
+.tabs button[aria-pressed=true] {
+  color: var(--color-accent-strong);
+  box-shadow: inset 0 -2px var(--color-accent);
+  border-radius: 0;
+  font-weight: 600;
+}
+summary { cursor: pointer; font-size: 13px; }
+details > * { margin-bottom: 12px; }
 
 .breadcrumb {
   display: flex;
@@ -347,13 +421,13 @@ function submitMoveCourse(): void {
   gap: 2px 4px;
   align-items: center;
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .breadcrumb__link {
   padding: 0;
   color: var(--color-text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   background: none;
   border: none;
 }
@@ -382,11 +456,8 @@ function submitMoveCourse(): void {
 .detail-stat {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 8px 10px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  gap: 3px;
+  padding-block: 6px;
 }
 
 .detail-stat strong {
@@ -397,7 +468,7 @@ function submitMoveCourse(): void {
 
 .detail-stat span {
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -415,13 +486,13 @@ function submitMoveCourse(): void {
   gap: 6px;
   align-items: baseline;
   color: var(--color-text-secondary);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .detail-section__hint {
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 400;
 }
 
@@ -449,13 +520,13 @@ function submitMoveCourse(): void {
 
 .detail-hint {
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
 
 .detail-course {
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .detail-course strong {
@@ -479,7 +550,7 @@ function submitMoveCourse(): void {
   gap: 2px;
   padding-top: 10px;
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   border-top: 1px solid var(--color-border);
 }
 </style>

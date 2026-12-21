@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from '@/components/common/AppIcon.vue'
 import { computed } from 'vue'
 import { formatTime } from '@/utils/format'
 import type { SaveStatus } from '@/types'
@@ -38,7 +39,8 @@ const time = computed(() =>
     role="status"
     aria-live="polite"
   >
-    <span class="save-status__dot" aria-hidden="true" />
+    <span v-if="status === 'saving'" class="spinner" aria-hidden="true" />
+    <AppIcon v-else :name="status === 'saved' ? 'check' : status === 'error' ? 'alert' : 'pencil'" :size="14" />
     <span>{{ label }}</span>
     <span v-if="time" class="save-status__time">{{ time }}</span>
     <button
@@ -63,19 +65,8 @@ const time = computed(() =>
   white-space: nowrap;
 }
 
-.save-status__dot {
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-  border-radius: 50%;
-}
-
 .save-status--saving {
   color: var(--color-accent);
-}
-
-.save-status--saving .save-status__dot {
-  animation: save-pulse 1s ease-in-out infinite;
 }
 
 .save-status--saved {
@@ -99,13 +90,7 @@ const time = computed(() =>
   border: none;
 }
 
-@keyframes save-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
+@container (max-width: 880px) {
+  .save-status__time { display: none; }
 }
 </style>

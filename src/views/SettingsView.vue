@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
@@ -7,7 +8,7 @@ import ThemeSwitcher from '@/components/common/ThemeSwitcher.vue'
 import CloudBackupPanel from '@/components/settings/CloudBackupPanel.vue'
 import DefaultChatModelPanel from '@/components/settings/DefaultChatModelPanel.vue'
 import IndexSettingsPanel from '@/components/settings/IndexSettingsPanel.vue'
-import { APP_NAME, APP_VERSION, DEVELOPMENT_STAGE } from '@/config'
+import { APP_NAME, APP_VERSION } from '@/config'
 import {
   databaseApi,
   pickDatabaseBackupPath,
@@ -22,7 +23,10 @@ import { formatDate, formatFileSize, formatNumber } from '@/utils/format'
 const themeStore = useThemeStore()
 
 type SettingsSection = 'appearance' | 'intelligence' | 'data' | 'about'
-const activeSection = ref<SettingsSection>('appearance')
+const route = useRoute()
+const activeSection = ref<SettingsSection>(
+  route.query.section === 'intelligence' ? 'intelligence' : 'appearance',
+)
 const sectionItems: Array<{
   value: SettingsSection
   label: string
@@ -208,7 +212,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page settings-page">
-    <PageHeader title="设置" description="管理应用外观、智能检索与本地数据。" />
+    <PageHeader title="设置" />
 
     <div v-if="actionError" class="alert-bar" role="alert">
       <AppIcon name="alert" :size="16" />
@@ -261,12 +265,9 @@ onBeforeUnmount(() => {
           <section class="settings-card">
             <div class="settings-card__head">
               <div class="settings-card__title">
-                <span class="settings-card__icon">
-                  <AppIcon name="sun" :size="16" />
-                </span>
                 <div>
                   <h2>外观</h2>
-                  <p>主题切换立即生效并自动保存；自动模式会跟随 Windows 系统主题变化。</p>
+                  <p>选择“自动”可跟随系统主题。</p>
                 </div>
               </div>
             </div>
@@ -300,12 +301,9 @@ onBeforeUnmount(() => {
           <section class="settings-card">
             <div class="settings-card__head">
               <div class="settings-card__title">
-                <span class="settings-card__icon">
-                  <AppIcon name="database" :size="16" />
-                </span>
                 <div>
                   <h2>数据与备份</h2>
-                  <p>备份会把整个知识库写成一个 SQLite 文件，恢复会覆盖当前数据库。</p>
+                  <p>备份包含整个知识库。恢复会覆盖当前数据库。</p>
                 </div>
               </div>
             </div>
@@ -393,12 +391,8 @@ onBeforeUnmount(() => {
           <section class="settings-card">
             <div class="settings-card__head">
               <div class="settings-card__title">
-                <span class="settings-card__icon">
-                  <AppIcon name="graph" :size="16" />
-                </span>
                 <div>
                   <h2>关于</h2>
-                  <p>应用信息与数据存储方式。</p>
                 </div>
               </div>
             </div>
@@ -413,16 +407,8 @@ onBeforeUnmount(() => {
                 <dd>v{{ APP_VERSION }}</dd>
               </div>
               <div class="about-list__row">
-                <dt>开发阶段</dt>
-                <dd>{{ DEVELOPMENT_STAGE }}</dd>
-              </div>
-              <div class="about-list__row">
-                <dt>技术栈</dt>
-                <dd>Tauri 2 · Vue 3 · Rust · SQLite · Vue Flow</dd>
-              </div>
-              <div class="about-list__row">
                 <dt>数据存储</dt>
-                <dd>完全本地，不依赖网络；笔记使用 Markdown 格式。</dd>
+                <dd>笔记以 Markdown 格式保存在本机。</dd>
               </div>
             </dl>
           </section>
@@ -449,7 +435,7 @@ onBeforeUnmount(() => {
 
 .settings-layout {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: clamp(200px, 17%, 300px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -482,32 +468,11 @@ onBeforeUnmount(() => {
 }
 
 .settings-nav__item.is-active {
-  background: var(--color-surface);
-  border-color: var(--color-border);
-  box-shadow: var(--shadow-sm);
-}
-
-.settings-nav__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  color: var(--color-text-muted);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-  transition:
-    color var(--transition-fast),
-    background-color var(--transition-fast),
-    border-color var(--transition-fast);
-}
-
-.settings-nav__item.is-active .settings-nav__icon {
-  color: var(--color-accent);
   background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
+  color: var(--color-accent-strong);
 }
+.settings-nav__icon { display: flex; color: var(--color-text-muted); }
+.settings-nav__item.is-active .settings-nav__icon { color: var(--color-accent-strong); }
 
 .settings-nav__text {
   display: flex;
@@ -532,6 +497,7 @@ onBeforeUnmount(() => {
 }
 
 .settings-content {
+  container: settings / inline-size;
   min-width: 0;
 }
 
@@ -568,17 +534,15 @@ onBeforeUnmount(() => {
 }
 
 .settings-card {
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
 }
 
 .settings-card__head {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 18px 22px 0;
+  padding: 18px 8px 0;
 }
 
 .settings-card__title {
@@ -587,21 +551,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
 }
 
-.settings-card__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-top: 1px;
-  color: var(--color-text-secondary);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-}
-
 .settings-card__head h2 {
-  font-size: 14px;
+  font-size: var(--font-section);
   font-weight: 600;
 }
 
@@ -618,7 +569,7 @@ onBeforeUnmount(() => {
   gap: 14px;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 22px 18px;
+  padding: 14px 8px 18px;
 }
 
 .settings-row__label {
@@ -628,12 +579,12 @@ onBeforeUnmount(() => {
 }
 
 .settings-row__label span {
-  font-size: 13.5px;
+  font-size: 14px;
 }
 
 .settings-row__label small {
   color: var(--color-text-muted);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .settings-state {
@@ -693,7 +644,7 @@ onBeforeUnmount(() => {
 
 .data-grid__path {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
 }
 
@@ -810,14 +761,14 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   padding: 0;
   color: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   background: transparent;
   border: 0;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
 
-@media (max-width: 760px) {
+@container page (max-width: 820px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
@@ -825,13 +776,8 @@ onBeforeUnmount(() => {
 
   .settings-nav {
     position: static;
-    flex-direction: row;
-    overflow-x: auto;
-    padding-bottom: 2px;
-  }
-
-  .settings-nav__item {
-    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .settings-nav__text small {
@@ -839,7 +785,13 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 600px) {
+@container page (max-width: 540px) {
+  .settings-nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container settings (max-width: 600px) {
   .settings-row,
   .data-grid,
   .settings-actions {

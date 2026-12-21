@@ -7,7 +7,7 @@ const openStack: symbol[] = []
 </script>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { nextTick, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 
 const props = withDefaults(
@@ -26,10 +26,26 @@ const emit = defineEmits<{ close: [] }>()
 
 const modalId = Symbol('modal')
 
+const card = ref<HTMLElement | null>(null)
+let trigger: HTMLElement | null = null
+
 function syncOpenState(open: boolean): void {
   const index = openStack.indexOf(modalId)
-  if (open && index === -1) openStack.push(modalId)
-  if (!open && index !== -1) openStack.splice(index, 1)
+  if (open && index === -1) {
+    trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    openStack.push(modalId)
+    void nextTick(() => {
+      if (openStack[openStack.length - 1] === modalId && !card.value?.contains(document.activeElement)) {
+        card.value?.focus()
+      }
+    })
+  }
+  if (!open && index !== -1) {
+    const top = index === openStack.length - 1
+    openStack.splice(index, 1)
+    const target = trigger
+    if (top) void nextTick(() => target?.focus({ preventScroll: true }))
+  }
 }
 
 watch(() => props.open, syncOpenState, { immediate: true })
@@ -54,6 +70,8 @@ onBeforeUnmount(() => {
     <Transition name="modal">
       <div v-if="open" class="modal-backdrop" @mousedown.self="emit('close')">
         <div
+          ref="card"
+          tabindex="-1"
           class="modal-card"
           role="dialog"
           aria-modal="true"

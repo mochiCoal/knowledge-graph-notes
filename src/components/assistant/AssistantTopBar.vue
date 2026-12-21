@@ -14,6 +14,7 @@ const props = defineProps<{
   selectedProviderId: string | null
   providersLoading?: boolean
   savingProvider?: boolean
+  topic?: string
   contextKnowledgePointId?: string | null
 }>()
 
@@ -41,10 +42,10 @@ defineEmits<{
         <span
           v-if="props.contextKnowledgePointId"
           class="assistant-topbar__context"
-          :title="`已带入知识点：${props.contextKnowledgePointId}`"
+          :title="props.topic || '已带入当前知识点'"
         >
           <AppIcon name="link" :size="12" />
-          <span>已带入当前知识点</span>
+          <span>{{ props.topic || '已带入当前知识点' }}</span>
         </span>
       </div>
     </div>
@@ -134,6 +135,7 @@ defineEmits<{
   white-space: nowrap;
 }
 
+.assistant-topbar__context span { overflow: hidden; text-overflow: ellipsis; }
 .assistant-topbar__context {
   display: inline-flex;
   gap: 4px;
@@ -141,13 +143,15 @@ defineEmits<{
   width: fit-content;
   max-width: 100%;
   color: var(--color-accent);
-  font-size: 10.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
 .assistant-topbar__right {
   display: flex;
   flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
@@ -207,13 +211,13 @@ defineEmits<{
   line-height: 1.5;
 }
 
-@media (max-width: 960px) {
+@container assistant (max-width: 820px) {
   .assistant-topbar__mobile-toggle {
     display: grid;
   }
 }
 
-@media (max-width: 620px) {
+@container chat (max-width: 620px) {
   .assistant-topbar {
     padding: 10px 12px;
   }

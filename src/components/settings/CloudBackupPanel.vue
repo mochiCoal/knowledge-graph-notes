@@ -731,9 +731,6 @@ function runErrorText(error: string | null): string {
     <section class="cloud-card">
       <div class="cloud-card__head">
         <div class="cloud-card__title">
-          <span class="cloud-card__icon">
-            <AppIcon name="upload" :size="16" />
-          </span>
           <div>
             <h2>云端备份</h2>
             <p>将加密的数据库快照上传至 WebDAV 或本地同步文件夹；所有远端请求由本机 Rust 端发起。</p>
@@ -1220,10 +1217,8 @@ function runErrorText(error: string | null): string {
 }
 
 .cloud-card {
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
 }
 
 .cloud-card__head {
@@ -1243,21 +1238,8 @@ function runErrorText(error: string | null): string {
   min-width: 0;
 }
 
-.cloud-card__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-top: 1px;
-  color: var(--color-text-secondary);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-}
-
 .cloud-card__title h2 {
-  font-size: 14px;
+  font-size: var(--font-section);
   font-weight: 600;
 }
 
@@ -1863,7 +1845,7 @@ function runErrorText(error: string | null): string {
   line-height: 1.5;
 }
 
-@media (max-width: 620px) {
+@container settings (max-width: 620px) {
   .cloud-card__head {
     padding: 14px 14px 0;
   }

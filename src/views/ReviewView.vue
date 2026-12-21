@@ -74,10 +74,7 @@ async function handleExitSession(): Promise<void> {
 
 <template>
   <div class="page review-page">
-    <PageHeader
-      title="复习"
-      description="按间隔重复安排每日复习，先回忆再翻面评分，学习进度全部保存在本地。"
-    />
+    <PageHeader title="复习" />
 
     <div class="review-tabs" role="tablist" aria-label="复习视图">
       <button
@@ -143,71 +140,30 @@ async function handleExitSession(): Promise<void> {
 </template>
 
 <style scoped>
-.review-page {
-  gap: 22px;
-}
-
 .review-tabs {
-  display: inline-flex;
-  align-self: flex-start;
-  gap: 3px;
-  padding: 3px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--color-border);
 }
-
 .review-tab {
   display: inline-flex;
   gap: 6px;
   align-items: center;
-  height: 32px;
-  padding: 0 14px;
+  padding: 0 4px 10px;
+  margin-bottom: -1px;
   color: var(--color-text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  transition:
-    background-color var(--transition-fast),
-    border-color var(--transition-fast),
-    color var(--transition-fast);
+  border: 0;
+  border-bottom: 2px solid transparent;
 }
-
-.review-tab:hover {
-  color: var(--color-text);
-  background: var(--color-surface-hover);
-}
-
+.review-tab:hover { color: var(--color-accent); }
 .review-tab.is-active {
-  color: var(--color-text);
-  font-weight: 600;
-  background: var(--color-surface);
-  border-color: var(--color-border);
-  box-shadow: var(--shadow-sm);
-}
-
-.review-tab.is-active :deep(svg) {
   color: var(--color-accent-strong);
+  border-color: var(--color-accent);
+  font-weight: 600;
 }
-
-.review-panel {
-  min-width: 0;
-}
-
-@media (max-width: 640px) {
-  .review-tabs {
-    display: flex;
-    width: 100%;
-    overflow-x: auto;
-  }
-
-  .review-tab {
-    flex: 1 0 auto;
-    justify-content: center;
-    padding: 0 10px;
-  }
+.review-panel { min-width: 0; }
+@container page (max-width: 480px) {
+  .review-tabs { gap: 0; justify-content: space-between; }
 }
 </style>

@@ -79,13 +79,10 @@ onMounted(() => {
   <section class="chat-model-settings">
     <div class="chat-model-settings__head">
       <div class="chat-model-settings__title">
-        <span class="chat-model-settings__icon">
-          <AppIcon name="assistant" :size="16" />
-        </span>
         <div>
-          <h2>智能能力 · 默认对话模型</h2>
+          <h2>学习助手</h2>
           <p>
-            选择学习助手默认使用的对话模型；本地 Ollama 不离开本机，OpenAI 兼容服务受云端授权与开关约束。
+            Ollama 在本机运行。使用云端模型需要先授权并开启云端对话。
           </p>
         </div>
       </div>
@@ -173,10 +170,8 @@ onMounted(() => {
 
 <style scoped>
 .chat-model-settings {
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  min-width: 0;
+  border-top: 1px solid var(--color-border);
 }
 
 .chat-model-settings__head {
@@ -192,21 +187,8 @@ onMounted(() => {
   align-items: flex-start;
 }
 
-.chat-model-settings__icon {
-  display: grid;
-  flex: 0 0 auto;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  margin-top: 1px;
-  color: var(--color-text-secondary);
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 7px;
-}
-
 .chat-model-settings__head h2 {
-  font-size: 14px;
+  font-size: var(--font-section);
   font-weight: 600;
 }
 
@@ -365,7 +347,7 @@ onMounted(() => {
   margin-top: 1px;
 }
 
-@media (max-width: 600px) {
+@container settings (max-width: 600px) {
   .chat-model-field {
     align-items: stretch;
   }

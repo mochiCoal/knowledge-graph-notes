@@ -77,7 +77,7 @@ function directionLabel(outgoing: boolean, directed: boolean): string {
         <section class="graph-section">
           <h3>知识点描述</h3>
           <p class="graph-description" :class="{ 'is-empty': !selected.description }">
-            {{ selected.description || '暂无描述，可到知识点管理中补充。' }}
+            {{ selected.description || '暂无描述，可到知识点详情中补充。' }}
           </p>
         </section>
 
@@ -136,7 +136,7 @@ function directionLabel(outgoing: boolean, directed: boolean): string {
               class="ghost-button graph-actions__button"
             >
               <AppIcon name="tree" :size="14" />
-              在知识点管理中打开
+              查看知识点详情
             </RouterLink>
             <RouterLink
               :to="{ name: 'relations', query: { point: selected.id } }"

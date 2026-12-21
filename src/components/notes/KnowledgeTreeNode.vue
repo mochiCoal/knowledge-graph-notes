@@ -83,9 +83,9 @@ const isActive = computed(() => notes.selectedPointId === props.point.id)
 }
 
 .kp-row.is-active {
-  color: var(--color-text);
+  color: var(--color-accent-strong);
   font-weight: 600;
-  background: var(--color-surface-hover);
+  background: var(--color-accent-soft);
 }
 
 .kp-row.is-active::before {

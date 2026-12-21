@@ -5,6 +5,8 @@
  * 由 AppIcon 组件用 currentColor 渲染，因此无需引入额外图标依赖。
  */
 export const ICON_PATHS = {
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  focus: '<path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/><circle cx="12" cy="12" r="3"/>',
   home: '<path d="m3 9.5 9-7 9 7V20a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22v-8h6v8"/>',
   assistant:
     '<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/><path d="m12 7 1 2.2 2.2 1-2.2 1L12 13.5l-1-2.3-2.2-1 2.2-1Z"/>',

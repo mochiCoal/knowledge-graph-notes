@@ -1,0 +1,51 @@
+/* 课程目录、关联和标签共用的工作区分栏。 */
+.knowledge-panes {
+  display: grid;
+  gap: clamp(16px, 2cqi, 36px);
+  align-items: start;
+  border-top: 1px solid var(--color-border);
+}
+
+.knowledge-panes .pane {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.knowledge-panes .pane__head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 50px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.knowledge-panes .pane__head h2 {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.knowledge-panes .count-badge {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.knowledge-panes .pane__body {
+  padding: 10px 0;
+  overflow-y: auto;
+}
+
+.knowledge-panes .pane__foot {
+  padding: 10px 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  border-top: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}

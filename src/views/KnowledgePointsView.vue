@@ -272,8 +272,8 @@ function retryDetail(): void {
   if (store.selectedId) void store.selectPoint(store.selectedId)
 }
 
-function openNote(pointId: string): void {
-  void router.push({ name: 'notes', query: { point: pointId } })
+function openNote(pointId: string, noteId?: string): void {
+  void router.push({ name: 'notes', query: { point: pointId, note: noteId } })
 }
 
 function openRelations(pointId: string): void {
@@ -283,11 +283,13 @@ function openRelations(pointId: string): void {
 
 <template>
   <div class="page knowledge-page">
-    <PageHeader
-      title="知识点管理"
-      description="为课程维护多级知识点目录：新建、编辑、删除知识点，并随时调整层级与归属课程。"
-    >
+    <PageHeader title="知识点">
       <template #actions>
+        <RouterLink
+          v-if="route.query.from"
+          class="ghost-button"
+          :to="{ name: 'notes', query: { point: route.query.from, note: route.query.fromNote } }"
+        >返回原笔记</RouterLink>
         <button
           type="button"
           class="ghost-button"
@@ -320,7 +322,7 @@ function openRelations(pointId: string): void {
     </div>
 
     <div v-if="notice" class="notice-bar" role="status">
-      <AppIcon name="sparkles" :size="15" />
+      <AppIcon name="check" :size="15" />
       <span>{{ notice }}</span>
       <button type="button" class="alert-bar__dismiss" @click="notice = null">关闭</button>
     </div>
@@ -338,14 +340,14 @@ function openRelations(pointId: string): void {
         <AppIcon name="tree" :size="22" />
       </div>
       <h3>还没有课程</h3>
-      <p>知识点必须挂在课程下，先创建一门课程再来维护知识点目录。</p>
+      <p>先创建课程，再添加知识点。</p>
       <RouterLink to="/courses" class="primary-button">
         <AppIcon name="courses" :size="16" />
-        前往课程管理
+        前往课程
       </RouterLink>
     </div>
 
-    <div v-else class="knowledge-layout">
+    <div v-else class="knowledge-panes knowledge-layout">
       <aside class="pane pane--courses" aria-label="课程列表">
         <header class="pane__head">
           <h2>课程</h2>
@@ -425,9 +427,6 @@ function openRelations(pointId: string): void {
           </div>
         </div>
 
-        <footer v-if="store.tree.length" class="pane__foot">
-          悬停行可新建子知识点 / 编辑 / 删除，详情面板可调整层级
-        </footer>
       </section>
 
       <aside class="pane pane--detail" aria-label="知识点详情">
@@ -471,54 +470,10 @@ function openRelations(pointId: string): void {
 
 <style scoped>
 .knowledge-layout {
-  display: grid;
-  grid-template-columns: 210px minmax(0, 1fr) 320px;
-  gap: 14px;
-  align-items: start;
+  grid-template-columns: clamp(200px, 18%, 340px) minmax(0, 1fr) clamp(320px, 30%, 560px);
 }
 
-.pane {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-sm);
-}
-
-.pane__head {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 7px;
-  align-items: center;
-  min-height: 42px;
-  padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.pane__head h2 {
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.count-badge {
-  flex: 0 0 auto;
-  margin-left: auto;
-  padding: 0 7px;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 18px;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-}
+.count-badge { margin-left: auto; }
 
 .pane__head-action {
   flex: 0 0 auto;
@@ -531,32 +486,15 @@ function openRelations(pointId: string): void {
   opacity: 0.4;
 }
 
-.pane__body {
-  min-height: 120px;
-  padding: 8px;
-  overflow-y: auto;
-}
-
 .pane__body--courses {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: min(58vh, 560px);
+  max-height: 58vh;
 }
 
 .pane__body--tree {
-  max-height: min(62vh, 640px);
-}
-
-.pane__foot {
-  flex: 0 0 auto;
-  padding: 9px 14px;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  border-top: 1px solid var(--color-border);
+  max-height: 62vh;
 }
 
 .course-option {
@@ -566,11 +504,11 @@ function openRelations(pointId: string): void {
   width: 100%;
   padding: 7px 10px;
   color: var(--color-text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   text-align: left;
   background: transparent;
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   transition:
     background-color var(--transition-fast),
     color var(--transition-fast);
@@ -597,7 +535,7 @@ function openRelations(pointId: string): void {
 .course-option__count {
   flex: 0 0 auto;
   color: var(--color-text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 400;
 }
 
@@ -626,8 +564,6 @@ function openRelations(pointId: string): void {
   gap: 8px;
   padding: 56px 18px;
   background: var(--color-surface);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-lg);
 }
 
 .knowledge-empty .primary-button {
@@ -650,7 +586,7 @@ function openRelations(pointId: string): void {
   gap: 8px;
   align-items: center;
   padding: 10px 14px;
-  font-size: 12.5px;
+  font-size: 13px;
   border-radius: var(--radius-sm);
 }
 
@@ -677,17 +613,24 @@ function openRelations(pointId: string): void {
   text-underline-offset: 3px;
 }
 
-@media (max-width: 1180px) {
+.pane--detail {
+  padding-left: 12px;
+  border-left: 1px solid var(--color-border);
+}
+@container page (max-width: 920px) {
   .knowledge-layout {
     grid-template-columns: 200px minmax(0, 1fr);
   }
 
   .pane--detail {
     grid-column: 1 / -1;
+    padding-left: 0;
+    border-left: 0;
+    border-top: 1px solid var(--color-border);
   }
 }
 
-@media (max-width: 760px) {
+@container page (max-width: 600px) {
   .knowledge-layout {
     grid-template-columns: minmax(0, 1fr);
   }
