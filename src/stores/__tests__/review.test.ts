@@ -213,6 +213,62 @@ describe('review store 加载与概览', () => {
     expect(store.batchRemaining).toBe(2)
   })
 
+  it('评分、撤销与限额调整后到期与可学计数同步更新', async () => {
+    const store = useReviewStore()
+    apiMock.getReviewOverview.mockResolvedValueOnce(
+      makeOverview(makeToday({ due_review: 18, review_remaining: 6 })),
+    )
+    expect(await store.loadOverview()).not.toBeNull()
+    expect(store.dueCount).toBe(18)
+    expect(store.learnableCount).toBe(6)
+
+    apiMock.getReviewQueue.mockResolvedValueOnce(
+      makeQueue([makeQueueItem('card-1'), makeQueueItem('card-2')]),
+    )
+    await store.startSession()
+    apiMock.submitReview.mockResolvedValueOnce(
+      makeSubmitResult('card-1', {
+        today: makeToday({
+          due_review: 17,
+          review_done: 1,
+          review_remaining: 5,
+        }),
+      }),
+    )
+    expect(await store.submitRating(3)).not.toBeNull()
+    expect(store.dueCount).toBe(17)
+    expect(store.learnableCount).toBe(5)
+
+    apiMock.undoLastReview.mockResolvedValueOnce({
+      card_id: 'card-1',
+      phase: 'review',
+      due_at: '2026-05-10T01:00:00Z',
+      today: makeToday({ due_review: 18, review_remaining: 6 }),
+    })
+    apiMock.getReviewOverview.mockResolvedValueOnce(
+      makeOverview(makeToday({ due_review: 18, review_remaining: 6 })),
+    )
+    apiMock.getReviewQueue.mockResolvedValueOnce(
+      makeQueue([makeQueueItem('card-1'), makeQueueItem('card-2')]),
+    )
+    expect(await store.undoLast()).not.toBeNull()
+    expect(store.dueCount).toBe(18)
+    expect(store.learnableCount).toBe(6)
+
+    apiMock.getReviewOverview.mockResolvedValueOnce(
+      makeOverview(makeToday({ due_review: 18, review_remaining: 0 })),
+    )
+    apiMock.getReviewQueue.mockResolvedValueOnce({
+      items: [],
+      counts: { due_learning: 0, due_review: 0, new_available: 0 },
+      next_due_at: null,
+    })
+    await store.refreshAfterMutation()
+    expect(store.dueCount).toBe(18)
+    expect(store.learnableCount).toBe(0)
+    expect(store.queueCounts).toEqual({ due_learning: 0, due_review: 0, new_available: 0 })
+  })
+
   it('加载失败解析错误码与映射文案', async () => {
     const store = useReviewStore()
     apiMock.getReviewOverview.mockRejectedValueOnce('REVIEW_NOTE_NOT_FOUND: 笔记不存在')
@@ -253,6 +309,24 @@ describe('review store 会话与显示答案', () => {
     expect(store.isAnswerRevealed).toBe(true)
     expect(store.isPreviewLoading).toBe(false)
     expect(store.canRate).toBe(true)
+  })
+
+  it('查看来源后重新进入复习页时保留原卡片与已显示答案', async () => {
+    const store = useReviewStore()
+    await store.startSession()
+    await store.revealCurrent()
+
+    await store.loadOverview()
+
+    expect(store.isSessionActive).toBe(true)
+    expect(store.currentItem?.card_id).toBe('card-1')
+    expect(store.queue.map((item) => item.card_id)).toEqual(['card-1', 'card-2'])
+    expect(store.isAnswerRevealed).toBe(true)
+    expect(store.preview?.card_id).toBe('card-1')
+    expect(apiMock.submitReview).not.toHaveBeenCalled()
+
+    await store.submitRating(3)
+    expect(apiMock.submitReview).toHaveBeenCalledTimes(1)
   })
 
   it('显示答案请求进行中忽略重复调用，失败后保留当前卡并可重试', async () => {

@@ -15,6 +15,7 @@ const listenMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: listenMock }))
+vi.mock('@/components/common/RowMenu.vue', () => ({ default: { render: () => null } }))
 vi.mock('@/components/common/BaseModal.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
@@ -165,6 +166,15 @@ async function flush(): Promise<void> {
     await Promise.resolve()
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
+}
+
+async function clickButton(root: FakeNode, label: string) {
+  const button = buttonByText(root, label)
+  expect(button, label).toBeDefined()
+  expect(button?.props.disabled).not.toBe(true)
+  const click = button?.props.onClick as () => void
+  click()
+  await flush()
 }
 
 function localProfile(overrides: Partial<EmbeddingProfileView> = {}): EmbeddingProfileView {
@@ -401,6 +411,8 @@ describe('IndexSettingsPanel 状态渲染（可控 Mock Tauri 后端）', () => 
           return [{ id: 'tag-1', name: '重点' }]
         case 'preview_cloud_scope':
           return scopePreview()
+        case 'start_index_build':
+          return {}
         case 'get_index_status': {
           const profileId = String(args?.profileId ?? options.settings.index_status.profile_id ?? '')
           const task =
@@ -415,6 +427,58 @@ describe('IndexSettingsPanel 状态渲染（可控 Mock Tauri 后端）', () => 
       }
     })
   }
+
+  it('首页只展示当前本地索引，在管理弹窗中显示全部配置与参数', async () => {
+    mockBackend({
+      settings: backendSettings(),
+      profiles: [localProfile(), localProfile({ id: 'local-2', label: '备用配置', is_active: false })],
+      providers: [],
+    })
+    const root = await mountPanel()
+    expect(textOf(root)).not.toMatch(/分块|备用配置|新建本地配置/)
+    expect(textOf(root)).toContain('重建索引')
+    await clickButton(root, '管理配置')
+    expect(textOf(root)).toContain('备用配置')
+    expect(textOf(root)).toContain('分块 400 / 50')
+    expect(buttonByText(root, '设为当前')?.props.disabled).toBe(false)
+    expect(buttonByText(root, '新建本地配置')).toBeDefined()
+  })
+
+  it('首次开启云端先引导添加模型服务，不自动授权或上传', async () => {
+    mockBackend({ settings: backendSettings(), profiles: [], providers: [] })
+    const root = await mountPanel()
+    const toggle = findButtons(root).find((item) => item.props.role === 'switch')
+    const click = toggle?.props.onClick as () => void
+    click()
+    await flush()
+    expect(textOf(root)).toContain('添加服务')
+    expect(textOf(root)).not.toContain('新建云端配置')
+    expect(toggle?.props['aria-checked']).toBe(false)
+    expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain('grant_cloud_consent')
+    expect(invokeMock.mock.calls.map(([cmd]) => cmd)).not.toContain('start_index_build')
+  })
+
+  it('云端构建需先预览目标配置，在确认后才启动', async () => {
+    const settings = backendSettings()
+    settings.privacy.cloud_consent_at = '2026-12-15T08:00:00Z'
+    settings.chat.cloud_enabled = true
+    mockBackend({
+      settings,
+      profiles: [localProfile(), cloudProfile({ status: 'absent' })],
+      providers: [provider()],
+    })
+    const root = await mountPanel()
+    await clickButton(root, '管理云端服务')
+    invokeMock.mockClear()
+    await clickButton(root, '构建索引')
+    expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(['preview_cloud_scope'])
+    expect(textOf(root)).toContain('预计上传：240 个文本块')
+    expect(textOf(root)).toContain('云端嵌入服务')
+    await clickButton(root, '全量构建')
+    expect(invokeMock).toHaveBeenCalledWith('start_index_build', {
+      profileId: 'cloud-1', mode: 'full', activateOnSuccess: false, fullScan: false,
+    })
+  })
 
   it('渲染未授权、未绑定、stale/incompatible 与禁用路由提示', async () => {
     const settings = backendSettings({
@@ -449,17 +513,19 @@ describe('IndexSettingsPanel 状态渲染（可控 Mock Tauri 后端）', () => 
     })
 
     const root = await mountPanel()
+    const overview = textOf(root)
+    expect(overview).toContain('检索方式')
+    expect(overview).toContain('当前生效的是本地优先')
+    expect(overview).not.toMatch(/形态 [AB]|索引后端|分块|过期云端配置|local_first/)
+    expect(overview).toContain('隐私与数据范围')
+    await clickButton(root, '管理云端服务')
     const text = textOf(root)
-
-    expect(text).toContain('单活索引（形态 A）')
-    expect(text).toContain('双索引与融合（形态 B）')
     expect(text).toContain('未授权')
     expect(text).toContain('授权并启用云端')
-    expect(text).toContain('尚未绑定云端索引')
+    expect(text).toContain('云端索引')
     expect(text).toContain('内容或范围已更新，请手动刷新云端索引')
     expect(text).toContain('云端嵌入模型或维度已变更，旧索引不可用，请重建后重新绑定')
     expect(text).toContain('未设置 API Key')
-    expect(text).toContain('单活云端后端不在本期；如需云端检索请使用「云端与融合」分组')
 
     const cloudFirstOption = buttonByText(root, '云端优先')
     expect(cloudFirstOption?.props.disabled).toBe(true)
@@ -543,10 +609,13 @@ describe('IndexSettingsPanel 状态渲染（可控 Mock Tauri 后端）', () => 
     expect(text).toContain('全量构建')
     expect(text).toContain('20%')
     expect(text).toContain('30%')
-    expect(text).toContain('已启用')
-    expect(text).toContain('仅本地课程已选 1 门')
-    expect(text).toContain('课程 · 图论基础')
-    expect(text).toContain('标签 · 重点')
+    expect(findButtons(root).find((node) => node.props.role === 'switch')?.props['aria-checked']).toBe(true)
+    expect(text).toContain('仅本地保存 1 门课程、1 个标签')
+    await clickButton(root, '隐私与数据范围')
+    expect(textOf(root)).toContain('课程 · 图论基础')
+    expect(textOf(root)).toContain('标签 · 重点')
+    expect(textOf(root)).toContain('上传内容预览')
+    expect(textOf(root)).toContain('撤销授权')
     expect(findButtons(root).filter((button) => textOf(button).includes('取消构建')).length).toBeGreaterThanOrEqual(2)
 
     const hybridOption = buttonByText(root, '混合')
@@ -586,6 +655,7 @@ describe('IndexSettingsPanel 状态渲染（可控 Mock Tauri 后端）', () => 
     })
 
     const root = await mountPanel()
+    await clickButton(root, '隐私与数据范围')
     const authButton = findButtons(root).find(
       (button) => textOf(button).trim() === '授权并启用云端',
     )

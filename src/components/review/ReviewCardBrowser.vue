@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { parseReviewError, reviewApi } from '@/services/review'
 import { useCoursesStore } from '@/stores/courses'
 import { useReviewStore } from '@/stores/review'
@@ -23,7 +23,7 @@ import {
 const PAGE_SIZE = 20
 const KEYWORD_DEBOUNCE_MS = 300
 
-const router = useRouter()
+const noteNav = useNoteNavigation()
 const courses = useCoursesStore()
 const review = useReviewStore()
 
@@ -172,7 +172,7 @@ function toggleExpand(cardId: string): void {
 }
 
 function openNote(card: ReviewCardListItem): void {
-  void router.push({ path: '/notes', query: { point: card.knowledge_point_id } })
+  void noteNav.open(card.knowledge_point_id, card.note_id)
 }
 
 function renderedFront(card: ReviewCardListItem): string {

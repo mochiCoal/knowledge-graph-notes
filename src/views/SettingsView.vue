@@ -22,18 +22,27 @@ import { formatDate, formatFileSize, formatNumber } from '@/utils/format'
 
 const themeStore = useThemeStore()
 
-type SettingsSection = 'appearance' | 'intelligence' | 'data' | 'about'
+type SettingsSection = 'appearance' | 'assistant' | 'intelligence' | 'data' | 'about'
 const route = useRoute()
+const indexPanel = ref<InstanceType<typeof IndexSettingsPanel> | null>(null)
 const activeSection = ref<SettingsSection>(
-  route.query.section === 'intelligence' ? 'intelligence' : 'appearance',
+  route.query.section === 'assistant' || route.query.section === 'intelligence'
+    ? route.query.section
+    : 'appearance',
 )
+function manageCloud() {
+  activeSection.value = 'intelligence'
+  indexPanel.value?.openCloudManager()
+}
+
 const sectionItems: Array<{
   value: SettingsSection
   label: string
   description: string
-  icon: 'sun' | 'sparkles' | 'database' | 'graph'
+  icon: 'sun' | 'assistant' | 'sparkles' | 'database' | 'graph'
 }> = [
   { value: 'appearance', label: '外观', description: '主题与显示', icon: 'sun' },
+  { value: 'assistant', label: 'AI 助手', description: '默认对话模型', icon: 'assistant' },
   { value: 'intelligence', label: '智能检索', description: '索引 · 云端 · 隐私', icon: 'sparkles' },
   { value: 'data', label: '数据与备份', description: '备份与恢复', icon: 'database' },
   { value: 'about', label: '关于', description: '版本与存储', icon: 'graph' },
@@ -282,14 +291,17 @@ onBeforeUnmount(() => {
           </section>
         </div>
 
+        <div v-if="activeSection === 'assistant'" class="settings-pane" role="tabpanel" aria-label="AI 助手">
+          <DefaultChatModelPanel @manage-cloud="manageCloud" />
+        </div>
+
         <div
           class="settings-pane"
           :class="{ 'is-hidden': activeSection !== 'intelligence' }"
           role="tabpanel"
           aria-label="智能检索"
         >
-          <DefaultChatModelPanel />
-          <IndexSettingsPanel />
+          <IndexSettingsPanel ref="indexPanel" />
         </div>
 
         <div
@@ -777,7 +789,7 @@ onBeforeUnmount(() => {
   .settings-nav {
     position: static;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 
   .settings-nav__text small {
@@ -785,10 +797,14 @@ onBeforeUnmount(() => {
   }
 }
 
-@container page (max-width: 540px) {
+@container page (max-width: 600px) {
   .settings-nav {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
   }
+  .settings-nav__item { padding: 8px; gap: 5px; }
+  .settings-nav__icon { display: none; }
 }
 
 @container settings (max-width: 600px) {

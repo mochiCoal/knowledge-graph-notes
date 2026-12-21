@@ -122,7 +122,7 @@ export function resolveSourceNavigation(source: ChatSource): string | null {
   const courseId = source.course_id?.trim() ?? ''
 
   if (knowledgePointId && noteId) {
-    return `/notes?point=${encodeURIComponent(knowledgePointId)}`
+    return `/notes?point=${encodeURIComponent(knowledgePointId)}&note=${encodeURIComponent(noteId)}`
   }
   if (knowledgePointId) {
     return `/knowledge-points?point=${encodeURIComponent(knowledgePointId)}`

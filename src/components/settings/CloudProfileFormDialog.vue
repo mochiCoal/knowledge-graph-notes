@@ -16,6 +16,7 @@ const props = withDefaults(
     open: boolean
     profile?: EmbeddingProfileView | null
     providers: RagInferenceProvider[]
+    preferredProviderId?: string
     courses: Course[]
     tags: Tag[]
     cloudConsent: boolean
@@ -61,7 +62,7 @@ const selectedProvider = computed(
 const prereqMessage = computed(() => {
   if (isEditing.value) return ''
   if (cloudProviders.value.length === 0) {
-    return '尚未创建云端服务提供方：请先在「云端服务配置」中新建提供方并设置 API Key。'
+    return '请先在「管理云端服务」中添加模型服务并设置 API Key。'
   }
   if (!providerId.value) return '请选择云端服务提供方'
   return getRequestGateMessage({
@@ -104,7 +105,8 @@ watch(
       chunkSize.value = profile.chunk_size
       chunkOverlap.value = profile.chunk_overlap
     } else {
-      const firstProvider = cloudProviders.value[0] ?? null
+      const firstProvider = cloudProviders.value.find((item) => item.id === props.preferredProviderId)
+        ?? cloudProviders.value[0]
       providerId.value = firstProvider?.id ?? ''
       model.value = firstProvider?.model ?? ''
       scopeMode.value = 'all'

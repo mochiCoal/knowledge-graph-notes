@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNotesStore } from '@/stores/notes'
+import { buildSelectionCardPlan } from '@/utils/review'
 import type { KnowledgePoint, Note } from '@/types'
 
 const notesApiMock = vi.hoisted(() => ({
@@ -204,5 +205,43 @@ describe('长文写作与精确定位', () => {
     await store.retryLoad()
     expect(store.loadFailed).toBe(false)
     expect(store.draft.content).toBe('第二篇')
+  })
+
+  it('选区制卡确认后自动保存候选正文，撤销后再次自动保存恢复原文', async () => {
+    const store = prepareStore()
+    const baseContent = '事务隔离级别包括读未提交、读已提交、可重复读和串行化。'
+    store.draft.content = baseContent
+    const selected = '可重复读和串行化'
+    const start = baseContent.indexOf(selected)
+    const plan = buildSelectionCardPlan({
+      kind: 'basic',
+      content: baseContent,
+      selectionStart: start,
+      selectionEnd: start + selected.length,
+      front: '哪些隔离级别能避免幻读？',
+    })
+
+    notesApiMock.saveNote.mockImplementation(async (payload) =>
+      makeNote(
+        payload.noteId ?? 'note-1',
+        payload.content,
+        `2026-05-02T00:00:0${notesApiMock.saveNote.mock.calls.length}Z`,
+      ),
+    )
+
+    store.updateContent(plan.content)
+    expect(store.saveStatus).toBe('dirty')
+    await vi.advanceTimersByTimeAsync(800)
+    expect(notesApiMock.saveNote).toHaveBeenCalledTimes(1)
+    expect(notesApiMock.saveNote.mock.calls[0][0].content).toBe(plan.content)
+    expect(plan.content.startsWith(baseContent)).toBe(true)
+    expect(store.note?.content).toBe(plan.content)
+
+    store.updateContent(plan.baseContent)
+    await vi.advanceTimersByTimeAsync(800)
+    expect(notesApiMock.saveNote).toHaveBeenCalledTimes(2)
+    expect(notesApiMock.saveNote.mock.calls[1][0].content).toBe(baseContent)
+    expect(store.note?.content).toBe(baseContent)
+    expect(store.draft.content).toBe(baseContent)
   })
 })

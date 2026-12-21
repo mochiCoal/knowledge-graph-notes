@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ReviewSettingsView, TodayReviewCounts } from '@/types/review'
 import {
   DRAFT_PREVIEW_DEBOUNCE_MS,
+  DEFAULT_SELECTION_CARD_FRONT,
   REVIEW_CARD_KIND_LABELS,
   REVIEW_CARD_STATUS_LABELS,
   REVIEW_CARD_TEMPLATES,
@@ -24,6 +25,8 @@ import {
   buildReviewDailyChart,
   buildReviewForecastChart,
   buildReviewPhaseBreakdown,
+  buildSelectionCardPlan,
+  canApplySelectionCardPlan,
   createReviewSettingsFormValues,
   evaluateReviewUndoAvailability,
   formatReviewCardCountBadge,
@@ -42,11 +45,15 @@ import {
   getReviewRatingConfig,
   getTodayLimitMessages,
   insertReviewCardTemplate,
+  isSelectionCardPreviewConfirmable,
   normalizeReviewStatsDays,
   resolveEmptyQueueReason,
+  resolveHomeReviewSummary,
   shouldAutoRefreshForNextDue,
   shouldPreviewDraftContent,
   summarizeReviewDaily,
+  summarizeReviewQueueBatch,
+  summarizeTodayReviewAvailability,
   toUpdateReviewSettingsInput,
   validateReviewSettingsForm,
   type ReviewSettingsFormValues,
@@ -575,6 +582,185 @@ describe('今日计数与空队列原因', () => {
   })
 })
 
+describe('首页复习摘要与队列口径', () => {
+  it('已到期与现在可学分别计算，并受复习额度与新卡额度约束', () => {
+    expect(
+      summarizeTodayReviewAvailability(
+        makeToday({
+          due_learning: 2,
+          due_review: 18,
+          review_remaining: 6,
+          new_available: 5,
+        }),
+      ),
+    ).toEqual({
+      dueLearning: 2,
+      dueReview: 18,
+      dueCount: 20,
+      reviewableReview: 6,
+      newAvailable: 5,
+      learnableCount: 13,
+    })
+  })
+
+  it('覆盖路线图中的五种首页场景', () => {
+    const newOnly = resolveHomeReviewSummary({
+      today: makeToday({ new_available: 5 }),
+      totals: { active_cards: 5, new_cards: 5, orphaned_cards: 0 },
+      now: LIMIT_NOW,
+    })
+    expect(newOnly).toMatchObject({
+      state: 'new_only',
+      headline: '今天还可学习 5 张新卡',
+      actionLabel: '学习新卡',
+      actionTo: '/review',
+      dueCount: 0,
+      learnableCount: 5,
+      hint: null,
+    })
+
+    const limitedDue = resolveHomeReviewSummary({
+      today: makeToday({ due_review: 18, review_remaining: 6 }),
+      totals: { active_cards: 18, new_cards: 0, orphaned_cards: 0 },
+      now: LIMIT_NOW,
+    })
+    expect(limitedDue).toMatchObject({
+      state: 'due',
+      headline: '18 张到期，今天还可复习 6 张',
+      actionLabel: '开始复习',
+      actionTo: '/review',
+      dueCount: 18,
+      reviewableReview: 6,
+      learnableCount: 6,
+    })
+
+    const quotaExhausted = resolveHomeReviewSummary({
+      today: makeToday({ due_review: 18, review_remaining: 0 }),
+      totals: { active_cards: 18, new_cards: 0, orphaned_cards: 0 },
+      now: LIMIT_NOW,
+    })
+    expect(quotaExhausted).toMatchObject({
+      state: 'limit_reached',
+      headline: '今日复习额度已用完',
+      hint: '下次重置：明天 04:00（19 小时后）',
+      resetLabel: '下次重置：明天 04:00（19 小时后）',
+      actionLabel: '查看计划',
+      actionTo: '/review',
+      dueCount: 18,
+      learnableCount: 0,
+    })
+
+    const nextDue = new Date(2026, 4, 10, 9, 10, 0).toISOString()
+    const waiting = resolveHomeReviewSummary({
+      today: makeToday(),
+      totals: { active_cards: 1, new_cards: 0, orphaned_cards: 0 },
+      next_due_at: nextDue,
+      now: LIMIT_NOW,
+    })
+    expect(waiting).toMatchObject({
+      state: 'waiting_next_due',
+      headline: '下一张卡将在 10 分钟后到期',
+      hint: '下次到期：今天 09:10',
+      actionLabel: '查看计划',
+      actionTo: '/review',
+      dueCount: 0,
+      learnableCount: 0,
+      nextDueAt: nextDue,
+    })
+
+    const noCards = resolveHomeReviewSummary({
+      today: makeToday(),
+      totals: { active_cards: 0, new_cards: 0, orphaned_cards: 2 },
+      now: LIMIT_NOW,
+    })
+    expect(noCards).toMatchObject({
+      state: 'no_cards',
+      headline: '从笔记中创建第一张复习卡',
+      hint: null,
+      actionLabel: '去制卡',
+      actionTo: '/notes',
+      dueCount: 0,
+      learnableCount: 0,
+    })
+  })
+
+  it('覆盖无到期任务、额度受限时学新卡与跨日重置', () => {
+    const noDue = resolveHomeReviewSummary({
+      today: makeToday(),
+      totals: { active_cards: 2, new_cards: 0, orphaned_cards: 0 },
+      now: LIMIT_NOW,
+    })
+    expect(noDue).toMatchObject({
+      state: 'no_due',
+      headline: '暂无到期任务',
+      hint: '今日到期卡片已全部完成，可稍后重新查看。',
+      actionLabel: '查看计划',
+      actionTo: '/review',
+    })
+
+    const newBeforeReset = resolveHomeReviewSummary({
+      today: makeToday({
+        due_review: 18,
+        review_remaining: 0,
+        new_available: 5,
+      }),
+      totals: { active_cards: 23, new_cards: 5, orphaned_cards: 0 },
+      now: LIMIT_NOW,
+    })
+    expect(newBeforeReset).toMatchObject({
+      state: 'new_only',
+      headline: '今天还可学习 5 张新卡',
+      hint: '今日复习额度已用完；下次重置：明天 04:00（19 小时后）',
+      actionLabel: '学习新卡',
+    })
+
+    const nextDay = new Date(2026, 4, 11, 4, 0, 0)
+    const afterReset = resolveHomeReviewSummary({
+      today: makeToday({
+        day_key: '2026-05-11',
+        due_review: 18,
+        review_remaining: 200,
+        next_reset_at: new Date(2026, 4, 12, 4, 0, 0).toISOString(),
+      }),
+      totals: { active_cards: 18, new_cards: 0, orphaned_cards: 0 },
+      now: nextDay,
+    })
+    expect(afterReset).toMatchObject({
+      state: 'due',
+      headline: '18 张到期',
+      actionLabel: '开始复习',
+      dueCount: 18,
+      learnableCount: 18,
+      nextResetAt: new Date(2026, 4, 12, 4, 0, 0).toISOString(),
+    })
+  })
+
+  it('队列超过单批上限时区分本批数量与今日可学总量', () => {
+    expect(
+      summarizeReviewQueueBatch(50, {
+        due_learning: 2,
+        due_review: 50,
+        new_available: 8,
+      }),
+    ).toEqual({
+      batchCount: 50,
+      totalLearnable: 60,
+      truncated: true,
+    })
+    expect(
+      summarizeReviewQueueBatch(3, {
+        due_learning: 0,
+        due_review: 3,
+        new_available: 0,
+      }),
+    ).toEqual({
+      batchCount: 3,
+      totalLearnable: 3,
+      truncated: false,
+    })
+  })
+})
+
 describe('删除确认文案拼装', () => {
   it('按活跃与孤儿卡片总数生成警告并拼接原描述', () => {
     expect(buildNoteDeleteReviewWarning(null)).toBeNull()
@@ -680,9 +866,10 @@ describe('下次重置、摘要徽标与草稿预览', () => {
 })
 
 describe('制卡模板插入', () => {
-  it('空正文插入模板并定位光标到模板末尾', () => {
+  it('空正文和光标处仍插入原有模板并定位光标到模板末尾', () => {
     expect(REVIEW_CARD_TEMPLATES.basic).toBe('问题 :: 答案 #card')
     expect(REVIEW_CARD_TEMPLATES.cloze).toBe('{{c1::答案}} #card/cloze')
+    expect(DEFAULT_SELECTION_CARD_FRONT).toBe('问题')
 
     const basic = insertReviewCardTemplate('', 0, 0, 'basic')
     expect(basic).toEqual({
@@ -707,27 +894,274 @@ describe('制卡模板插入', () => {
     expect(afterBlank.content).toBe('已有内容\n\n{{c1::答案}} #card/cloze')
   })
 
-  it('光标位于段落中间时替换选区并以空行分隔前后正文', () => {
+  it('光标位于段落中间时在原处插入并用空行分隔前后正文', () => {
     const mid = insertReviewCardTemplate('前文后文', 2, 2, 'basic')
     expect(mid.content).toBe('前文\n\n问题 :: 答案 #card\n\n后文')
     expect(mid.selectionStart).toBe('前文\n\n问题 :: 答案 #card'.length)
+  })
 
-    const replaced = insertReviewCardTemplate('前文旧内容后文', 2, 5, 'cloze')
-    expect(replaced.content).toBe('前文\n\n{{c1::答案}} #card/cloze\n\n后文')
-    expect(replaced.selectionStart).toBe(replaced.selectionEnd)
+  it('有选区时保留原文，不再用模板替换选中内容', () => {
+    const basic = insertReviewCardTemplate('前文旧内容后文', 2, 5, 'basic')
+    expect(basic.content).toBe('前文旧内容后文\n\n问题 :: 旧内容 #card')
+    expect(basic.content.startsWith('前文旧内容后文')).toBe(true)
+    expect(basic.selectionStart).toBe(2)
+    expect(basic.selectionEnd).toBe(5)
+
+    const cloze = insertReviewCardTemplate('前文旧内容后文', 2, 5, 'cloze')
+    expect(cloze.content).toBe(
+      '前文旧内容后文\n\n前文{{c1::旧内容}}后文 #card/cloze',
+    )
+    expect(cloze.selectionStart).toBe(2)
+    expect(cloze.selectionEnd).toBe(5)
   })
 
   it('保留 CRLF 换行风格并夹紧非法选区', () => {
     const crlf = insertReviewCardTemplate('第一段\r\n第二段', 5, 5, 'basic')
     expect(crlf.content).toBe('第一段\r\n\r\n问题 :: 答案 #card\r\n\r\n第二段')
 
-    const clamped = insertReviewCardTemplate('abc', -5, 99, 'cloze')
-    expect(clamped.content).toBe('{{c1::答案}} #card/cloze')
-    expect(clamped.selectionStart).toBe(clamped.content.length)
+    const selectedAll = insertReviewCardTemplate('abc', -5, 99, 'cloze')
+    expect(selectedAll.content).toBe('abc\n\n{{c1::abc}} #card/cloze')
+    expect(selectedAll.selectionStart).toBe(0)
+    expect(selectedAll.selectionEnd).toBe(3)
 
     const invalid = insertReviewCardTemplate('abc', Number.NaN, Number.NaN, 'basic')
     expect(invalid.content).toBe('abc\n\n问题 :: 答案 #card')
     expect(invalid.selectionStart).toBe(invalid.content.length)
+  })
+})
+
+describe('选区制卡', () => {
+  it('中文段落选区保留正文，并把选区作为问答卡答案', () => {
+    const content = '事务隔离级别包括读未提交、读已提交、可重复读和串行化。'
+    const selected = '可重复读和串行化'
+    const start = content.indexOf(selected)
+    const end = start + selected.length
+    const plan = buildSelectionCardPlan({
+      kind: 'basic',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+      front: '事务隔离级别中哪些能避免幻读？',
+    })
+
+    expect(plan.baseContent).toBe(content)
+    expect(plan.selectedText).toBe(selected)
+    expect(plan.front).toBe('事务隔离级别中哪些能避免幻读？')
+    expect(plan.cardParagraph).toBe(
+      '事务隔离级别中哪些能避免幻读？ :: 可重复读和串行化 #card',
+    )
+    expect(plan.content).toBe(
+      `${content}\n\n事务隔离级别中哪些能避免幻读？ :: 可重复读和串行化 #card`,
+    )
+    expect(plan.content.startsWith(content)).toBe(true)
+    expect(plan.selectionStart).toBe(start)
+    expect(plan.selectionEnd).toBe(end)
+  })
+
+  it('挖空卡在所在段落副本中标出选区，原段落保持不变', () => {
+    const content = '第一段\n\nTCP 是面向连接的、可靠的传输层协议。\n\n最后一段'
+    const selected = '面向连接'
+    const start = content.indexOf(selected)
+    const end = start + selected.length
+    const plan = buildSelectionCardPlan({
+      kind: 'cloze',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+    })
+
+    expect(plan.cardParagraph).toBe(
+      'TCP 是{{c1::面向连接}}的、可靠的传输层协议。 #card/cloze',
+    )
+    expect(plan.content).toBe(
+      '第一段\n\nTCP 是面向连接的、可靠的传输层协议。\n\n' +
+        'TCP 是{{c1::面向连接}}的、可靠的传输层协议。 #card/cloze\n\n' +
+        '最后一段',
+    )
+    expect(plan.content.startsWith(content.slice(0, content.indexOf('最后一段')))).toBe(true)
+  })
+
+  it('混合换行选区折叠为单段内容，并按正文换行风格插入', () => {
+    const content = '第一段中文\r\n第二段中文\n第三段结尾'
+    const selected = '第二段中文\n第三段结尾'
+    const start = content.indexOf(selected)
+    const end = start + selected.length
+    const basic = buildSelectionCardPlan({
+      kind: 'basic',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+      front: '后两段写了什么？',
+    })
+
+    expect(basic.cardParagraph).toBe('后两段写了什么？ :: 第二段中文 第三段结尾 #card')
+    expect(basic.content).toBe(`${content}\r\n\r\n${basic.cardParagraph}`)
+    expect(basic.content.slice(0, content.length)).toBe(content)
+
+    const clozeStart = content.indexOf('第二段')
+    const clozeEnd = clozeStart + '第二段'.length
+    const cloze = buildSelectionCardPlan({
+      kind: 'cloze',
+      content,
+      selectionStart: clozeStart,
+      selectionEnd: clozeEnd,
+    })
+    expect(cloze.cardParagraph).toBe(
+      '第一段中文\r\n{{c1::第二段}}中文\r\n第三段结尾 #card/cloze',
+    )
+    expect(cloze.cardParagraph.replace(/\r\n/g, '')).not.toContain('\n')
+    expect(cloze.content.slice(0, content.length)).toBe(content)
+  })
+
+  it('代码块内选区不破坏代码块，卡片插在围栏之后', () => {
+    const content = [
+      '# 示例',
+      '',
+      '```ts',
+      'const a = 1',
+      'const b = 2',
+      '```',
+      '结尾',
+    ].join('\n')
+    const start = content.indexOf('const a = 1')
+    const end = content.indexOf('const b = 2') + 'const b = 2'.length
+    const basic = buildSelectionCardPlan({
+      kind: 'basic',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+    })
+
+    expect(basic.cardParagraph).toBe('问题 :: const a = 1 const b = 2 #card')
+    expect(basic.content).toContain(
+      '```ts\nconst a = 1\nconst b = 2\n```\n\n问题 :: const a = 1 const b = 2 #card\n\n结尾',
+    )
+    const fenceCloseEnd = content.indexOf('```\n结尾') + 3
+    expect(basic.content.startsWith(content.slice(0, fenceCloseEnd))).toBe(true)
+    expect(basic.content.endsWith('\n结尾')).toBe(true)
+
+    const cloze = buildSelectionCardPlan({
+      kind: 'cloze',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+    })
+    expect(cloze.cardParagraph).toBe(
+      '{{c1::const a = 1 const b = 2}} #card/cloze',
+    )
+    expect(cloze.content).toContain(
+      '```ts\nconst a = 1\nconst b = 2\n```\n\n{{c1::const a = 1 const b = 2}} #card/cloze\n\n结尾',
+    )
+  })
+
+  it('已有制卡标记时保留原卡，并规避分隔符、标签和花括号冲突', () => {
+    const basicCard = '事务隔离 :: 读已提交 #card'
+    const selectAnswerStart = basicCard.indexOf('读已提交')
+    const answerPlan = buildSelectionCardPlan({
+      kind: 'basic',
+      content: basicCard,
+      selectionStart: selectAnswerStart,
+      selectionEnd: selectAnswerStart + '读已提交'.length,
+    })
+    expect(answerPlan.content).toBe(
+      '事务隔离 :: 读已提交 #card\n\n问题 :: 读已提交 #card',
+    )
+    expect(answerPlan.content.startsWith(basicCard)).toBe(true)
+
+    const fullPlan = buildSelectionCardPlan({
+      kind: 'basic',
+      content: basicCard,
+      selectionStart: 0,
+      selectionEnd: basicCard.length,
+    })
+    expect(fullPlan.cardParagraph).toBe(
+      '问题 :: 事务隔离 :: 读已提交 \\#card #card',
+    )
+    expect(fullPlan.content.startsWith(basicCard)).toBe(true)
+
+    const clozePlan = buildSelectionCardPlan({
+      kind: 'cloze',
+      content: basicCard,
+      selectionStart: selectAnswerStart,
+      selectionEnd: selectAnswerStart + '读已提交'.length,
+    })
+    expect(clozePlan.cardParagraph).toBe(
+      '事务隔离 :: {{c1::读已提交}} #card/cloze',
+    )
+    expect(clozePlan.content.startsWith(basicCard)).toBe(true)
+
+    const existingCloze = 'TCP 是 {{c1::面向连接}} 的协议。 #card/cloze'
+    const clozeStart = existingCloze.indexOf('面向连接')
+    const cleanCloze = buildSelectionCardPlan({
+      kind: 'cloze',
+      content: existingCloze,
+      selectionStart: clozeStart,
+      selectionEnd: clozeStart + '面向连接'.length,
+    })
+    expect(cleanCloze.cardParagraph).toBe('{{c1::面向连接}} #card/cloze')
+    expect(cleanCloze.content.startsWith(existingCloze)).toBe(true)
+
+    const problemFront = buildSelectionCardPlan({
+      kind: 'basic',
+      content: 'std::vector 支持随机访问。',
+      selectionStart: 0,
+      selectionEnd: 'std::vector'.length,
+      front: 'C++ 中的 std::vector 是什么？',
+    })
+    expect(problemFront.front).toBe('C++ 中的 std：：vector 是什么？')
+    expect(problemFront.cardParagraph).toBe(
+      'C++ 中的 std：：vector 是什么？ :: std::vector #card',
+    )
+  })
+
+  it('同一选区重复生成确定性候选，预览校验与冲突判定正确', () => {
+    const content = '索引的作用是加速查询。\n\n事务用于保证一致性。'
+    const start = content.indexOf('加速查询')
+    const end = start + '加速查询'.length
+    const first = buildSelectionCardPlan({
+      kind: 'basic',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+      front: '索引的作用是什么？',
+    })
+    const second = buildSelectionCardPlan({
+      kind: 'basic',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+      front: '索引的作用是什么？',
+    })
+
+    expect(second).toEqual(first)
+    expect(first.baseContent).toBe(content)
+    expect(canApplySelectionCardPlan(first, content)).toBe(true)
+    expect(canApplySelectionCardPlan(first, `${content}\n新增内容`)).toBe(false)
+
+    expect(isSelectionCardPreviewConfirmable(0, [])).toBe(false)
+    expect(isSelectionCardPreviewConfirmable(1, [])).toBe(true)
+    expect(
+      isSelectionCardPreviewConfirmable(1, [{ severity: 'warning' }]),
+    ).toBe(true)
+    expect(
+      isSelectionCardPreviewConfirmable(1, [{ severity: 'error' }]),
+    ).toBe(false)
+  })
+
+  it('选区中的换行与制卡标签在问答卡答案中转义为同一段文本', () => {
+    const content = '说明\n旧标签 #card\n结束'
+    const start = content.indexOf('旧标签')
+    const end = content.indexOf('结束') + '结束'.length
+    const plan = buildSelectionCardPlan({
+      kind: 'basic',
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+      front: '选了什么？',
+    })
+
+    expect(plan.cardParagraph).toBe('选了什么？ :: 旧标签 \\#card 结束 #card')
+    expect(plan.content.slice(0, content.length)).toBe(content)
   })
 })
 

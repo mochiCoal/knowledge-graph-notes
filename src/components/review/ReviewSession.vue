@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { REVIEW_UNDO_WINDOW_MS, useReviewStore } from '@/stores/review'
 import { renderMarkdown } from '@/utils/markdown'
 import {
@@ -12,6 +13,7 @@ import {
   getReviewPhaseLabel,
   resolveEmptyQueueReason,
   shouldAutoRefreshForNextDue,
+  summarizeTodayReviewAvailability,
   type ReviewRatingConfig,
 } from '@/utils/review'
 import type { PreviewRating, ReviewRating } from '@/types/review'
@@ -19,6 +21,7 @@ import type { PreviewRating, ReviewRating } from '@/types/review'
 const emit = defineEmits<{ exit: [] }>()
 
 const review = useReviewStore()
+const noteNav = useNoteNavigation()
 
 const now = ref(Date.now())
 const announcement = ref('')
@@ -55,6 +58,11 @@ const progressPercent = computed(() => {
 })
 
 const nextDueAt = computed(() => review.nextDueAt ?? review.overview?.next_due_at ?? null)
+const todayLearnable = computed(() =>
+  review.overview?.today
+    ? summarizeTodayReviewAvailability(review.overview.today).learnableCount
+    : 0,
+)
 const nextDueLabel = computed(() =>
   nextDueAt.value ? formatReviewDueDate(nextDueAt.value, now.value) : '—',
 )
@@ -244,6 +252,12 @@ function requestExit(): void {
   if (review.isSubmitting) return
   emit('exit')
 }
+
+function openSource(): void {
+  const item = currentItem.value
+  if (!item) return
+  void noteNav.open(item.knowledge_point_id, item.note_id, { fromReview: '1' })
+}
 </script>
 
 <template>
@@ -255,6 +269,9 @@ function requestExit(): void {
             <span class="session-eyebrow">复习会话</span>
             <p class="session-progress__text">
               已完成 {{ review.batchCompleted }} / 本批 {{ review.batchTotal }}
+              <template v-if="review.overview">
+                · 今日可学 {{ todayLearnable }} 张
+              </template>
             </p>
           </div>
           <div class="session-progress__today">
@@ -398,9 +415,19 @@ function requestExit(): void {
         <span class="session-card__badge session-card__badge--soft">
           {{ currentItem.is_new ? '新卡' : getReviewPhaseLabel(currentItem.phase) }}
         </span>
-        <span class="session-card__source" :title="currentItem.note_title">
-          {{ currentItem.note_title }}
-        </span>
+        <div class="session-card__origin">
+          <span class="session-card__source" :title="currentItem.note_title">
+            {{ currentItem.note_title }}
+          </span>
+          <button
+            type="button"
+            class="session-source-link"
+            title="查看来源笔记"
+            @click="openSource"
+          >
+            查看来源
+          </button>
+        </div>
       </div>
 
       <div class="session-card__content" tabindex="0" aria-label="卡片内容，可滚动">
@@ -755,14 +782,34 @@ function requestExit(): void {
   border-color: var(--color-border);
 }
 
-.session-card__source {
+.session-card__origin {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 8px;
+  align-items: center;
   min-width: 0;
   margin-left: auto;
+}
+
+.session-card__source {
+  min-width: 0;
   overflow: hidden;
   color: var(--color-text-muted);
   font-size: 11.5px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.session-source-link {
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--color-accent-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .session-card__content {
@@ -1003,8 +1050,13 @@ kbd {
     width: 100%;
   }
 
-  .session-card__source {
+  .session-card__origin {
     width: 100%;
+    margin-left: 0;
+  }
+
+  .session-card__source {
+    flex: 1;
     margin-left: 0;
   }
 

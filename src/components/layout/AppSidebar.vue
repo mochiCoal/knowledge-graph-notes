@@ -56,7 +56,12 @@ function isActive(path: string): boolean {
         >
           <span class="nav-item__icon"><AppIcon :name="item.icon" :size="18" /></span>
           <span class="nav-item__label">{{ item.title }}</span>
-          <span v-if="item.path === '/review' && review.dueCount && !review.errorMessage" class="badge">
+          <span
+            v-if="item.path === '/review' && review.dueCount && !review.errorMessage"
+            class="badge"
+            :title="`已到期 ${review.dueCount} 张`"
+            :aria-label="`已到期 ${review.dueCount} 张`"
+          >
             {{ review.dueCount }}
           </span>
         </RouterLink>

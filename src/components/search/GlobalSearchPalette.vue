@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import type { IconName } from '@/components/common/icons'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { searchApi } from '@/services/search'
 import type { GlobalSearchResult, SearchHit, SearchHitKind } from '@/types'
 
@@ -13,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: [] }>()
 
 const router = useRouter()
+const noteNav = useNoteNavigation()
 
 const keyword = ref('')
 const result = ref<GlobalSearchResult | null>(null)
@@ -186,7 +188,7 @@ function navigateTo(hit: SearchHit): void {
     }
   } else if (hit.kind === 'note') {
     if (hit.knowledge_point_id) {
-      void router.push({ name: 'notes', query: { point: hit.knowledge_point_id, note: hit.id } })
+      void noteNav.open(hit.knowledge_point_id, hit.id)
     } else {
       void router.push({ name: 'note-library' })
     }

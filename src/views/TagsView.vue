@@ -5,11 +5,13 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import TagFormDialog from '@/components/tags/TagFormDialog.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { useTagsStore } from '@/stores/tags'
 import type { NoteSummary, Tag, TagSummary } from '@/types'
 import { formatDateTime } from '@/utils/format'
 
 const router = useRouter()
+const noteNav = useNoteNavigation()
 const store = useTagsStore()
 
 const keyword = ref('')
@@ -147,7 +149,7 @@ async function confirmDelete(): Promise<void> {
 }
 
 function openNote(note: NoteSummary): void {
-  void router.push({ name: 'notes', query: { point: note.knowledge_point_id } })
+  void noteNav.open(note.knowledge_point_id, note.id)
 }
 
 function openInLibrary(): void {

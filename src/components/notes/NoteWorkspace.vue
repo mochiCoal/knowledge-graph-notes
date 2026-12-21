@@ -6,21 +6,32 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import MarkdownImportDialog from './MarkdownImportDialog.vue'
 import SaveStatusIndicator from './SaveStatusIndicator.vue'
+import SelectionCardPreviewDialog from './SelectionCardPreviewDialog.vue'
 import type { IconName } from '@/components/common/icons'
 import { exportNoteToMarkdown } from '@/services/markdownFiles'
-import { reviewApi } from '@/services/review'
+import { parseReviewError, reviewApi } from '@/services/review'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { buildAssistantOrganizeRoute } from '@/utils/assistant'
 import { renderMarkdown } from '@/utils/markdown'
+import { buildNoteRoute, noteRouteExtras } from '@/utils/noteNavigation'
 import {
+  DEFAULT_SELECTION_CARD_FRONT,
   buildDeleteNoteConfirmDescription,
+  buildSelectionCardPlan,
+  canApplySelectionCardPlan,
   formatReviewCardCountBadge,
   insertReviewCardTemplate,
+  isSelectionCardPreviewConfirmable,
   type ReviewCardTemplateKind,
+  type SelectionCardPlan,
 } from '@/utils/review'
 import type { EditorMode } from '@/types'
-import type { NoteReviewSummary } from '@/types/review'
+import type {
+  CardDiagnostic,
+  NoteReviewSummary,
+  PreviewNoteCard,
+} from '@/types/review'
 
 const app = useAppStore()
 const route = useRoute()
@@ -34,6 +45,7 @@ const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const previewRef = ref<HTMLElement | null>(null)
 const focusLabel = computed(() => app.focusMode ? '退出专注模式' : '进入专注模式')
 const source = computed(() => typeof route.query.from === 'string' ? route.query.from : null)
+const fromReview = computed(() => route.query.fromReview === '1')
 
 function toggleFocus() {
   const editor = textareaRef.value
@@ -61,6 +73,40 @@ let deleteSummaryRequest = 0
 
 const importOpen = ref(false)
 const exporting = ref(false)
+
+interface EditorViewSnapshot {
+  selectionStart: number
+  selectionEnd: number
+  scrollTop: number
+  previewScrollTop: number
+}
+
+interface SelectionCardSession extends EditorViewSnapshot {
+  pointId: string | null
+  noteId: string | null
+  baseContent: string
+}
+
+interface CardInsertionUndo extends EditorViewSnapshot {
+  pointId: string | null
+  noteId: string | null
+  previousContent: string
+  appliedContent: string
+  cardCount: number
+}
+
+const cardDialogOpen = ref(false)
+const cardDialogKind = ref<ReviewCardTemplateKind>('basic')
+const cardDialogFront = ref(DEFAULT_SELECTION_CARD_FRONT)
+const cardDialogCards = ref<PreviewNoteCard[]>([])
+const cardDialogDiagnostics = ref<CardDiagnostic[]>([])
+const cardDialogLoading = ref(false)
+const cardDialogError = ref('')
+let cardSession: SelectionCardSession | null = null
+let cardPreviewedPlan: SelectionCardPlan | null = null
+let cardPreviewRequest = 0
+let cardPreviewTimer: number | null = null
+const cardUndo = ref<CardInsertionUndo | null>(null)
 
 interface FileNotice {
   type: 'success' | 'error'
@@ -241,7 +287,7 @@ async function openAiOrganize(): Promise<void> {
   if (await notes.flushSave()) await router.push(target)
 }
 
-async function onImported(pointId: string, title: string): Promise<void> {
+async function onImported(pointId: string, title: string, noteId: string): Promise<void> {
   importOpen.value = false
 
   try {
@@ -250,10 +296,13 @@ async function onImported(pointId: string, title: string): Promise<void> {
       await notes.refreshCatalog()
     }
 
-    if (pointId !== notes.selectedPointId) {
-      await notes.selectPoint(pointId)
-    } else {
+    if (pointId === notes.selectedPointId && notes.note?.id === noteId) {
       await notes.reloadSelectedNote()
+    } else {
+      await notes.selectPoint(pointId, noteId)
+    }
+    if (route.name === 'notes') {
+      await router.replace(buildNoteRoute(pointId, noteId, noteRouteExtras(route.query)))
     }
 
     notify('success', `已导入「${title}」`)
@@ -262,10 +311,38 @@ async function onImported(pointId: string, title: string): Promise<void> {
   }
 }
 
+watch(
+  () => notes.draft.content,
+  (content) => {
+    if (cardUndo.value && content !== cardUndo.value.appliedContent) {
+      cardUndo.value = null
+    }
+  },
+)
+
+watch(
+  () => [notes.selectedPointId, notes.note?.id ?? null] as const,
+  ([pointId, noteId], previous) => {
+    if (previous && (previous[0] !== pointId || previous[1] !== noteId)) {
+      cardUndo.value = null
+      if (cardDialogOpen.value) {
+        clearSelectionCardDialogState()
+      }
+    }
+  },
+)
+
+watch(cardDialogFront, () => {
+  if (!cardDialogOpen.value || cardDialogKind.value !== 'basic' || !cardSession) return
+  scheduleSelectionCardPreview()
+})
+
 onBeforeUnmount(() => {
   rememberPosition()
   if (scrollFrame) window.cancelAnimationFrame(scrollFrame)
   if (noticeTimer !== null) window.clearTimeout(noticeTimer)
+  clearCardPreviewTimer()
+  cardPreviewRequest += 1
   reviewSummaryRequest += 1
   deleteSummaryRequest += 1
 })
@@ -319,23 +396,235 @@ function openReviewSection(): void {
   })
 }
 
+function clearCardPreviewTimer(): void {
+  if (cardPreviewTimer !== null) {
+    window.clearTimeout(cardPreviewTimer)
+    cardPreviewTimer = null
+  }
+}
+
+function clearSelectionCardDialogState(): void {
+  clearCardPreviewTimer()
+  cardPreviewRequest += 1
+  cardDialogOpen.value = false
+  cardDialogLoading.value = false
+  cardDialogError.value = ''
+  cardDialogCards.value = []
+  cardDialogDiagnostics.value = []
+  cardPreviewedPlan = null
+  cardSession = null
+}
+
+function restoreEditorView(snapshot: EditorViewSnapshot): void {
+  const apply = () => {
+    const target = textareaRef.value
+    if (target) {
+      if (workspace.editorMode !== 'preview') {
+        target.focus({ preventScroll: true })
+      }
+      target.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd)
+      target.scrollTop = snapshot.scrollTop
+    }
+    if (previewRef.value) previewRef.value.scrollTop = snapshot.previewScrollTop
+  }
+
+  void nextTick(() => {
+    apply()
+    window.requestAnimationFrame(() => {
+      if (!cardDialogOpen.value) apply()
+    })
+  })
+}
+
+function currentSelectionCardPlan(): SelectionCardPlan | null {
+  const session = cardSession
+  if (!session) return null
+  return buildSelectionCardPlan({
+    kind: cardDialogKind.value,
+    content: session.baseContent,
+    selectionStart: session.selectionStart,
+    selectionEnd: session.selectionEnd,
+    front: cardDialogFront.value,
+  })
+}
+
+async function runCardPreview(): Promise<void> {
+  if (!cardDialogOpen.value || !cardSession) return
+
+  clearCardPreviewTimer()
+  const plan = currentSelectionCardPlan()
+  if (!plan) return
+
+  const seq = ++cardPreviewRequest
+  cardPreviewedPlan = null
+  cardDialogLoading.value = true
+  cardDialogError.value = ''
+  cardDialogCards.value = []
+  cardDialogDiagnostics.value = []
+
+  try {
+    const result = await reviewApi.previewNoteCards({
+      content: plan.cardParagraph,
+      noteId: notes.note?.id ?? null,
+    })
+    if (seq !== cardPreviewRequest || !cardDialogOpen.value || !cardSession) return
+    cardDialogCards.value = result.cards
+    cardDialogDiagnostics.value = result.diagnostics
+    cardPreviewedPlan = plan
+  } catch (error) {
+    if (seq !== cardPreviewRequest || !cardDialogOpen.value) return
+    cardDialogCards.value = []
+    cardDialogDiagnostics.value = []
+    cardPreviewedPlan = null
+    cardDialogError.value = parseReviewError(error).message
+  } finally {
+    if (seq === cardPreviewRequest) {
+      cardDialogLoading.value = false
+    }
+  }
+}
+
+function scheduleSelectionCardPreview(): void {
+  if (!cardDialogOpen.value || !cardSession) return
+
+  clearCardPreviewTimer()
+  cardPreviewRequest += 1
+  cardPreviewedPlan = null
+  cardDialogLoading.value = true
+  cardDialogError.value = ''
+  cardDialogCards.value = []
+  cardDialogDiagnostics.value = []
+
+  cardPreviewTimer = window.setTimeout(() => {
+    cardPreviewTimer = null
+    void runCardPreview()
+  }, 220)
+}
+
+function openSelectionCardPreview(
+  kind: ReviewCardTemplateKind,
+  content: string,
+  start: number,
+  end: number,
+  textarea: HTMLTextAreaElement | null,
+): void {
+  cardSession = {
+    pointId: notes.selectedPointId,
+    noteId: notes.note?.id ?? null,
+    baseContent: content,
+    selectionStart: start,
+    selectionEnd: end,
+    scrollTop: textarea?.scrollTop ?? 0,
+    previewScrollTop: previewRef.value?.scrollTop ?? 0,
+  }
+  cardDialogKind.value = kind
+  cardDialogFront.value = DEFAULT_SELECTION_CARD_FRONT
+  cardDialogCards.value = []
+  cardDialogDiagnostics.value = []
+  cardDialogError.value = ''
+  cardDialogLoading.value = false
+  cardPreviewedPlan = null
+  cardDialogOpen.value = true
+
+  if (kind === 'basic') {
+    scheduleSelectionCardPreview()
+  } else {
+    void runCardPreview()
+  }
+}
+
+function cancelSelectionCardDialog(): void {
+  if (!cardDialogOpen.value) return
+  const session = cardSession
+  clearSelectionCardDialogState()
+  if (session) restoreEditorView(session)
+}
+
+async function confirmSelectionCardInsert(): Promise<void> {
+  if (!cardDialogOpen.value || !cardSession || !cardPreviewedPlan) return
+  if (
+    !isSelectionCardPreviewConfirmable(
+      cardDialogCards.value.length,
+      cardDialogDiagnostics.value,
+    )
+  ) {
+    return
+  }
+
+  const session = cardSession
+  const plan = cardPreviewedPlan
+  const sameTarget =
+    session.pointId === notes.selectedPointId &&
+    session.noteId === (notes.note?.id ?? null)
+  if (!sameTarget || !canApplySelectionCardPlan(plan, notes.draft.content)) {
+    cardDialogError.value = '笔记内容在制卡期间已变化，请取消后重新选择文字制卡。'
+    cardDialogCards.value = []
+    cardDialogDiagnostics.value = []
+    cardPreviewedPlan = null
+    return
+  }
+
+  const undo: CardInsertionUndo = {
+    pointId: session.pointId,
+    noteId: session.noteId,
+    previousContent: session.baseContent,
+    appliedContent: plan.content,
+    cardCount: cardDialogCards.value.length,
+    selectionStart: session.selectionStart,
+    selectionEnd: session.selectionEnd,
+    scrollTop: session.scrollTop,
+    previewScrollTop: session.previewScrollTop,
+  }
+
+  if (workspace.editorMode === 'preview') {
+    workspace.setEditorMode('split')
+  }
+  notes.updateContent(plan.content)
+  clearSelectionCardDialogState()
+  cardUndo.value = undo
+  await nextTick()
+  restoreEditorView(undo)
+}
+
+function undoCardInsertion(): void {
+  const undo = cardUndo.value
+  if (!undo) return
+
+  if (
+    undo.pointId !== notes.selectedPointId ||
+    undo.noteId !== (notes.note?.id ?? null) ||
+    notes.draft.content !== undo.appliedContent
+  ) {
+    cardUndo.value = null
+    return
+  }
+
+  cardUndo.value = null
+  notes.updateContent(undo.previousContent)
+  restoreEditorView(undo)
+  notify('success', `已撤销插入 ${undo.cardCount} 张复习卡片`)
+}
+
 async function insertCardTemplate(kind: ReviewCardTemplateKind): Promise<void> {
-  if (!hasSelection.value || notes.isLoadingNote) return
+  if (!hasSelection.value || notes.isLoadingNote || notes.loadFailed) return
+  if (cardDialogOpen.value) return
+
+  const content = notes.draft.content
+  const textarea = textareaRef.value
+  const start = textarea?.selectionStart ?? content.length
+  const end = textarea?.selectionEnd ?? content.length
+
+  if (end > start) {
+    openSelectionCardPreview(kind, content, start, end, textarea)
+    return
+  }
 
   if (workspace.editorMode === 'preview') {
     workspace.setEditorMode('split')
     await nextTick()
   }
 
-  const content = notes.draft.content
-  const textarea = textareaRef.value
-  const result = insertReviewCardTemplate(
-    content,
-    textarea?.selectionStart ?? content.length,
-    textarea?.selectionEnd ?? content.length,
-    kind,
-  )
-
+  const result = insertReviewCardTemplate(content, start, end, kind)
   notes.updateContent(result.content)
   await nextTick()
 
@@ -420,6 +709,14 @@ async function confirmDelete(): Promise<void> {
         aria-label="返回原笔记"
       >
         <AppIcon name="undo" :size="16" />
+      </RouterLink>
+      <RouterLink
+        v-if="fromReview"
+        class="review-entry"
+        to="/review"
+      >
+        <AppIcon name="undo" :size="15" />
+        <span class="review-entry__label">返回复习</span>
       </RouterLink>
       <div class="note-toolbar__right">
         <SaveStatusIndicator
@@ -557,6 +854,23 @@ async function confirmDelete(): Promise<void> {
       </button>
     </div>
 
+    <div
+      v-if="cardUndo"
+      class="workspace-banner workspace-banner--success"
+      role="status"
+    >
+      <AppIcon name="sparkles" :size="14" />
+      <span class="workspace-banner__text">
+        已插入 {{ cardUndo.cardCount }} 张复习卡片
+      </span>
+      <button type="button" class="workspace-banner__action" @click="undoCardInsertion">
+        撤销
+      </button>
+      <button type="button" class="workspace-banner__close" @click="cardUndo = null">
+        关闭
+      </button>
+    </div>
+
     <div v-if="!hasSelection" class="workspace-empty">
       <div class="workspace-empty__icon">
         <AppIcon name="notes" :size="26" />
@@ -605,9 +919,9 @@ async function confirmDelete(): Promise<void> {
             <button
               type="button"
               class="template-button"
-              title="在光标处插入问答卡模板"
+              title="插入问答卡；有选区时以选区为答案并先预览"
               aria-label="插入问答卡模板"
-              :disabled="notes.isLoadingNote || notes.loadFailed"
+              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen"
               @click="insertCardTemplate('basic')"
             >
               <AppIcon name="plus" :size="12" />
@@ -616,9 +930,9 @@ async function confirmDelete(): Promise<void> {
             <button
               type="button"
               class="template-button"
-              title="在光标处插入挖空卡模板"
+              title="插入挖空卡；有选区时在副本中挖空并先预览"
               aria-label="插入挖空卡模板"
-              :disabled="notes.isLoadingNote || notes.loadFailed"
+              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen"
               @click="insertCardTemplate('cloze')"
             >
               <AppIcon name="plus" :size="12" />
@@ -676,6 +990,19 @@ async function confirmDelete(): Promise<void> {
       confirm-text="删除笔记"
       @cancel="cancelDeleteConfirm"
       @confirm="confirmDelete"
+    />
+
+    <SelectionCardPreviewDialog
+      v-model:front="cardDialogFront"
+      :open="cardDialogOpen"
+      :kind="cardDialogKind"
+      :cards="cardDialogCards"
+      :diagnostics="cardDialogDiagnostics"
+      :loading="cardDialogLoading"
+      :error="cardDialogError"
+      @cancel="cancelSelectionCardDialog"
+      @retry="runCardPreview"
+      @confirm="confirmSelectionCardInsert"
     />
   </section>
 </template>
@@ -799,6 +1126,7 @@ async function confirmDelete(): Promise<void> {
   color: var(--color-text-secondary);
   font-size: 11.5px;
   font-weight: 500;
+  text-decoration: none;
   white-space: nowrap;
   background: transparent;
   border: 1px solid var(--color-border);
@@ -872,6 +1200,18 @@ async function confirmDelete(): Promise<void> {
 
 .workspace-banner--success .workspace-banner__close {
   color: var(--color-success);
+}
+
+.workspace-banner__action {
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--color-success);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background: none;
+  border: none;
 }
 
 .note-toolbar .icon-button:disabled {

@@ -5,6 +5,7 @@ import { parseRagError, ragApi } from '@/services/rag'
 import type { BackendSettingsView, InferenceProvider } from '@/types/rag'
 import { isChatProviderEligible } from '@/utils/assistant'
 
+const emit = defineEmits<{ 'manage-cloud': [] }>()
 const loading = ref(true)
 const loadError = ref('')
 const error = ref('')
@@ -80,9 +81,9 @@ onMounted(() => {
     <div class="chat-model-settings__head">
       <div class="chat-model-settings__title">
         <div>
-          <h2>学习助手</h2>
+          <h2>AI 助手</h2>
           <p>
-            Ollama 在本机运行。使用云端模型需要先授权并开启云端对话。
+            Ollama 在本机运行，对话记录仅保存在本机。
           </p>
         </div>
       </div>
@@ -153,16 +154,16 @@ onMounted(() => {
         </div>
 
         <p v-if="eligibleProviders.length === 0" class="chat-model-empty">
-          尚未配置可用的对话模型。请先在下方完成本地 Ollama 或云端服务配置。
+          暂无可用模型。请先配置支持对话的 Ollama 或 OpenAI 兼容服务。
         </p>
 
-        <p class="chat-model-note">
-          <AppIcon name="alert" :size="13" />
-          <span>
-            Ollama 为本地模型；OpenAI 兼容模型属于云端能力，发送前会校验云端授权、云端能力启用开关与
-            API Key。对话记录仅保存在本地数据库。
-          </span>
-        </p>
+        <div class="chat-model-field">
+          <div class="chat-model-field__label">
+            <span>云端对话</span>
+            <small>使用 OpenAI 兼容服务需设置 API Key，并在智能检索中授权和开启云端服务。</small>
+          </div>
+          <button type="button" class="ghost-button" @click="emit('manage-cloud')">管理云端服务</button>
+        </div>
       </template>
     </div>
   </section>
@@ -178,7 +179,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 18px 22px 0;
+  padding: 18px 8px 0;
 }
 
 .chat-model-settings__title {
@@ -202,8 +203,8 @@ onMounted(() => {
 .chat-model-settings__body {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 16px 22px 20px;
+  gap: 18px;
+  padding: 18px 8px 20px;
 }
 
 .chat-model-alert,
@@ -329,22 +330,9 @@ onMounted(() => {
   border-radius: var(--radius-sm);
 }
 
-.chat-model-note {
-  display: flex;
-  gap: 6px;
-  align-items: flex-start;
-  margin: 0;
-  padding: 9px 11px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  line-height: 1.6;
-  background: var(--color-surface-soft);
-  border-radius: var(--radius-sm);
-}
-
-.chat-model-note svg {
-  flex: 0 0 auto;
-  margin-top: 1px;
+.chat-model-field + .chat-model-field {
+  padding-top: 18px;
+  border-top: 1px solid var(--color-border);
 }
 
 @container settings (max-width: 600px) {

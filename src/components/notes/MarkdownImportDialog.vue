@@ -20,7 +20,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: []
-  imported: [pointId: string, title: string]
+  imported: [pointId: string, title: string, noteId: string]
 }>()
 
 const courses = ref<Course[]>([])
@@ -194,7 +194,7 @@ async function submit(): Promise<void> {
       content: selected.content,
     })
 
-    emit('imported', saved.knowledge_point_id, saved.title)
+    emit('imported', saved.knowledge_point_id, saved.title, saved.id)
     emit('close')
   } catch (error) {
     errorMessage.value = errorText(error)

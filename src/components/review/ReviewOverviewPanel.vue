@@ -11,6 +11,7 @@ import {
   getTodayLimitMessages,
   resolveEmptyQueueReason,
   shouldAutoRefreshForNextDue,
+  summarizeReviewQueueBatch,
 } from '@/utils/review'
 
 const review = useReviewStore()
@@ -24,6 +25,9 @@ const overview = computed(() => review.overview)
 const today = computed(() => review.overview?.today ?? null)
 const totals = computed(() => review.overview?.totals ?? null)
 const hasQueueItems = computed(() => review.queue.length > 0)
+const queueBatch = computed(() =>
+  summarizeReviewQueueBatch(review.queue.length, review.queueCounts),
+)
 const isLoading = computed(() => review.isOverviewLoading && !overview.value)
 const isRefreshing = computed(() => review.isOverviewLoading || review.isQueueLoading)
 const nextDueAt = computed(() => review.nextDueAt ?? overview.value?.next_due_at ?? null)
@@ -159,7 +163,12 @@ function goToNotes(): void {
 
         <div v-else class="overview-queue__ready">
           <div>
-            <p class="overview-queue__title">待复习 {{ formatNumber(review.queue.length) }} 张</p>
+            <p class="overview-queue__title">
+              <template v-if="queueBatch.truncated">
+                本批 {{ formatNumber(queueBatch.batchCount) }} 张 · 今日可学 {{ formatNumber(queueBatch.totalLearnable) }} 张
+              </template>
+              <template v-else>待复习 {{ formatNumber(queueBatch.batchCount) }} 张</template>
+            </p>
             <p class="overview-queue__hint">
               到期学习 {{ formatNumber(today.due_learning) }} 张 · 到期复习 {{ formatNumber(today.due_review) }} 张
             </p>

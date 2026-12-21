@@ -5,6 +5,7 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import RowMenu from '@/components/common/RowMenu.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import MarkdownImportDialog from '@/components/notes/MarkdownImportDialog.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { exportNoteToMarkdown } from '@/services/markdownFiles'
 import { notesApi } from '@/services/notes'
 import { tagsApi } from '@/services/tags'
@@ -14,6 +15,7 @@ import { formatDateTime } from '@/utils/format'
 
 const route = useRoute()
 const router = useRouter()
+const noteNav = useNoteNavigation()
 
 const notes = ref<NoteSummary[]>([])
 const tags = ref<TagSummary[]>([])
@@ -190,7 +192,7 @@ function clearSearch(): void {
 }
 
 function openNote(note: NoteSummary): void {
-  void router.push({ name: 'notes', query: { point: note.knowledge_point_id, note: note.id } })
+  void noteNav.open(note.knowledge_point_id, note.id)
 }
 
 async function exportNote(note: NoteSummary): Promise<void> {
@@ -211,12 +213,12 @@ async function exportNote(note: NoteSummary): Promise<void> {
   }
 }
 
-async function onImported(pointId: string, title: string): Promise<void> {
+async function onImported(pointId: string, title: string, noteId: string): Promise<void> {
   importOpen.value = false
   notice.value = `已导入「${title}」`
 
   await load()
-  void router.push({ name: 'notes', query: { point: pointId } })
+  await noteNav.open(pointId, noteId)
 }
 
 onMounted(async () => {

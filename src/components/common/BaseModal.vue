@@ -53,7 +53,7 @@ watch(() => props.open, syncOpenState, { immediate: true })
 // 只有位于栈顶（最上层）的弹窗才响应 Esc，
 // 避免按一次 Esc 关掉所有弹窗、或关闭根本没打开的弹窗。
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || event.defaultPrevented) return
   if (openStack[openStack.length - 1] !== modalId) return
   emit('close')
 }

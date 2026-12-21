@@ -1,17 +1,33 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { dashboardApi } from '@/services/dashboard'
 import { useReviewStore } from '@/stores/review'
 import type { DashboardOverview, RecentNote } from '@/types'
 import { formatDateTime, formatNumber } from '@/utils/format'
+import { resolveHomeReviewSummary, shouldAutoRefreshForNextDue } from '@/utils/review'
 
 const review = useReviewStore()
+const noteNav = useNoteNavigation()
 const overview = ref<DashboardOverview | null>(null)
 const loading = ref(true)
 const error = ref('')
+const now = ref(Date.now())
+let clockTimer: number | null = null
+const attemptedAutoRefreshKeys = new Set<string>()
 const latest = computed(() => overview.value?.recent_notes[0])
 const recent = computed(() => overview.value?.recent_notes.slice(1, 6))
+const reviewSummary = computed(() =>
+  review.overview
+    ? resolveHomeReviewSummary({
+        today: review.overview.today,
+        totals: review.overview.totals,
+        next_due_at: review.overview.next_due_at,
+        now: now.value,
+      })
+    : null,
+)
 const date = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
 const stats = [
   ['课程', 'course_count', '/courses'],
@@ -21,8 +37,8 @@ const stats = [
   ['标签', 'tag_count', '/tags'],
 ] as const
 
-function noteLink(note: RecentNote) {
-  return { name: 'notes', query: { point: note.knowledge_point_id, note: note.id } }
+function openNote(note: RecentNote) {
+  void noteNav.open(note.knowledge_point_id, note.id)
 }
 
 async function loadOverview() {
@@ -37,7 +53,43 @@ async function loadOverview() {
   }
 }
 
-onMounted(loadOverview)
+watch(
+  [
+    () => reviewSummary.value?.nextDueAt ?? null,
+    () => reviewSummary.value?.nextResetAt ?? null,
+    () => now.value,
+  ],
+  () => {
+    const summary = reviewSummary.value
+    if (!summary || review.isOverviewLoading) return
+    const keys: string[] = []
+    if (summary.nextDueAt) keys.push(summary.nextDueAt)
+    if (summary.nextResetAt) keys.push(summary.nextResetAt)
+    const reached = keys.filter(
+      key =>
+        !attemptedAutoRefreshKeys.has(key) &&
+        shouldAutoRefreshForNextDue(key, now.value, null),
+    )
+    if (reached.length === 0) return
+    for (const key of reached) attemptedAutoRefreshKeys.add(key)
+    void review.loadOverview()
+  },
+)
+
+onMounted(() => {
+  void loadOverview()
+  void review.loadOverview()
+  clockTimer = window.setInterval(() => {
+    now.value = Date.now()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (clockTimer !== null) {
+    window.clearInterval(clockTimer)
+    clockTimer = null
+  }
+})
 </script>
 
 <template>
@@ -56,10 +108,14 @@ onMounted(loadOverview)
         <button class="ghost-button" @click="loadOverview">重试</button>
       </div>
       <template v-else-if="latest">
-        <RouterLink class="headline" :to="noteLink(latest)" :title="latest.title">{{ latest.title }}</RouterLink>
+        <button type="button" class="headline note-link" :title="latest.title" @click="openNote(latest)">
+          {{ latest.title }}
+        </button>
         <p class="path">{{ latest.course_name }} / {{ latest.knowledge_point_title }} · {{ formatDateTime(latest.updated_at) }}</p>
         <p v-if="latest.excerpt" class="excerpt">{{ latest.excerpt }}</p>
-        <RouterLink class="action" :to="noteLink(latest)">继续阅读 <AppIcon name="arrow-right" :size="16" /></RouterLink>
+        <button type="button" class="action note-link" @click="openNote(latest)">
+          继续阅读 <AppIcon name="arrow-right" :size="16" />
+        </button>
       </template>
       <template v-else-if="overview?.course_count">
         <h3>写下第一篇笔记</h3>
@@ -75,18 +131,42 @@ onMounted(loadOverview)
 
     <section class="review" :aria-busy="review.isOverviewLoading">
       <h2>今日复习</h2>
-      <p v-if="review.isOverviewLoading" role="status">正在读取复习进度…</p>
-      <div v-else-if="review.errorMessage || !review.overview" role="alert">
+      <p v-if="review.isOverviewLoading && !reviewSummary" role="status">正在读取复习进度…</p>
+      <div v-else-if="review.errorMessage || !reviewSummary" role="alert">
         无法获取复习进度
         <button class="ghost-button" @click="review.loadOverview()">重试</button>
       </div>
       <template v-else>
-        <div v-if="review.dueCount" class="due"><strong>{{ review.dueCount }}</strong> 张到期</div>
-        <p v-else-if="!review.overview.totals.active_cards">还没有复习卡片</p>
-        <h3 v-else class="done"><AppIcon name="check" :size="21" />今日复习已完成</h3>
-        <p v-if="review.dueCount">到期学习 {{ review.overview.today.due_learning }} · 到期复习 {{ review.overview.today.due_review }}</p>
-        <p v-if="review.overview.totals.active_cards" class="edited">今日已复习 {{ review.overview.today.review_done }} 张</p>
-        <RouterLink class="action" to="/review">{{ review.dueCount ? '去复习' : '查看复习计划' }}<AppIcon name="arrow-right" :size="16" /></RouterLink>
+        <div class="review-metrics">
+          <div class="review-metric">
+            <span>已到期</span>
+            <strong>{{ reviewSummary.dueCount }}<small> 张</small></strong>
+          </div>
+          <div class="review-metric">
+            <span>现在可学</span>
+            <strong>{{ reviewSummary.learnableCount }}<small> 张</small></strong>
+          </div>
+        </div>
+        <h3
+          class="review-headline"
+          :class="{
+            'review-headline--warning': reviewSummary.state === 'limit_reached',
+            'review-headline--done': reviewSummary.state === 'no_due',
+          }"
+        >
+          {{ reviewSummary.headline }}
+        </h3>
+        <p v-if="reviewSummary.hint" class="review-hint">{{ reviewSummary.hint }}</p>
+        <p class="edited">
+          到期学习 {{ reviewSummary.dueLearning }} · 到期复习 {{ reviewSummary.dueReview }} ·
+          今日可复习 {{ reviewSummary.reviewableReview }} · 新卡可学 {{ reviewSummary.newAvailable }}
+        </p>
+        <p v-if="review.overview?.totals.active_cards" class="edited">
+          今日已复习 {{ review.overview.today.review_done }} 张
+        </p>
+        <RouterLink class="action" :to="reviewSummary.actionTo">
+          {{ reviewSummary.actionLabel }}<AppIcon name="arrow-right" :size="16" />
+        </RouterLink>
       </template>
     </section>
 
@@ -96,12 +176,12 @@ onMounted(loadOverview)
           <h2>最近编辑</h2>
           <RouterLink class="action" to="/note-library">查看全部 <AppIcon name="chevron-right" :size="14" /></RouterLink>
         </header>
-        <RouterLink v-for="note in recent" :key="note.id" class="entry" :to="noteLink(note)">
+        <button v-for="note in recent" :key="note.id" type="button" class="entry note-link" @click="openNote(note)">
           <AppIcon name="notes" :size="18" />
           <strong>{{ note.title }}</strong>
           <span class="path">{{ note.course_name }} / {{ note.knowledge_point_title }}</span>
           <time>{{ formatDateTime(note.updated_at) }}</time>
-        </RouterLink>
+        </button>
         <p v-if="!recent?.length">其他最近编辑的笔记会显示在这里。</p>
       </section>
       <nav v-if="overview.course_count || overview.tag_count" class="summary" aria-label="知识库概览">
@@ -127,7 +207,15 @@ onMounted(loadOverview)
 .review { grid-area: review; }
 .recent { grid-area: recent; }
 .summary { grid-area: summary; }
-.row, h1, .action, .done, .summary a { display: flex; align-items: center; gap: 8px; }
+.row, h1, .action, .summary a { display: flex; align-items: center; gap: 8px; }
+.note-link {
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+.note-link:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 3px; border-radius: 4px; }
 .row, .summary a { justify-content: space-between; }
 h1 { font-size: var(--font-page); gap: 14px; }
 h1 span, .edited, time, .path { font-size: 13px; color: var(--color-text-muted); font-weight: 400; }
@@ -167,8 +255,19 @@ h3 { font-size: 19px; }
 .resume .primary-button { margin-top: 12px; }
 .resume .action, .review .action { margin-top: auto; padding-top: 14px; }
 p, .entry, .summary a { color: var(--color-text-secondary); }
-.due strong { font-size: 32px; line-height: 1.25; margin-right: 4px; color: var(--color-accent-strong); }
-.done { color: var(--color-success); }
+.review-metrics { display: flex; gap: 24px; margin: 4px 0 6px; }
+.review-metric { display: flex; flex-direction: column; gap: 2px; }
+.review-metric span, .review-hint { font-size: 12px; color: var(--color-text-muted); }
+.review-metric strong {
+  font-size: 30px;
+  line-height: 1.2;
+  color: var(--color-accent-strong);
+  font-variant-numeric: tabular-nums;
+}
+.review-metric small { font-size: 12px; font-weight: 400; color: var(--color-text-muted); }
+.review-headline { font-size: 18px; line-height: 1.45; }
+.review-headline--warning { color: var(--color-warning, var(--color-text)); }
+.review-headline--done { color: var(--color-success); }
 [role=alert] { display: grid; gap: 10px; color: var(--color-danger); }
 .summary strong { color: var(--color-text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .recent .row, .summary h2 { padding-bottom: 14px; }
@@ -192,12 +291,13 @@ p, .entry, .summary a { color: var(--color-text-secondary); }
     grid-template-areas: "title" "resume" "review" "recent" "summary";
     gap: 16px;
   }
-  .review { flex-flow: row wrap; align-items: center; gap: 6px 16px; padding: 12px 0; border-block: 1px solid var(--color-border); }
+  .review { align-items: flex-start; gap: 8px; padding: 12px 0; border-block: 1px solid var(--color-border); }
   .review h2 { margin: 0; }
+  .review-metrics { margin: 0; }
   .review p { font-size: 13px; }
   .review .edited { display: none; }
-  .review .action { margin: 0 0 0 auto; padding: 0; }
-  .due strong { font-size: 22px; }
+  .review .action { margin: 0; padding: 0; }
+  .review-metric strong { font-size: 22px; }
   .summary { display: flex; flex-wrap: wrap; gap: 12px; }
   .summary a { min-height: 32px; border: none; }
   .summary h2 { width: 100%; padding: 0; }

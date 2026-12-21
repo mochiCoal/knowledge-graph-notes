@@ -321,7 +321,8 @@ fn resolve_point_note(
     note_id: Option<&str>,
 ) -> Result<Option<Note>, String> {
     if let Some(id) = note_id {
-        let note = load_note(conn, id)?;
+        let note = find_note(conn, id)?
+            .ok_or_else(|| "来源笔记已失效或已被删除，请刷新后重试".to_string())?;
         if note.knowledge_point_id != knowledge_point_id {
             return Err("笔记与知识点不匹配，请刷新后重试".into());
         }
@@ -590,8 +591,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(exact.id, "n1");
-        assert!(resolve_point_note(&conn, "kp1", Some("n2")).is_err());
-        assert!(resolve_point_note(&conn, "kp1", Some("missing")).is_err());
+        assert_eq!(
+            resolve_point_note(&conn, "kp1", Some("n2")).unwrap_err(),
+            "笔记与知识点不匹配，请刷新后重试"
+        );
+        assert_eq!(
+            resolve_point_note(&conn, "kp1", Some("missing")).unwrap_err(),
+            "来源笔记已失效或已被删除，请刷新后重试"
+        );
     }
 
     fn seed(conn: &Connection) {

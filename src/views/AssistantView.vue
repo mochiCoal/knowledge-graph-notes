@@ -8,6 +8,7 @@ import AssistantComposer from '@/components/assistant/AssistantComposer.vue'
 import AssistantConversationList from '@/components/assistant/AssistantConversationList.vue'
 import AssistantMessageList from '@/components/assistant/AssistantMessageList.vue'
 import AssistantTopBar from '@/components/assistant/AssistantTopBar.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { useAssistantStore } from '@/stores/assistant'
 import type { ChatConversationSummary, ChatMode, ChatSource } from '@/types/assistant'
@@ -17,6 +18,7 @@ import { resolveSourceNavigation } from '@/utils/assistantCitations'
 const route = useRoute()
 const router = useRouter()
 const assistant = useAssistantStore()
+const noteNav = useNoteNavigation()
 
 const topic = ref('')
 watch(
@@ -103,8 +105,8 @@ async function consumeRouteQuery() {
   }
 }
 
-function goSettings() {
-  void router.push({ path: '/settings', query: { section: 'intelligence' } })
+function goSettings(section: 'assistant' | 'intelligence') {
+  void router.push({ path: '/settings', query: { section } })
 }
 
 function retryList() {
@@ -166,6 +168,11 @@ function handleRetry(messageId: string) {
 }
 
 function handleSourceNavigate(source: ChatSource) {
+  const pointId = source.knowledge_point_id?.trim() ?? ''
+  if (pointId) {
+    void noteNav.open(pointId, source.note_id?.trim() || undefined)
+    return
+  }
   const target = resolveSourceNavigation(source)
   if (target) void router.push(target)
 }
@@ -296,7 +303,7 @@ watch(
             <strong>尚未配置对话模型</strong>
             <p>可选本地 Ollama 或兼容 OpenAI 的服务。</p>
           </div>
-          <button class="primary-button assistant-guide__btn" type="button" @click="goSettings">
+          <button class="primary-button assistant-guide__btn" type="button" @click="goSettings('assistant')">
             前往设置
           </button>
         </div>
@@ -314,7 +321,7 @@ watch(
         <div v-if="cloudGateVisible && assistant.cloudGate" class="assistant-banner assistant-banner--warning" role="status">
           <AppIcon name="alert" :size="15" />
           <span class="assistant-banner__text">{{ assistant.cloudGate.message }}</span>
-          <button class="ghost-button assistant-banner__btn" type="button" @click="goSettings">
+          <button class="ghost-button assistant-banner__btn" type="button" @click="goSettings('intelligence')">
             前往设置
           </button>
         </div>

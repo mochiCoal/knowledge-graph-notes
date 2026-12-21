@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import AppHeader from './AppHeader.vue'
 import AppSidebar from './AppSidebar.vue'
 import GlobalSearchPalette from '@/components/search/GlobalSearchPalette.vue'
+import NoteNavigationHost from '@/components/notes/NoteNavigationHost.vue'
 import { useAppStore } from '@/stores/app'
 
 const route = useRoute()
@@ -78,6 +79,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleGlobalKeydow
     </div>
 
     <GlobalSearchPalette :open="appStore.searchOpen" @close="appStore.closeSearch()" />
+    <NoteNavigationHost />
   </div>
 </template>
 

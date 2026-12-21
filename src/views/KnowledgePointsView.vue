@@ -7,6 +7,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import KnowledgePointDetailPanel from '@/components/knowledge/KnowledgePointDetailPanel.vue'
 import KnowledgePointFormDialog from '@/components/knowledge/KnowledgePointFormDialog.vue'
 import KnowledgePointTree from '@/components/knowledge/KnowledgePointTree.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { reviewApi } from '@/services/review'
 import { useKnowledgePointsStore } from '@/stores/knowledgePoints'
@@ -20,6 +21,7 @@ const props = defineProps<{
 
 const route = useRoute()
 const router = useRouter()
+const noteNav = useNoteNavigation()
 const store = useKnowledgePointsStore()
 
 const formOpen = ref(false)
@@ -273,7 +275,7 @@ function retryDetail(): void {
 }
 
 function openNote(pointId: string, noteId?: string): void {
-  void router.push({ name: 'notes', query: { point: pointId, note: noteId } })
+  void noteNav.open(pointId, noteId)
 }
 
 function openRelations(pointId: string): void {

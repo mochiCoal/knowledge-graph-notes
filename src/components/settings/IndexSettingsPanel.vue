@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import AppIcon from '@/components/common/AppIcon.vue'
+import BaseModal from '@/components/common/BaseModal.vue'
+import RowMenu from '@/components/common/RowMenu.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import CloudConsentDialog from '@/components/settings/CloudConsentDialog.vue'
 import CloudProfileFormDialog from '@/components/settings/CloudProfileFormDialog.vue'
@@ -18,7 +20,6 @@ import type {
   IndexBuildMode,
   IndexBuildTask,
   IndexFinishedEvent,
-  IndexStatusView,
   IndexTaskProgress,
   InferenceProvider,
   RetrievalRouting,
@@ -43,13 +44,11 @@ import {
 } from '@/utils/ragIndex'
 import {
   CLOUD_FULLTEXT_NOTICE,
-  CLOUD_LOCAL_SUMMARY_COPY,
   CLOUD_NO_AUTO_UPLOAD_COPY,
   RETRIEVAL_ROUTING_OPTIONS,
   REVOKE_CONSENT_MESSAGE,
   ROUTING_SCOPE_NOTE,
   SCOPE_ALL_SUMMARY,
-  SHAPE_A_CLOUD_DISABLED_HINT,
   buildManualRefreshConfirmMessage,
   formatCloudPreviewLines,
   getCloudBindingAvailability,
@@ -64,6 +63,7 @@ import {
   getRequestGateMessage,
   getRoutingDisabledReason,
   getRoutingLabel,
+  getRoutingDescription,
   isCloudProfile,
   isRoutingSelectable,
   listProgressEntries,
@@ -113,7 +113,6 @@ const errorMessage = ref('')
 const errorCode = ref<string | null>(null)
 const noticeMessage = ref('')
 const settings = ref<BackendSettingsView | null>(null)
-const indexStatus = ref<IndexStatusView | null>(null)
 const profiles = ref<EmbeddingProfileView[]>([])
 const providers = ref<InferenceProvider[]>([])
 const courses = ref<Course[]>([])
@@ -125,15 +124,21 @@ const busyActionKey = ref<string | null>(null)
 const confirmState = ref<ConfirmState | null>(null)
 const formOpen = ref(false)
 const editingProfile = ref<EmbeddingProfileView | null>(null)
-const selectedBackend = ref<'local' | 'cloud'>('local')
 
-type SettingsGroup = 'local' | 'cloud' | 'privacy'
-const activeGroup = ref<SettingsGroup>('local')
-const groupTabs: Array<{ value: SettingsGroup; label: string }> = [
-  { value: 'local', label: '本地索引' },
-  { value: 'cloud', label: '云端与融合' },
-  { value: 'privacy', label: '隐私与授权' },
-]
+const managerTitles = {
+  local: '管理本地索引',
+  cloud: '管理云端服务',
+  privacy: '隐私与数据范围',
+}
+const manager = ref<keyof typeof managerTitles | null>(null)
+const rowMenu = ref<InstanceType<typeof RowMenu> | null>(null)
+
+function openCloudManager() {
+  manager.value = 'cloud'
+}
+
+defineExpose({ openCloudManager })
+
 const providerFormOpen = ref(false)
 const editingProvider = ref<InferenceProvider | null>(null)
 const cloudProfileFormOpen = ref(false)
@@ -211,14 +216,51 @@ const previewTargetProfile = computed(
 const previewLines = computed(() =>
   cloudPreview.value ? formatCloudPreviewLines(cloudPreview.value) : null,
 )
-const boundPreview = computed(() => {
-  const bound = boundCloudProfile.value
-  if (!bound) return null
-  const preview = cloudPreview.value
-  if (!preview) return null
-  if (!preview.profile_id || preview.profile_id === bound.id) return preview
-  return null
+
+const cloudReady = computed(() => cloudConsent.value && cloudEnabled.value)
+const setupProvider = computed(() =>
+  cloudProviders.value.find((provider) => provider.has_api_key) ?? cloudProviders.value[0],
+)
+const cloudPresentation = computed(() =>
+  getIndexStatusPresentation(boundCloudProfile.value?.status ?? 'absent'),
+)
+const routingHint = computed(() => {
+  if (!settings.value) return ''
+  if (!cloudReady.value) return '在本机检索。开启云端服务后可选择其他方式。'
+  if (!boundCloudProfile.value) return '当前仅在本机检索。绑定云端索引后即可使用云端结果。'
+  return getRoutingDescription(settings.value.retrieval.routing)
 })
+
+function onCloudSwitch() {
+  if (cloudEnabled.value) return toggleCloudEnabled(false)
+  if (!cloudConsent.value && !setupProvider.value?.has_api_key) return openCloudManager()
+  return enableCloud()
+}
+
+function showLocalActions(event: MouseEvent, profile: EmbeddingProfileView) {
+  rowMenu.value?.open(event, [
+    { label: '编辑配置', icon: 'pencil', disabled: !!editTitle(profile), run: () => openEdit(profile) },
+    { label: '删除配置', icon: 'trash', danger: true, disabled: !!deleteTitle(profile), run: () => requestDeleteLocal(profile) },
+  ])
+}
+
+function showCloudActions(event: MouseEvent, profile: EmbeddingProfileView) {
+  rowMenu.value?.open(event, [
+    { label: '编辑范围与标签', icon: 'pencil', disabled: isProfileRunning(profile.id), run: () => openEditCloudProfile(profile) },
+    ...(profile.is_cloud_bound ? [{
+      label: '解绑索引', icon: 'link' as const, disabled: isProfileRunning(profile.id), run: requestUnbindCloud,
+    }] : []),
+    { label: '删除配置', icon: 'trash', danger: true, disabled: !cloudDeleteAvailability(profile).allowed, run: () => requestDeleteCloud(profile) },
+  ])
+}
+
+function showProviderActions(event: MouseEvent, provider: InferenceProvider) {
+  rowMenu.value?.open(event, [
+    { label: '清除 API Key', icon: 'x', disabled: !provider.has_api_key, danger: true, run: () => requestClearProviderKey(provider) },
+    { label: '删除服务', icon: 'trash', danger: true, run: () => requestDeleteProvider(provider) },
+  ])
+}
+
 
 const progressEntries = computed(() => listProgressEntries(progressMap.value))
 const localProgressEntries = computed(() => {
@@ -230,44 +272,6 @@ const hasLocalRunningTask = computed(
     localProgressEntries.value.length > 0 ||
     localProfiles.value.some((profile) => profile.status === 'building'),
 )
-const hasCloudRunningTask = computed(
-  () =>
-    cloudProfiles.value.some((profile) => profile.status === 'building') ||
-    progressEntries.value.some((entry) =>
-      cloudProfiles.value.some((profile) => profile.id === entry.profile_id),
-    ),
-)
-const groupBadges = computed<
-  Record<SettingsGroup, { text: string; tone: 'accent' | 'warning' } | null>
->(() => ({
-  local: hasLocalRunningTask.value ? { text: '构建中', tone: 'accent' } : null,
-  cloud: hasCloudRunningTask.value ? { text: '构建中', tone: 'accent' } : null,
-  privacy: !cloudConsent.value ? { text: '未授权', tone: 'warning' } : null,
-}))
-
-watch(errorCode, (code) => {
-  if (code === 'CONSENT_REQUIRED' || code === 'CLOUD_NOT_ENABLED') {
-    activeGroup.value = 'privacy'
-  }
-})
-
-function onGroupKeydown(event: KeyboardEvent): void {
-  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End']
-  if (!keys.includes(event.key)) return
-  event.preventDefault()
-  const index = groupTabs.findIndex((tab) => tab.value === activeGroup.value)
-  let next = index
-  if (event.key === 'ArrowLeft') next = (index + groupTabs.length - 1) % groupTabs.length
-  if (event.key === 'ArrowRight') next = (index + 1) % groupTabs.length
-  if (event.key === 'Home') next = 0
-  if (event.key === 'End') next = groupTabs.length - 1
-  activeGroup.value = groupTabs[next].value
-  const buttons = (event.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>(
-    '[role="tab"]',
-  )
-  buttons[next]?.focus()
-}
-
 const defaultChunkSize = computed(() => settings.value?.embedding.chunk_size ?? 400)
 const defaultChunkOverlap = computed(() => settings.value?.embedding.chunk_overlap ?? 50)
 const errorGuidance = computed(() => getRagErrorGuidance(errorCode.value))
@@ -295,7 +299,7 @@ const confirmTitle = computed(() => {
     case 'revokeConsent':
       return '撤销云端授权'
     case 'manualRefresh':
-      return '手动刷新云端索引'
+      return state.mode === 'incremental' ? '刷新云端索引' : formatBuildMode(state.mode) + '云端索引'
     case 'deleteProvider':
       return '删除云端服务提供方'
     case 'clearProviderKey':
@@ -429,7 +433,6 @@ async function loadIndexData(options: { silent?: boolean } = {}): Promise<void> 
     providers.value = providerList
     courses.value = courseList
     tags.value = tagList
-    indexStatus.value = settingsView.index_status
 
     const activeTasks: IndexBuildTask[] = []
     if (settingsView.index_status.active_task?.status === 'running') {
@@ -910,59 +913,30 @@ function cloudDeleteAvailability(profile: EmbeddingProfileView) {
   return getCloudDeleteAvailability(profile, isProfileRunning(profile.id))
 }
 
-async function handleCloudFullBuild(profile: EmbeddingProfileView): Promise<void> {
-  if (isBusy.value) return
-  const availability = cloudFullBuildAvailability(profile)
-  if (!availability.allowed) {
-    errorMessage.value = availability.reason
-    return
-  }
-  await runAction(`cloud-rebuild:${profile.id}`, async () => {
-    await ragApi.startIndexBuild(profile.id, 'full', {
-      activateOnSuccess: false,
-      fullScan: false,
-    })
-    noticeMessage.value = `已开始全量构建云端配置「${profile.label}」`
-    await loadIndexData({ silent: true })
-  })
-}
 
-async function handleCloudResume(profile: EmbeddingProfileView): Promise<void> {
+async function requestCloudBuild(profile: EmbeddingProfileView, action: 'refresh' | 'full' | 'resume') {
   if (isBusy.value) return
-  const availability = cloudResumeAvailability(profile)
+  const availability = action === 'refresh'
+    ? manualRefreshAvailability(profile)
+    : action === 'full' ? cloudFullBuildAvailability(profile) : cloudResumeAvailability(profile)
   if (!availability.allowed) {
     errorMessage.value = availability.reason
     return
   }
-  await runAction(`cloud-resume:${profile.id}`, async () => {
-    await ragApi.startIndexBuild(profile.id, 'resume', {
-      activateOnSuccess: false,
-      fullScan: false,
-    })
-    noticeMessage.value = `已开始继续构建云端配置「${profile.label}」`
-    await loadIndexData({ silent: true })
+  const plan = action === 'refresh'
+    ? resolveCloudManualRefreshPlan(profile)
+    : { mode: action, fullScan: false }
+  await runAction('preview-refresh', async () => {
+    const preview = await ragApi.previewCloudScope(profile.id)
+    confirmState.value = {
+      kind: 'manualRefresh',
+      profileId: profile.id,
+      label: profile.label,
+      mode: plan.mode,
+      fullScan: plan.fullScan,
+      message: buildManualRefreshConfirmMessage(profile.label, preview, plan.mode, providerLabelFor(profile)),
+    }
   })
-}
-
-async function requestManualRefresh(profile: EmbeddingProfileView): Promise<void> {
-  if (isBusy.value) return
-  const availability = manualRefreshAvailability(profile)
-  if (!availability.allowed) {
-    errorMessage.value = availability.reason
-    return
-  }
-  if (!cloudPreview.value || cloudPreview.value.profile_id !== profile.id) {
-    await loadPreviewFor(profile.id)
-  }
-  const plan = resolveCloudManualRefreshPlan(profile)
-  confirmState.value = {
-    kind: 'manualRefresh',
-    profileId: profile.id,
-    label: profile.label,
-    mode: plan.mode,
-    fullScan: plan.fullScan,
-    message: buildManualRefreshConfirmMessage(profile.label, cloudPreview.value),
-  }
 }
 
 function requestDeleteCloud(profile: EmbeddingProfileView): void {
@@ -992,7 +966,7 @@ async function handleRoutingChange(routing: RetrievalRouting): Promise<void> {
   }
   await runAction('routing', async () => {
     await ragApi.updateBackendSettings({ retrieval: { routing } })
-    noticeMessage.value = `检索路由已切换为「${getRoutingLabel(routing)}」；${ROUTING_SCOPE_NOTE}`
+    noticeMessage.value = `检索方式已切换为「${getRoutingLabel(routing)}」；${ROUTING_SCOPE_NOTE}`
     await loadIndexData({ silent: true })
   })
 }
@@ -1003,7 +977,7 @@ async function openConsentDialog(): Promise<void> {
   const candidate = bound ?? cloudProfiles.value[0] ?? null
   const provider = candidate
     ? providers.value.find((item) => item.id === candidate.provider_id) ?? null
-    : (cloudProviders.value[0] ?? null)
+    : (setupProvider.value ?? null)
   consentContext.value = {
     providerLabel: provider?.label ?? '未配置云端服务提供方',
     baseUrl: provider?.base_url ?? '',
@@ -1068,24 +1042,12 @@ async function confirmConsent(): Promise<void> {
 }
 
 async function enableCloud(): Promise<void> {
-  if (!cloudConsent.value) {
-    await openConsentDialog()
-    return
-  }
-  await runAction('cloud-enable', async () => {
-    await ragApi.updateBackendSettings({ chat: { cloud_enabled: true } })
-    noticeMessage.value = '云端能力已启用'
-    await loadIndexData({ silent: true })
-  })
+  if (!cloudConsent.value) return openConsentDialog()
+  await toggleCloudEnabled(true)
 }
 
 async function toggleCloudEnabled(next: boolean): Promise<void> {
   if (isBusy.value) return
-  if (next && !cloudConsent.value) {
-    errorMessage.value = '请先完成云端授权后再启用云端能力'
-    await openConsentDialog()
-    return
-  }
   const ok = await runAction('cloud-toggle', async () => {
     await ragApi.updateBackendSettings({ chat: { cloud_enabled: next } })
     noticeMessage.value = next
@@ -1094,11 +1056,6 @@ async function toggleCloudEnabled(next: boolean): Promise<void> {
     await loadIndexData({ silent: true })
   })
   if (!ok) await loadIndexData({ silent: true })
-}
-
-async function onCloudSwitchChange(event: Event): Promise<void> {
-  const checked = (event.target as HTMLInputElement).checked
-  await toggleCloudEnabled(checked)
 }
 
 function requestRevokeConsent(): void {
@@ -1271,17 +1228,6 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="index-settings">
-    <div class="index-settings__head">
-      <div class="index-settings__title">
-        <div>
-          <h2>检索索引</h2>
-          <p>
-            默认在本机检索。启用云端检索前，请先确认允许发送的内容。
-          </p>
-        </div>
-      </div>
-    </div>
-
     <div class="index-body">
       <div v-if="errorMessage" class="alert-bar" role="alert">
         <AppIcon name="alert" :size="16" />
@@ -1329,12 +1275,7 @@ onBeforeUnmount(() => {
 
       <template v-else-if="settings">
         <section v-if="progressEntries.length > 0" class="progress-section" aria-live="polite">
-          <div class="section-heading">
-            <div>
-              <h3>索引构建进度</h3>
-              <p>本地与云端任务按任务标识分别展示，可同时构建并分别取消。</p>
-            </div>
-          </div>
+          <h3>索引构建进度</h3>
           <div class="progress-list">
             <article
               v-for="entry in progressEntries"
@@ -1390,908 +1331,549 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <div
-          class="index-tabs"
-          role="tablist"
-          aria-label="检索索引设置分组"
-          @keydown="onGroupKeydown"
-        >
-          <button
-            v-for="tab in groupTabs"
-            :key="tab.value"
-            type="button"
-            class="index-tab"
-            :class="{ 'is-active': activeGroup === tab.value }"
-            role="tab"
-            :aria-selected="activeGroup === tab.value"
-            :tabindex="activeGroup === tab.value ? 0 : -1"
-            @click="activeGroup = tab.value"
-          >
-            <span class="index-tab__label">{{ tab.label }}</span>
-            <span
-              v-if="groupBadges[tab.value]"
-              class="index-tab__badge"
-              :class="`index-tab__badge--${groupBadges[tab.value]?.tone}`"
-            >
-              {{ groupBadges[tab.value]?.text }}
-            </span>
-          </button>
-        </div>
-
-        <div
-          class="index-group"
-          :class="{ 'is-hidden': activeGroup !== 'local' }"
-          role="tabpanel"
-          aria-label="本地索引"
-        >
-        <!-- 形态 A -->
-        <section class="index-subsection shape-section">
-          <div class="section-heading">
-            <div>
-              <h3>单活索引（形态 A）</h3>
-              <p>本地常驻索引；切换或重建期间旧索引继续可用，完成后自动切换。</p>
-            </div>
-            <span class="shape-badge">形态 A</span>
-          </div>
-
-          <div v-if="activeProfile" class="current-card">
-            <div class="current-card__top">
-              <div class="current-card__name">
-                <strong>{{ activeProfile.label }}</strong>
-                <span class="status-badge" :class="`status-badge--${activePresentation.tone}`">
-                  {{ activePresentation.label }}
-                </span>
-                <span class="current-tag">当前生效</span>
-              </div>
-              <span class="current-card__model">
-                {{ activeProfile.model }} · {{ activeProfile.dim }} 维
-              </span>
-            </div>
-
-            <dl class="current-facts">
-              <div>
-                <dt>文本块</dt>
-                <dd>{{ formatNumber(activeProfile.chunk_count) }}</dd>
-              </div>
-              <div>
-                <dt>最近索引</dt>
-                <dd>{{ formatLastIndexedAt(activeProfile.last_indexed_at) }}</dd>
-              </div>
-              <div>
-                <dt>分块参数</dt>
-                <dd>{{ activeProfile.chunk_size }} / {{ activeProfile.chunk_overlap }}</dd>
-              </div>
-            </dl>
-
-            <p
-              v-if="activeHint"
-              class="state-hint"
-              :class="`state-hint--${activePresentation.tone}`"
-            >
-              {{ activeHint }}
-            </p>
-            <p v-if="activeProfile.last_error" class="state-hint state-hint--danger">
-              {{ formatBackendError(activeProfile.last_error) }}
-            </p>
-          </div>
-
-          <div v-else class="current-empty">
-            <div>
-              <strong>尚未建立本地常驻索引</strong>
-              <p>新建本地索引配置并完成首次构建后，即可在本地检索笔记与知识点。</p>
-            </div>
-            <button type="button" class="primary-button" :disabled="isBusy" @click="openCreate">
-              <AppIcon name="plus" :size="15" />
-              新建本地索引配置
-            </button>
-          </div>
-
-          <div class="index-subsection nested-subsection">
-            <h3>索引后端</h3>
-            <div class="backend-grid" role="radiogroup" aria-label="索引后端">
-              <button
-                type="button"
-                class="backend-option"
-                :class="{ 'is-selected': selectedBackend === 'local' }"
-                role="radio"
-                :aria-checked="selectedBackend === 'local'"
-                @click="selectedBackend = 'local'"
-              >
-                <span class="backend-option__head">
-                  <strong>本地</strong>
-                  <span class="backend-option__badge">已选中</span>
-                </span>
-                <small>使用本地 ONNX 模型生成向量，笔记内容不会离开本机。</small>
-              </button>
-              <button
-                type="button"
-                class="backend-option is-disabled"
-                role="radio"
-                aria-checked="false"
-                aria-disabled="true"
-                disabled
-              >
-                <span class="backend-option__head">
-                  <strong>云端</strong>
-                  <span class="backend-option__badge">不在本期</span>
-                </span>
-                <small>{{ SHAPE_A_CLOUD_DISABLED_HINT }}</small>
-              </button>
-            </div>
-          </div>
-
-          <div class="index-subsection nested-subsection">
-            <div class="subsection-head">
-              <div>
-                <h3>本地索引配置</h3>
-                <p>切换嵌入模型需要重建索引；构建完成前旧索引保持可查询。</p>
-              </div>
-              <button type="button" class="ghost-button" :disabled="isBusy" @click="openCreate">
-                <AppIcon name="plus" :size="14" />
-                新建本地配置
-              </button>
-            </div>
-
-            <div v-if="localProfiles.length === 0" class="empty-panel index-empty">
-              <p>还没有本地索引配置</p>
-              <span>创建第一个本地索引配置后，它会显示在这里。</span>
-            </div>
-
-            <div v-else class="profile-list">
-              <article
-                v-for="profile in localProfiles"
-                :key="profile.id"
-                class="profile-item"
-                :class="{ 'is-active': profile.is_active }"
-              >
-                <div class="profile-item__top">
-                  <div class="profile-item__title">
-                    <strong>{{ profile.label }}</strong>
-                    <span
-                      class="status-badge"
-                      :class="`status-badge--${getIndexStatusPresentation(profile.status).tone}`"
-                    >
-                      {{ getIndexStatusPresentation(profile.status).label }}
-                    </span>
-                    <span v-if="profile.is_active" class="current-tag">当前生效</span>
-                  </div>
-                  <div class="profile-item__meta">
-                    {{ profile.model }} · {{ profile.dim }} 维 · 分块 {{ profile.chunk_size }} /
-                    {{ profile.chunk_overlap }}
-                  </div>
-                </div>
-
-                <div class="profile-item__stats">
-                  <span>文本块 <strong>{{ formatNumber(profile.chunk_count) }}</strong></span>
-                  <span>最近索引 <strong>{{ formatLastIndexedAt(profile.last_indexed_at) }}</strong></span>
-                </div>
-
-                <p
-                  v-if="getProfileStatusHint(profile)"
-                  class="state-hint"
-                  :class="`state-hint--${getIndexStatusPresentation(profile.status).tone}`"
-                >
-                  {{ getProfileStatusHint(profile) }}
-                </p>
-                <p v-if="profile.last_error" class="state-hint state-hint--danger">
-                  {{ formatBackendError(profile.last_error) }}
-                </p>
-
-                <div class="profile-item__actions">
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isSwitchDisabled(profile)"
-                    :title="switchTitle(profile)"
-                    @click="handleSwitch(profile)"
-                  >
-                    {{ switchButtonLabel(profile) }}
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="
-                      isBusy || !getRebuildAvailability(profile, hasLocalRunningTask).allowed
-                    "
-                    :title="rebuildTitle(profile)"
-                    @click="handleRebuild(profile)"
-                  >
-                    {{ busyActionKey === `rebuild:${profile.id}` ? '启动中…' : '重建' }}
-                  </button>
-                  <button
-                    v-if="profile.resumable"
-                    type="button"
-                    class="ghost-button"
-                    :disabled="
-                      isBusy || !getResumeAvailability(profile, hasLocalRunningTask).allowed
-                    "
-                    :title="resumeTitle(profile)"
-                    @click="handleResume(profile)"
-                  >
-                    {{ busyActionKey === `resume:${profile.id}` ? '启动中…' : '继续构建' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy || !getEditAvailability(profile, hasLocalRunningTask).allowed"
-                    :title="editTitle(profile)"
-                    @click="openEdit(profile)"
-                  >
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost-button profile-delete"
-                    :disabled="
-                      isBusy || !getDeleteAvailability(profile, hasLocalRunningTask).allowed
-                    "
-                    :title="deleteTitle(profile)"
-                    @click="requestDeleteLocal(profile)"
-                  >
-                    删除
-                  </button>
-                </div>
-              </article>
-            </div>
-          </div>
-        </section>
-        </div>
-
-        <div
-          class="index-group"
-          :class="{ 'is-hidden': activeGroup !== 'cloud' }"
-          role="tabpanel"
-          aria-label="云端与融合"
-        >
-        <!-- 形态 B -->
-        <section class="index-subsection shape-section shape-section--split">
-          <div class="section-heading">
-            <div>
-              <h3>双索引与融合（形态 B）</h3>
-              <p>本地常驻索引与云端索引并行；检索按所选路由合并两路结果。</p>
-            </div>
-            <span class="shape-badge shape-badge--b">形态 B</span>
-          </div>
-
-          <div class="summary-card">
-            <div class="summary-card__head">
-              <strong>本地常驻索引摘要</strong>
-              <span
-                v-if="activeProfile"
-                class="status-badge"
-                :class="`status-badge--${activePresentation.tone}`"
-              >
-                {{ activePresentation.label }}
-              </span>
-            </div>
-            <template v-if="activeProfile">
-              <div class="summary-card__meta">
-                <strong>{{ activeProfile.label }}</strong>
-                <span>{{ activeProfile.model }} · {{ activeProfile.dim }} 维</span>
-                <span>文本块 {{ formatNumber(activeProfile.chunk_count) }}</span>
-              </div>
-              <p class="summary-card__note">{{ CLOUD_LOCAL_SUMMARY_COPY }}</p>
-            </template>
-            <p v-else class="state-hint state-hint--neutral">
-              尚未建立本地常驻索引，请先在「本地索引」分组完成本地配置与构建。
-            </p>
-          </div>
-
-          <div class="cloud-card">
-            <div class="cloud-card__head">
-              <div>
-                <h4>云端索引</h4>
-                <p>仅在你手动刷新 / 重建时向云端发送允许范围内容。</p>
-              </div>
-            </div>
-
-            <template v-if="boundCloudProfile">
-              <div class="profile-item__title">
-                <strong>{{ boundCloudProfile.label }}</strong>
-                <span
-                  class="status-badge"
-                  :class="`status-badge--${getIndexStatusPresentation(boundCloudProfile.status).tone}`"
-                >
-                  {{ getIndexStatusPresentation(boundCloudProfile.status).label }}
-                </span>
-                <span class="current-tag">当前云端索引</span>
-              </div>
-              <div class="profile-item__meta">
-                {{ providerLabelFor(boundCloudProfile) }} · {{ boundCloudProfile.model }} ·
-                {{ boundCloudProfile.dim }} 维 · 分块 {{ boundCloudProfile.chunk_size }} /
-                {{ boundCloudProfile.chunk_overlap }}
-              </div>
-
-              <dl class="current-facts">
-                <div>
-                  <dt>文本块</dt>
-                  <dd>{{ formatNumber(boundCloudProfile.chunk_count) }}</dd>
-                </div>
-                <div>
-                  <dt>最近刷新</dt>
-                  <dd>{{ formatLastIndexedAt(boundCloudProfile.last_indexed_at) }}</dd>
-                </div>
-                <div>
-                  <dt>允许范围</dt>
-                  <dd>{{ getProfileScopeSummary(boundCloudProfile) }}</dd>
-                </div>
-                <div>
-                  <dt>仅本地排除</dt>
-                  <dd v-if="boundPreview">
-                    课程 {{ boundPreview.excluded_course_count }} / 知识点
-                    {{ boundPreview.excluded_point_count }} / 笔记
-                    {{ boundPreview.excluded_note_count }}
-                  </dd>
-                  <dd v-else>—</dd>
-                </div>
-              </dl>
-
-              <p
-                v-if="getCloudProfileStatusHint(boundCloudProfile)"
-                class="state-hint"
-                :class="
-                  boundCloudProfile.status === 'stale'
-                    ? 'state-hint--warning'
-                    : boundCloudProfile.status === 'incompatible'
-                      ? 'state-hint--danger'
-                      : `state-hint--${getIndexStatusPresentation(boundCloudProfile.status).tone}`
-                "
-              >
-                {{ getCloudProfileStatusHint(boundCloudProfile) }}
-              </p>
-              <p v-if="boundCloudProfile.last_error" class="state-hint state-hint--danger">
-                {{ formatBackendError(boundCloudProfile.last_error) }}
-              </p>
-              <p class="cloud-auto-note">{{ CLOUD_NO_AUTO_UPLOAD_COPY }}</p>
-
-              <div class="profile-item__actions cloud-actions">
-                <button
-                  type="button"
-                  class="primary-button"
-                  :disabled="isBusy || !manualRefreshAvailability(boundCloudProfile).allowed"
-                  :title="
-                    manualRefreshAvailability(boundCloudProfile).allowed
-                      ? undefined
-                      : manualRefreshAvailability(boundCloudProfile).reason
-                  "
-                  @click="requestManualRefresh(boundCloudProfile)"
-                >
-                  {{ busyActionKey === 'preview-refresh' ? '准备中…' : '手动刷新云端索引' }}
-                </button>
-                <button
-                  type="button"
-                  class="ghost-button"
-                  :disabled="isBusy || !cloudFullBuildAvailability(boundCloudProfile).allowed"
-                  :title="
-                    cloudFullBuildAvailability(boundCloudProfile).allowed
-                      ? undefined
-                      : cloudFullBuildAvailability(boundCloudProfile).reason
-                  "
-                  @click="handleCloudFullBuild(boundCloudProfile)"
-                >
-                  {{
-                    busyActionKey === `cloud-rebuild:${boundCloudProfile.id}`
-                      ? '启动中…'
-                      : '全量重建'
-                  }}
-                </button>
-                <button
-                  v-if="boundCloudProfile.resumable"
-                  type="button"
-                  class="ghost-button"
-                  :disabled="isBusy || !cloudResumeAvailability(boundCloudProfile).allowed"
-                  :title="
-                    cloudResumeAvailability(boundCloudProfile).allowed
-                      ? undefined
-                      : cloudResumeAvailability(boundCloudProfile).reason
-                  "
-                  @click="handleCloudResume(boundCloudProfile)"
-                >
-                  继续构建
-                </button>
-                <button
-                  v-if="isProfileRunning(boundCloudProfile.id)"
-                  type="button"
-                  class="ghost-button"
-                  :disabled="isBusy"
-                  @click="requestCancelCloud(boundCloudProfile)"
-                >
-                  取消构建
-                </button>
-                <button
-                  type="button"
-                  class="ghost-button"
-                  :disabled="isBusy || isProfileRunning(boundCloudProfile.id)"
-                  @click="openEditCloudProfile(boundCloudProfile)"
-                >
-                  编辑范围 / 标签
-                </button>
-                <button
-                  type="button"
-                  class="ghost-button"
-                  :disabled="isBusy || isProfileRunning(boundCloudProfile.id)"
-                  :title="
-                    isProfileRunning(boundCloudProfile.id)
-                      ? '云端索引构建进行中，请等待完成或先取消'
-                      : undefined
-                  "
-                  @click="requestUnbindCloud"
-                >
-                  解绑
-                </button>
-                <button
-                  type="button"
-                  class="ghost-button profile-delete"
-                  disabled
-                  :title="cloudDeleteAvailability(boundCloudProfile).reason"
-                >
-                  删除配置
-                </button>
-              </div>
-            </template>
-
-            <div v-else class="cloud-empty">
-              <strong>尚未绑定云端索引</strong>
-              <p>
-                在下方云端配置列表中完成手动构建后点击「绑定」，即可用于云端优先 / 混合检索。
-              </p>
-              <p class="cloud-auto-note">{{ CLOUD_NO_AUTO_UPLOAD_COPY }}</p>
-            </div>
-
-            <p
-              v-if="cloudGate && boundCloudProfile"
-              class="state-hint state-hint--warning cloud-gate"
-              role="status"
-            >
-              {{ cloudGate }}
-            </p>
-            <p
-              v-else-if="cloudGate"
-              class="state-hint state-hint--neutral cloud-gate"
-              role="status"
-            >
-              {{ cloudGate }}
-            </p>
-          </div>
-
-          <div class="summary-card cloud-config-section">
-            <div class="subsection-head">
-              <div>
-                <h4>云端配置列表</h4>
-                <p>
-                  未绑定配置可编辑范围、构建与删除，但不会参与查询；已绑定配置标记为「当前云端索引」。
-                </p>
-              </div>
-              <button
-                type="button"
-                class="ghost-button"
-                :disabled="isBusy"
-                @click="openCreateCloudProfile"
-              >
-                <AppIcon name="plus" :size="14" />
-                新建云端配置
-              </button>
-            </div>
-
-            <div v-if="cloudProfiles.length === 0" class="empty-panel index-empty">
-              <p>还没有云端索引配置</p>
-              <span>先在下方配置云端服务提供方与 API Key，再授权并创建云端配置。</span>
-            </div>
-
-            <div v-else class="profile-list">
-              <article
-                v-for="profile in cloudProfiles"
-                :key="profile.id"
-                class="profile-item"
-                :class="{ 'is-active': profile.is_cloud_bound }"
-              >
-                <div class="profile-item__top">
-                  <div class="profile-item__title">
-                    <strong>{{ profile.label }}</strong>
-                    <span
-                      class="status-badge"
-                      :class="`status-badge--${getIndexStatusPresentation(profile.status).tone}`"
-                    >
-                      {{ getIndexStatusPresentation(profile.status).label }}
-                    </span>
-                    <span v-if="profile.is_cloud_bound" class="current-tag">当前云端索引</span>
-                  </div>
-                  <div class="profile-item__meta">
-                    {{ providerLabelFor(profile) }} · {{ profile.model }} · {{ profile.dim }} 维 ·
-                    分块 {{ profile.chunk_size }} / {{ profile.chunk_overlap }}
-                  </div>
-                </div>
-
-                <div class="profile-item__stats">
-                  <span>文本块 <strong>{{ formatNumber(profile.chunk_count) }}</strong></span>
-                  <span>最近刷新 <strong>{{ formatLastIndexedAt(profile.last_indexed_at) }}</strong></span>
-                  <span>范围 <strong>{{ getProfileScopeSummary(profile) }}</strong></span>
-                </div>
-
-                <p
-                  v-if="getCloudProfileStatusHint(profile)"
-                  class="state-hint"
-                  :class="
-                    profile.status === 'stale'
-                      ? 'state-hint--warning'
-                      : profile.status === 'incompatible'
-                        ? 'state-hint--danger'
-                        : `state-hint--${getIndexStatusPresentation(profile.status).tone}`
-                  "
-                >
-                  {{ getCloudProfileStatusHint(profile) }}
-                </p>
-                <p v-if="profile.last_error" class="state-hint state-hint--danger">
-                  {{ formatBackendError(profile.last_error) }}
-                </p>
-
-                <div class="profile-item__actions">
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy || !bindAvailability(profile).allowed"
-                    :title="bindTitle(profile)"
-                    @click="handleBindCloud(profile)"
-                  >
-                    {{ bindButtonLabel(profile) }}
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy || !cloudFullBuildAvailability(profile).allowed"
-                    :title="
-                      cloudFullBuildAvailability(profile).allowed
-                        ? undefined
-                        : cloudFullBuildAvailability(profile).reason
-                    "
-                    @click="handleCloudFullBuild(profile)"
-                  >
-                    全量构建
-                  </button>
-                  <button
-                    v-if="profile.resumable"
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy || !cloudResumeAvailability(profile).allowed"
-                    :title="
-                      cloudResumeAvailability(profile).allowed
-                        ? undefined
-                        : cloudResumeAvailability(profile).reason
-                    "
-                    @click="handleCloudResume(profile)"
-                  >
-                    继续构建
-                  </button>
-                  <button
-                    v-if="isProfileRunning(profile.id)"
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy"
-                    @click="requestCancelCloud(profile)"
-                  >
-                    取消构建
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy || isProfileRunning(profile.id)"
-                    @click="openEditCloudProfile(profile)"
-                  >
-                    编辑范围 / 标签
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost-button profile-delete"
-                    :disabled="isBusy || !cloudDeleteAvailability(profile).allowed"
-                    :title="
-                      cloudDeleteAvailability(profile).allowed
-                        ? undefined
-                        : cloudDeleteAvailability(profile).reason
-                    "
-                    @click="requestDeleteCloud(profile)"
-                  >
-                    删除
-                  </button>
-                </div>
-              </article>
-            </div>
-          </div>
-
-          <div class="routing-section">
-            <div class="subsection-head">
-              <div>
-                <h4>检索路由</h4>
-                <p>{{ ROUTING_SCOPE_NOTE }}</p>
-              </div>
-            </div>
-            <div class="routing-grid" role="radiogroup" aria-label="检索路由">
+        <section class="setting-block" aria-label="检索方式">
+          <div class="setting-row">
+            <h2>检索方式</h2>
+            <div class="routing-grid" role="group" aria-label="检索方式">
               <button
                 v-for="option in RETRIEVAL_ROUTING_OPTIONS"
                 :key="option.value"
                 type="button"
-                class="routing-option"
-                :class="{
-                  'is-selected': settings.retrieval.routing === option.value,
-                  'is-disabled': !isRoutingSelectable(option.value, routingState),
-                }"
-                role="radio"
-                :aria-checked="settings.retrieval.routing === option.value"
+                :aria-pressed="settings.retrieval.routing === option.value"
                 :disabled="isBusy || !isRoutingSelectable(option.value, routingState)"
-                :title="getRoutingDisabledReason(option.value, routingState) || undefined"
+                :title="getRoutingDisabledReason(option.value, routingState) || option.description"
                 @click="handleRoutingChange(option.value)"
               >
-                <span class="routing-option__title">
-                  <strong>{{ option.label }}</strong>
-                  <span class="routing-code">{{ option.value }}</span>
-                </span>
-                <small>{{ option.description }}</small>
-                <small
-                  v-if="getRoutingDisabledReason(option.value, routingState)"
-                  class="routing-disabled"
-                >
-                  {{ getRoutingDisabledReason(option.value, routingState) }}
-                </small>
+                {{ option.label }}
               </button>
             </div>
-            <p v-if="routingSummary && routingSummary.degraded" class="state-hint state-hint--warning">
-              已配置：{{ routingSummary.configuredLabel }}；当前实际生效：{{
-                routingSummary.effectiveLabel
-              }}。{{ routingSummary.notice }}
-            </p>
-            <p v-else-if="routingSummary" class="state-hint state-hint--neutral">
-              当前路由：{{ routingSummary.configuredLabel }}（{{ routingSummary.effectiveLabel }}）
-            </p>
           </div>
+          <p v-if="routingSummary?.degraded" class="state-hint state-hint--warning" role="status">
+            <template v-if="retrievalStatus?.degraded_reason">当前生效的是{{ routingSummary.effectiveLabel }}。</template>
+            {{ routingSummary.notice }}
+          </p>
+          <p v-else class="detail">{{ routingHint }}</p>
+        </section>
 
-          <div class="provider-section">
-            <div class="subsection-head">
-              <div>
-                <h4>云端服务配置</h4>
-                <p>
-                  支持 OpenAI 兼容嵌入服务；API Key 仅写入系统凭据库，数据库只保存引用，界面不回显明文。
+        <section class="setting-block" aria-label="本地索引">
+          <div class="setting-row">
+            <div class="title-line">
+              <h2>本地索引</h2>
+              <span v-if="activeProfile" class="status-badge" :class="'status-badge--' + activePresentation.tone">
+                {{ activePresentation.label }}
+              </span>
+            </div>
+            <button type="button" class="manage-link" @click="manager = 'local'">
+              管理配置 <AppIcon name="chevron-right" :size="14" />
+            </button>
+          </div>
+          <div v-if="activeProfile" class="setting-row">
+            <div class="summary">
+              <strong>{{ activeProfile.label }}</strong> · {{ activeProfile.model }}
+              <p class="detail">
+                {{ formatNumber(activeProfile.chunk_count) }} 个文本块 · 最近更新 {{ formatLastIndexedAt(activeProfile.last_indexed_at) }}
+              </p>
+            </div>
+            <button
+              v-if="activeProfile.resumable && !resumeTitle(activeProfile)"
+              type="button" class="ghost-button" :disabled="isBusy" @click="handleResume(activeProfile)"
+            >继续构建</button>
+            <button
+              v-else-if="!hasLocalRunningTask"
+              type="button" class="ghost-button"
+              :disabled="isBusy || !!rebuildTitle(activeProfile)"
+              :title="rebuildTitle(activeProfile)"
+              @click="handleRebuild(activeProfile)"
+            >
+              <AppIcon name="refresh" :size="14" />
+              {{ activeProfile.status === 'absent' ? '构建索引' : '重建索引' }}
+            </button>
+          </div>
+          <div v-else class="setting-row">
+            <p class="detail">选择一份本地配置并构建索引，即可在本机检索笔记。</p>
+            <button v-if="!localProfiles.length" type="button" class="ghost-button" :disabled="isBusy" @click="openCreate">
+              新建本地配置
+            </button>
+            <button v-else type="button" class="ghost-button" @click="manager = 'local'">选择配置</button>
+          </div>
+          <p v-if="activeHint" class="state-hint" :class="'state-hint--' + activePresentation.tone">{{ activeHint }}</p>
+          <p v-if="activeProfile?.last_error" class="state-hint state-hint--danger">
+            {{ formatBackendError(activeProfile.last_error) }}
+          </p>
+        </section>
+
+        <section class="setting-block" aria-label="云端检索">
+          <div class="setting-row">
+            <div class="title-line">
+              <h2>云端检索</h2>
+              <span v-if="cloudReady && boundCloudProfile" class="status-badge" :class="'status-badge--' + cloudPresentation.tone">
+                {{ cloudPresentation.label }}
+              </span>
+            </div>
+            <div class="cloud-controls">
+              <button type="button" class="manage-link" @click="openCloudManager">管理云端服务</button>
+              <button
+                type="button" role="switch" class="cloud-switch"
+                aria-label="云端服务总开关" aria-describedby="cloud-switch-note"
+                :aria-checked="cloudEnabled" :disabled="isBusy" @click="onCloudSwitch"
+              />
+            </div>
+          </div>
+          <p id="cloud-switch-note" class="detail">
+            此开关同时控制云端检索和 AI 助手的云端对话。
+          </p>
+          <template v-if="cloudReady && boundCloudProfile">
+            <div class="setting-row">
+              <div class="summary">
+                <strong>{{ boundCloudProfile.label }}</strong> · {{ providerLabelFor(boundCloudProfile) }} · {{ boundCloudProfile.model }}
+                <p class="detail">
+                  {{ getProfileScopeSummary(boundCloudProfile) }} · 最近刷新 {{ formatLastIndexedAt(boundCloudProfile.last_indexed_at) }}
                 </p>
               </div>
               <button
-                type="button"
-                class="ghost-button"
-                :disabled="isBusy"
-                @click="openCreateProvider"
+                type="button" class="ghost-button"
+                :disabled="isBusy || !manualRefreshAvailability(boundCloudProfile).allowed"
+                :title="manualRefreshAvailability(boundCloudProfile).reason"
+                @click="requestCloudBuild(boundCloudProfile, 'refresh')"
               >
-                <AppIcon name="plus" :size="14" />
-                新建提供方
+                <AppIcon name="refresh" :size="14" />手动刷新
               </button>
             </div>
-
-            <div v-if="cloudProviders.length === 0" class="empty-panel index-empty">
-              <p>尚未配置云端服务提供方</p>
-              <span>新建 openai_compatible 提供方并设置 API Key 后，才能创建云端索引配置。</span>
-            </div>
-
-            <div v-else class="profile-list">
-              <article
-                v-for="provider in cloudProviders"
-                :key="provider.id"
-                class="profile-item"
-              >
-                <div class="profile-item__top">
-                  <div class="profile-item__title">
-                    <strong>{{ provider.label }}</strong>
-                    <span
-                      class="status-badge"
-                      :class="provider.has_api_key ? 'status-badge--success' : 'status-badge--warning'"
-                    >
-                      {{ provider.has_api_key ? 'API Key 已设置' : '未设置 API Key' }}
-                    </span>
-                  </div>
-                  <div class="profile-item__meta">
-                    {{ maskBaseUrl(provider.base_url) }} · 模型 {{ provider.model }} · 超时
-                    {{ formatNumber(provider.timeout_ms) }} ms
-                  </div>
-                </div>
-
-                <div class="profile-item__actions">
-                  <button
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy"
-                    @click="openEditProvider(provider)"
-                  >
-                    编辑
-                  </button>
-                  <button
-                    v-if="provider.has_api_key"
-                    type="button"
-                    class="ghost-button"
-                    :disabled="isBusy"
-                    @click="requestClearProviderKey(provider)"
-                  >
-                    清除 Key
-                  </button>
-                  <button
-                    type="button"
-                    class="ghost-button profile-delete"
-                    :disabled="isBusy"
-                    @click="requestDeleteProvider(provider)"
-                  >
-                    删除
-                  </button>
-                </div>
-              </article>
-            </div>
+            <p v-if="cloudGate || getCloudProfileStatusHint(boundCloudProfile)" class="state-hint state-hint--warning">
+              {{ cloudGate || getCloudProfileStatusHint(boundCloudProfile) }}
+            </p>
+            <p v-if="boundCloudProfile.last_error" class="state-hint state-hint--danger">
+              {{ formatBackendError(boundCloudProfile.last_error) }}
+            </p>
+            <p class="detail">{{ CLOUD_NO_AUTO_UPLOAD_COPY }}</p>
+          </template>
+          <div v-else-if="cloudEnabled" class="setting-row">
+            <p class="detail">{{ cloudGate }}</p>
+            <button type="button" class="ghost-button" @click="openCloudManager">继续配置</button>
           </div>
         </section>
-        </div>
 
-        <div
-          class="index-group"
-          :class="{ 'is-hidden': activeGroup !== 'privacy' }"
-          role="tabpanel"
-          aria-label="隐私与授权"
+        <button type="button" class="setting-block privacy-link" @click="manager = 'privacy'">
+          <span>
+            <strong>隐私与数据范围</strong>
+            <span class="detail">
+              {{ cloudConsent ? '云端已授权' : '云端未授权' }} ·
+              <template v-if="localOnlyCourses.length || localOnlyTags.length">
+                仅本地保存 {{ localOnlyCourses.length }} 门课程、{{ localOnlyTags.length }} 个标签
+              </template>
+              <template v-else>设置永不上传的课程和标签</template>
+            </span>
+          </span>
+          <AppIcon name="chevron-right" :size="16" />
+        </button>
+
+        <BaseModal
+          :open="!!manager"
+          :title="manager ? managerTitles[manager] : ''"
+          :width="680"
+          @close="manager = null"
         >
-          <div class="privacy-section">
-            <div class="section-heading">
-              <div>
-                <h3>隐私与云端授权</h3>
-                <p>云端请求需先授权并打开云端能力总开关；标记为仅本地的内容不会上传。</p>
-              </div>
+          <div class="manager-body">
+            <div v-if="errorMessage" class="alert-bar" role="alert">
+              <span>{{ errorMessage }} {{ errorGuidance }}</span>
+              <button v-if="errorGuideActionText" type="button" class="alert-bar__action" :disabled="isBusy" @click="handleErrorGuide">
+                {{ errorGuideActionText }}
+              </button>
+              <button type="button" class="alert-bar__dismiss" @click="errorMessage = ''">关闭</button>
+            </div>
+            <div v-else-if="noticeMessage" class="notice-bar" role="status">
+              <span>{{ noticeMessage }}</span>
+              <button type="button" class="alert-bar__dismiss" @click="noticeMessage = ''">关闭</button>
             </div>
 
-            <div class="auth-card">
-              <div class="auth-grid">
-                <div class="auth-fact">
-                  <span class="auth-fact__label">授权状态</span>
-                  <strong :class="cloudConsent ? 'text-success' : 'text-muted'">
-                    {{ cloudConsent ? '已授权' : '未授权' }}
-                  </strong>
-                  <small>
-                    {{
-                      settings.privacy.cloud_consent_at
-                        ? `首次授权时间：${formatDate(settings.privacy.cloud_consent_at)}`
-                        : '首次授权时间：未授权'
-                    }}
-                  </small>
-                </div>
-                <div class="auth-fact">
-                  <span class="auth-fact__label">云端能力总开关</span>
-                  <label class="switch-line" :class="{ 'is-disabled': !cloudConsent || isBusy }">
-                    <input
-                      type="checkbox"
-                      :checked="cloudEnabled"
-                      :disabled="!cloudConsent || isBusy"
-                      @change="onCloudSwitchChange"
-                    />
-                    <span>{{ cloudEnabled ? '已启用' : '已关闭' }}</span>
-                  </label>
-                  <small v-if="!cloudConsent">需先完成云端授权后才能打开</small>
-                  <small v-else>关闭后云端优先 / 混合路由将降级为本地检索</small>
-                </div>
-              </div>
-
-              <div class="auth-actions">
-                <button
-                  v-if="!cloudConsent"
-                  type="button"
-                  class="primary-button"
-                  :disabled="isBusy"
-                  @click="openConsentDialog"
-                >
-                  授权并启用云端
-                </button>
-                <button
-                  v-else-if="!cloudEnabled"
-                  type="button"
-                  class="primary-button"
-                  :disabled="isBusy"
-                  @click="enableCloud"
-                >
-                  启用云端
-                </button>
-                <span v-else class="auth-enabled-note">云端能力已授权并启用</span>
-                <button
-                  v-if="cloudConsent"
-                  type="button"
-                  class="ghost-button"
-                  :disabled="isBusy"
-                  @click="requestRevokeConsent"
-                >
-                  撤销授权
+            <template v-if="manager === 'local'">
+              <div class="subsection-head">
+                <p>切换模型时可能需要重建索引，完成前仍可使用旧索引。</p>
+                <button type="button" class="ghost-button" :disabled="isBusy" @click="openCreate">
+                  <AppIcon name="plus" :size="14" />新建本地配置
                 </button>
               </div>
-            </div>
+              <div v-if="localProfiles.length === 0" class="empty-panel index-empty">
+                <p>还没有本地索引配置</p>
+                <span>创建第一个本地索引配置后，它会显示在这里。</span>
+              </div>
 
-            <div class="local-only-card">
+              <div v-else class="profile-list">
+                <article
+                  v-for="profile in localProfiles"
+                  :key="profile.id"
+                  class="profile-item"
+                  :class="{ 'is-active': profile.is_active }"
+                >
+                  <div class="profile-item__top">
+                    <div class="profile-item__title">
+                      <strong>{{ profile.label }}</strong>
+                      <span
+                        class="status-badge"
+                        :class="`status-badge--${getIndexStatusPresentation(profile.status).tone}`"
+                      >
+                        {{ getIndexStatusPresentation(profile.status).label }}
+                      </span>
+                      <span v-if="profile.is_active" class="current-tag">当前生效</span>
+                    </div>
+                    <div class="profile-item__meta">
+                      {{ profile.model }} · {{ profile.dim }} 维 · 分块 {{ profile.chunk_size }} /
+                      {{ profile.chunk_overlap }}
+                    </div>
+                  </div>
+
+                  <div class="profile-item__stats">
+                    <span>文本块 <strong>{{ formatNumber(profile.chunk_count) }}</strong></span>
+                    <span>最近索引 <strong>{{ formatLastIndexedAt(profile.last_indexed_at) }}</strong></span>
+                  </div>
+
+                  <p
+                    v-if="getProfileStatusHint(profile)"
+                    class="state-hint"
+                    :class="`state-hint--${getIndexStatusPresentation(profile.status).tone}`"
+                  >
+                    {{ getProfileStatusHint(profile) }}
+                  </p>
+                  <p v-if="profile.last_error" class="state-hint state-hint--danger">
+                    {{ formatBackendError(profile.last_error) }}
+                  </p>
+
+                  <div class="profile-item__actions">
+                    <button
+                      v-if="!profile.is_active"
+                      type="button"
+                      class="ghost-button"
+                      :disabled="isSwitchDisabled(profile)"
+                      :title="switchTitle(profile)"
+                      @click="handleSwitch(profile)"
+                    >
+                      {{ switchButtonLabel(profile) }}
+                    </button>
+                    <button
+                      type="button"
+                      class="ghost-button"
+                      :disabled="
+                        isBusy || !getRebuildAvailability(profile, hasLocalRunningTask).allowed
+                      "
+                      :title="rebuildTitle(profile)"
+                      @click="handleRebuild(profile)"
+                    >
+                      {{ busyActionKey === `rebuild:${profile.id}` ? '启动中…' : '重建' }}
+                    </button>
+                    <button
+                      v-if="profile.resumable"
+                      type="button"
+                      class="ghost-button"
+                      :disabled="
+                        isBusy || !getResumeAvailability(profile, hasLocalRunningTask).allowed
+                      "
+                      :title="resumeTitle(profile)"
+                      @click="handleResume(profile)"
+                    >
+                      {{ busyActionKey === `resume:${profile.id}` ? '启动中…' : '继续构建' }}
+                    </button>
+                    <button
+                      type="button" class="icon-button more-button"
+                      aria-haspopup="menu" aria-expanded="false"
+                      :aria-label="profile.label + '的更多操作'"
+                      :disabled="isBusy"
+                      @click="showLocalActions($event, profile)"
+                    >
+                      <AppIcon name="more" :size="16" />
+                    </button>
+                  </div>
+                </article>
+              </div>
+            </template>
+
+            <template v-else-if="manager === 'cloud'">
               <div class="subsection-head">
                 <div>
-                  <h5>仅本地课程与标签</h5>
-                  <p>
-                    勾选后立即保存；后续云端查询会排除这些内容，现有云端块中的排除内容会从本地库清理并标记待刷新，不会自动上传。
+                  <h3>模型服务</h3>
+                  <p>支持 OpenAI 兼容服务，API Key 仅存入系统凭据库。</p>
+                </div>
+                <button type="button" class="ghost-button" :disabled="isBusy" @click="openCreateProvider">
+                  <AppIcon name="plus" :size="14" />添加服务
+                </button>
+              </div>
+              <p v-if="!cloudProviders.length" class="detail">先添加模型服务并设置 API Key，再确认云端授权。</p>
+              <div v-else class="profile-list">
+                <article
+                  v-for="provider in cloudProviders"
+                  :key="provider.id"
+                  class="profile-item"
+                >
+                  <div class="profile-item__top">
+                    <div class="profile-item__title">
+                      <strong>{{ provider.label }}</strong>
+                      <span
+                        class="status-badge"
+                        :class="provider.has_api_key ? 'status-badge--success' : 'status-badge--warning'"
+                      >
+                        {{ provider.has_api_key ? 'API Key 已设置' : '未设置 API Key' }}
+                      </span>
+                    </div>
+                    <div class="profile-item__meta">
+                      {{ maskBaseUrl(provider.base_url) }} · 模型 {{ provider.model }} · 超时
+                      {{ formatNumber(provider.timeout_ms) }} ms
+                    </div>
+                  </div>
+
+                  <div class="profile-item__actions">
+                    <button
+                      type="button"
+                      class="ghost-button"
+                      :disabled="isBusy"
+                      @click="openEditProvider(provider)"
+                    >
+                      {{ provider.has_api_key ? '编辑' : '设置 API Key' }}
+                    </button>
+                    <button
+                      type="button" class="icon-button more-button"
+                      aria-haspopup="menu" aria-expanded="false"
+                      :aria-label="provider.label + '的更多操作'"
+                      :disabled="isBusy"
+                      @click="showProviderActions($event, provider)"
+                    >
+                      <AppIcon name="more" :size="16" />
+                    </button>
+                  </div>
+                </article>
+              </div>
+
+              <div v-if="setupProvider?.has_api_key || cloudConsent || cloudProfiles.length" class="subsection-head divider">
+                <div>
+                  <h3>云端授权 · {{ cloudConsent ? (cloudEnabled ? '已启用' : '已关闭') : '未授权' }}</h3>
+                  <p>授权和开关同时适用于云端检索与 AI 对话。</p>
+                </div>
+                <button v-if="!cloudReady" type="button" class="ghost-button" :disabled="isBusy" @click="enableCloud">
+                  {{ cloudConsent ? '启用云端' : '授权并启用云端' }}
+                </button>
+              </div>
+
+              <div v-if="(cloudReady && setupProvider?.has_api_key) || cloudProfiles.length" class="subsection-head divider">
+                <div>
+                  <h3>云端索引</h3>
+                  <p>选择模型与数据范围，确认上传预览后构建。构建完成后绑定即可参与检索。</p>
+                </div>
+                <button
+                  type="button" class="ghost-button"
+                  :disabled="isBusy || !cloudReady || !setupProvider?.has_api_key"
+                  @click="openCreateCloudProfile"
+                >
+                  <AppIcon name="plus" :size="14" />新建云端配置
+                </button>
+              </div>
+              <p v-if="cloudReady && cloudProfiles.length && cloudGate" class="detail">{{ cloudGate }}</p>
+              <div v-if="cloudProfiles.length" class="profile-list">
+                <article
+                  v-for="profile in cloudProfiles"
+                  :key="profile.id"
+                  class="profile-item"
+                  :class="{ 'is-active': profile.is_cloud_bound }"
+                >
+                  <div class="profile-item__top">
+                    <div class="profile-item__title">
+                      <strong>{{ profile.label }}</strong>
+                      <span
+                        class="status-badge"
+                        :class="`status-badge--${getIndexStatusPresentation(profile.status).tone}`"
+                      >
+                        {{ getIndexStatusPresentation(profile.status).label }}
+                      </span>
+                      <span v-if="profile.is_cloud_bound" class="current-tag">当前云端索引</span>
+                    </div>
+                    <div class="profile-item__meta">
+                      {{ providerLabelFor(profile) }} · {{ profile.model }} · {{ profile.dim }} 维 ·
+                      分块 {{ profile.chunk_size }} / {{ profile.chunk_overlap }}
+                    </div>
+                  </div>
+
+                  <div class="profile-item__stats">
+                    <span>文本块 <strong>{{ formatNumber(profile.chunk_count) }}</strong></span>
+                    <span>最近刷新 <strong>{{ formatLastIndexedAt(profile.last_indexed_at) }}</strong></span>
+                    <span>范围 <strong>{{ getProfileScopeSummary(profile) }}</strong></span>
+                  </div>
+
+                  <p
+                    v-if="getCloudProfileStatusHint(profile)"
+                    class="state-hint"
+                    :class="
+                      profile.status === 'stale'
+                        ? 'state-hint--warning'
+                        : profile.status === 'incompatible'
+                          ? 'state-hint--danger'
+                          : `state-hint--${getIndexStatusPresentation(profile.status).tone}`
+                    "
+                  >
+                    {{ getCloudProfileStatusHint(profile) }}
                   </p>
+                  <p v-if="profile.last_error" class="state-hint state-hint--danger">
+                    {{ formatBackendError(profile.last_error) }}
+                  </p>
+
+                  <div class="profile-item__actions">
+                    <button
+                      type="button"
+                      class="ghost-button"
+                      v-if="!profile.is_cloud_bound"
+                      :disabled="isBusy || !bindAvailability(profile).allowed"
+                      :title="bindTitle(profile)"
+                      @click="handleBindCloud(profile)"
+                    >
+                      {{ bindButtonLabel(profile) }}
+                    </button>
+                    <button
+                      type="button"
+                      class="ghost-button"
+                      :disabled="isBusy || !cloudFullBuildAvailability(profile).allowed"
+                      :title="
+                        cloudFullBuildAvailability(profile).allowed
+                          ? undefined
+                          : cloudFullBuildAvailability(profile).reason
+                      "
+                      @click="requestCloudBuild(profile, 'full')"
+                    >
+                      {{ profile.status === 'absent' ? '构建索引' : '重建索引' }}
+                    </button>
+                    <button
+                      v-if="profile.resumable"
+                      type="button"
+                      class="ghost-button"
+                      :disabled="isBusy || !cloudResumeAvailability(profile).allowed"
+                      :title="
+                        cloudResumeAvailability(profile).allowed
+                          ? undefined
+                          : cloudResumeAvailability(profile).reason
+                      "
+                      @click="requestCloudBuild(profile, 'resume')"
+                    >
+                      继续构建
+                    </button>
+                    <button
+                      v-if="isProfileRunning(profile.id)"
+                      type="button"
+                      class="ghost-button"
+                      :disabled="isBusy"
+                      @click="requestCancelCloud(profile)"
+                    >
+                      取消构建
+                    </button>
+                    <button
+                      type="button" class="icon-button more-button"
+                      aria-haspopup="menu" aria-expanded="false"
+                      :aria-label="profile.label + '的更多操作'"
+                      :disabled="isBusy"
+                      @click="showCloudActions($event, profile)"
+                    >
+                      <AppIcon name="more" :size="16" />
+                    </button>
+                  </div>
+                </article>
+              </div>
+            </template>
+
+            <template v-else-if="manager === 'privacy'">
+              <div class="subsection-head">
+                <div>
+                  <h3>云端授权 · {{ cloudConsent ? '已授权' : '未授权' }}</h3>
+                  <p v-if="settings.privacy.cloud_consent_at">授权时间 {{ formatDate(settings.privacy.cloud_consent_at) }}</p>
+                  <p>撤销授权将关闭云端检索和云端对话，保留已有配置。</p>
                 </div>
+                <button v-if="cloudConsent" type="button" class="ghost-button danger" :disabled="isBusy" @click="requestRevokeConsent">
+                  撤销授权
+                </button>
+                <button v-else type="button" class="ghost-button" :disabled="isBusy" @click="openConsentDialog">授权并启用云端</button>
               </div>
-              <div class="local-only-summary">
-                <span>仅本地课程已选 {{ settings.privacy.local_only_course_ids.length }} 门</span>
-                <span>仅本地标签已选 {{ settings.privacy.local_only_tag_ids.length }} 个</span>
-              </div>
-              <div
-                v-if="localOnlyCourses.length > 0 || localOnlyTags.length > 0"
-                class="chip-list"
-              >
-                <span v-for="item in localOnlyCourses" :key="`c:${item.id}`" class="chip">
-                  课程 · {{ item.name }}
-                </span>
-                <span v-for="item in localOnlyTags" :key="`t:${item.id}`" class="chip">
-                  标签 · {{ item.name }}
-                </span>
+              <div class="local-only-card">
+                <div class="subsection-head">
+                  <div>
+                    <h3>永不上传的内容</h3>
+                    <p>
+                      勾选后立即保存。云端检索会排除这些内容，已生成的对应索引块会从本机清理。
+                    </p>
+                  </div>
+                </div>
+                <div
+                  v-if="localOnlyCourses.length > 0 || localOnlyTags.length > 0"
+                  class="chip-list"
+                >
+                  <span v-for="item in localOnlyCourses" :key="`c:${item.id}`" class="chip">
+                    课程 · {{ item.name }}
+                  </span>
+                  <span v-for="item in localOnlyTags" :key="`t:${item.id}`" class="chip">
+                    标签 · {{ item.name }}
+                  </span>
+                </div>
+
+                <div class="local-only-grid">
+                  <div class="picker-block">
+                    <div class="picker-head">
+                      <strong>课程</strong>
+                      <span>已选 {{ settings.privacy.local_only_course_ids.length }}</span>
+                    </div>
+                    <div v-if="courses.length === 0" class="picker-empty">暂无课程</div>
+                    <div v-else class="check-grid">
+                      <label v-for="course in courses" :key="course.id" class="check-item">
+                        <input
+                          type="checkbox"
+                          :checked="isLocalOnlyCourse(course.id)"
+                          :disabled="isBusy"
+                          @change="onLocalOnlyCourseChange(course.id, $event)"
+                        />
+                        <span>{{ course.name }}</span>
+                      </label>
+                    </div>
+                  </div>
+                  <div class="picker-block">
+                    <div class="picker-head">
+                      <strong>标签</strong>
+                      <span>已选 {{ settings.privacy.local_only_tag_ids.length }}</span>
+                    </div>
+                    <div v-if="tags.length === 0" class="picker-empty">暂无标签</div>
+                    <div v-else class="check-grid">
+                      <label v-for="tag in tags" :key="tag.id" class="check-item">
+                        <input
+                          type="checkbox"
+                          :checked="isLocalOnlyTag(tag.id)"
+                          :disabled="isBusy"
+                          @change="onLocalOnlyTagChange(tag.id, $event)"
+                        />
+                        <span>{{ tag.name }}</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <div class="local-only-grid">
-                <div class="picker-block">
-                  <div class="picker-head">
-                    <strong>课程</strong>
-                    <span>已选 {{ settings.privacy.local_only_course_ids.length }}</span>
-                  </div>
-                  <div v-if="courses.length === 0" class="picker-empty">暂无课程</div>
-                  <div v-else class="check-grid">
-                    <label v-for="course in courses" :key="course.id" class="check-item">
-                      <input
-                        type="checkbox"
-                        :checked="isLocalOnlyCourse(course.id)"
-                        :disabled="isBusy"
-                        @change="onLocalOnlyCourseChange(course.id, $event)"
-                      />
-                      <span>{{ course.name }}</span>
-                    </label>
-                  </div>
+              <div class="preview-card">
+                <div class="preview-card__head">
+                  <strong>上传内容预览</strong>
+                  <span v-if="previewTargetProfile">
+                    预览配置：{{ previewTargetProfile.label
+                    }}{{ previewTargetProfile.is_cloud_bound ? '' : '（未绑定）' }}
+                  </span>
                 </div>
-                <div class="picker-block">
-                  <div class="picker-head">
-                    <strong>标签</strong>
-                    <span>已选 {{ settings.privacy.local_only_tag_ids.length }}</span>
-                  </div>
-                  <div v-if="tags.length === 0" class="picker-empty">暂无标签</div>
-                  <div v-else class="check-grid">
-                    <label v-for="tag in tags" :key="tag.id" class="check-item">
-                      <input
-                        type="checkbox"
-                        :checked="isLocalOnlyTag(tag.id)"
-                        :disabled="isBusy"
-                        @change="onLocalOnlyTagChange(tag.id, $event)"
-                      />
-                      <span>{{ tag.name }}</span>
-                    </label>
-                  </div>
+                <p class="preview-card__warning">{{ CLOUD_FULLTEXT_NOTICE }}</p>
+                <p v-if="previewError" class="state-hint state-hint--danger" role="alert">
+                  {{ previewError }}
+                </p>
+                <div v-else-if="previewLines" class="preview-lines">
+                  <p>{{ previewLines.scopeLine }}</p>
+                  <p>{{ previewLines.volumeLine }}</p>
+                  <p>{{ previewLines.excludedLine }}</p>
                 </div>
+                <p v-else class="state-hint state-hint--neutral">
+                  创建云端配置后，可在这里查看上传范围和预计用量。
+                </p>
+                <p v-if="previewTargetProfile" class="preview-card__scope">
+                  配置范围摘要：{{ getProfileScopeSummary(previewTargetProfile) }}
+                </p>
               </div>
-            </div>
-
-            <div class="preview-card">
-              <div class="preview-card__head">
-                <strong>外发预览</strong>
-                <span v-if="previewTargetProfile">
-                  预览配置：{{ previewTargetProfile.label
-                  }}{{ previewTargetProfile.is_cloud_bound ? '' : '（未绑定）' }}
-                </span>
-              </div>
-              <p class="preview-card__warning">{{ CLOUD_FULLTEXT_NOTICE }}</p>
-              <p v-if="previewError" class="state-hint state-hint--danger" role="alert">
-                {{ previewError }}
-              </p>
-              <div v-else-if="previewLines" class="preview-lines">
-                <p>{{ previewLines.scopeLine }}</p>
-                <p>{{ previewLines.volumeLine }}</p>
-                <p>{{ previewLines.excludedLine }}</p>
-              </div>
-              <p v-else class="state-hint state-hint--neutral">
-                尚未创建云端配置，暂无法统计外发内容；创建云端配置后会在此显示课程 / 知识点 /
-                笔记数量、预计块数、字符数与请求批次数。
-              </p>
-              <p v-if="previewTargetProfile" class="preview-card__scope">
-                配置范围摘要：{{ getProfileScopeSummary(previewTargetProfile) }}
-              </p>
-            </div>
+            </template>
+            <RowMenu v-if="manager !== 'privacy'" ref="rowMenu" />
           </div>
-
-        </div>
+        </BaseModal>
       </template>
     </div>
 
@@ -2315,6 +1897,7 @@ onBeforeUnmount(() => {
       :open="cloudProfileFormOpen"
       :profile="editingCloudProfile"
       :providers="providers"
+      :preferred-provider-id="setupProvider?.id"
       :courses="courses"
       :tags="tags"
       :cloud-consent="cloudConsent"
@@ -2356,197 +1939,170 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .index-settings {
-  min-width: 0;
   border-top: 1px solid var(--color-border);
+  min-width: 0;
 }
 
-.index-settings__head {
+.setting-block {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 18px 22px 0;
+  gap: 9px;
+  padding: 20px 8px;
+  border-bottom: 1px solid var(--color-border);
 }
 
-.index-settings__title {
+.setting-row,
+.title-line,
+.cloud-controls,
+.manage-link,
+.privacy-link {
   display: flex;
-  gap: 11px;
-  align-items: flex-start;
+  align-items: center;
+  gap: 10px;
 }
 
-.index-settings__head h2 {
+.setting-row,
+.privacy-link {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+h2,
+.privacy-link strong {
   font-size: var(--font-section);
   font-weight: 600;
 }
 
-.index-settings__head p {
-  margin-top: 2px;
+h3 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.summary {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.summary strong {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.detail {
+  display: block;
   color: var(--color-text-muted);
   font-size: 12.5px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
-.index-body {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding: 16px 22px 20px;
+.summary .detail,
+.privacy-link .detail {
+  margin-top: 4px;
 }
 
-.index-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
+.manage-link,
+.privacy-link,
+.routing-grid button,
+.cloud-switch {
+  background: transparent;
+  border: 0;
+  color: inherit;
+}
+
+.manage-link {
+  gap: 3px;
+  padding: 3px 0;
+  color: var(--color-accent-strong);
+  font-size: 12.5px;
+}
+
+.manage-link:hover { text-decoration: underline; }
+
+.privacy-link {
+  flex-direction: row;
+  width: 100%;
+  text-align: left;
+  border-radius: var(--radius-md);
+}
+
+.privacy-link:hover,
+.routing-grid {
   background: var(--color-surface-soft);
+}
+
+.privacy-link > svg { color: var(--color-text-muted); }
+
+.routing-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
 }
 
-.index-tab {
-  display: inline-flex;
-  flex: 1 1 auto;
-  gap: 7px;
-  align-items: center;
-  justify-content: center;
-  height: 32px;
-  padding: 0 14px;
-  color: var(--color-text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  white-space: nowrap;
-  background: transparent;
+.routing-grid button {
+  padding: 6px 16px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  transition:
-    background-color var(--transition-fast),
-    border-color var(--transition-fast),
-    color var(--transition-fast);
-}
-
-.index-tab:hover {
-  color: var(--color-text);
-}
-
-.index-tab.is-active {
-  color: var(--color-text);
-  background: var(--color-surface);
-  border-color: var(--color-border);
-  box-shadow: var(--shadow-sm);
-}
-
-.index-tab__badge {
-  padding: 1px 7px;
-  font-size: 10px;
-  font-weight: 600;
-  border-radius: 999px;
-}
-
-.index-tab__badge--accent {
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-}
-
-.index-tab__badge--warning {
-  color: var(--color-warning);
-  background: var(--color-warning-soft);
-}
-
-.index-group {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.index-group.is-hidden {
-  display: none;
-}
-
-.index-group:not(.is-hidden) {
-  animation: index-group-in 0.2s ease;
-}
-
-@keyframes index-group-in {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .index-group:not(.is-hidden) {
-    animation: none;
-  }
-}
-
-.index-group > .privacy-section {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.index-subsection {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.index-subsection h3,
-.section-heading h3 {
   font-size: 12.5px;
-  font-weight: 600;
+  border-radius: var(--radius-sm);
   color: var(--color-text-secondary);
 }
 
-.shape-section {
-  gap: 14px;
-  padding-top: 14px;
-  border-top: 1px solid var(--color-border);
-}
-
-.shape-section:first-of-type {
-  padding-top: 0;
-  border-top: 0;
-}
-
-.section-heading {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
-.section-heading p {
-  margin-top: 2px;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-
-.shape-badge {
-  flex: 0 0 auto;
-  padding: 2px 8px;
-  color: var(--color-accent);
-  font-size: 10.5px;
-  font-weight: 600;
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 999px;
-}
-
-.shape-badge--b {
-  color: var(--color-text-secondary);
-  background: var(--color-surface-soft);
+.routing-grid button:hover:enabled { background: var(--color-surface-hover); }
+.routing-grid button:disabled { color: var(--color-text-muted); cursor: not-allowed; }
+.routing-grid button[aria-pressed="true"] {
+  background: var(--color-surface-raised);
   border-color: var(--color-border);
+  color: var(--color-accent-strong);
+  font-weight: 600;
 }
 
-.nested-subsection {
-  gap: 7px;
+.cloud-controls { gap: 18px; }
+
+.cloud-switch {
+  width: 34px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--color-text-muted);
 }
+
+.cloud-switch::after {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+
+.cloud-switch[aria-checked="true"] { background: var(--color-accent); }
+.cloud-switch[aria-checked="true"]::after { transform: translateX(14px); }
+
+.manager-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-wrap: anywhere;
+}
+
+.divider,
+.local-only-card {
+  border-top: 1px solid var(--color-border);
+  padding-top: 14px;
+}
+
+.subsection-head > div { flex: 1 1 270px; }
+.subsection-head .ghost-button,
+.setting-block .ghost-button { height: 30px; font-size: 12px; }
+.danger { color: var(--color-danger); }
+.more-button { margin-left: auto; }
+.progress-section,
+.index-body > .alert-bar,
+.index-body > .notice-bar { margin: 14px 8px 0; }
 
 .subsection-head {
   display: flex;
@@ -2556,13 +2112,6 @@ onBeforeUnmount(() => {
   justify-content: space-between;
 }
 
-.subsection-head h4,
-.subsection-head h5 {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
 .subsection-head p {
   margin-top: 2px;
   color: var(--color-text-muted);
@@ -2570,21 +2119,8 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
-.subsection-head .ghost-button,
-.current-empty .primary-button,
-.cloud-card__head .ghost-button {
-  height: 30px;
-  padding: 0 11px;
-  font-size: 12px;
-}
-
-.current-card,
 .profile-item,
 .progress-panel,
-.summary-card,
-.cloud-card,
-.auth-card,
-.local-only-card,
 .preview-card {
   padding: 13px 14px;
   background: var(--color-surface-soft);
@@ -2592,22 +2128,12 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-md);
 }
 
-.current-card,
 .profile-item {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.current-card__top {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.current-card__name,
 .profile-item__title {
   display: flex;
   flex-wrap: wrap;
@@ -2616,14 +2142,12 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.current-card__name strong,
 .profile-item__title strong {
   font-size: 13.5px;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.current-card__model,
 .profile-item__meta {
   color: var(--color-text-muted);
   font-size: 11.5px;
@@ -2631,173 +2155,28 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-.current-facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-  gap: 8px;
-  margin: 0;
-}
-
-.current-facts > div {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-  padding: 7px 9px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-}
-
-.current-facts dt {
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-}
-
-.current-facts dd {
-  margin: 0;
-  color: var(--color-text);
-  font-size: 12.5px;
-  overflow-wrap: anywhere;
-}
-
-.current-empty {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px;
-  background: var(--color-surface-soft);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-md);
-}
-
-.current-empty strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.current-empty p {
-  margin-top: 2px;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
 .status-badge,
 .current-tag {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  font-size: 10.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  border: 1px solid transparent;
-  border-radius: 999px;
-}
-
-.status-badge--neutral {
-  color: var(--color-text-muted);
-  background: var(--color-surface);
-  border-color: var(--color-border);
-}
-
-.status-badge--accent {
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-}
-
-.status-badge--success {
-  color: var(--color-success);
-  background: var(--color-success-soft);
-}
-
-.status-badge--warning {
-  color: var(--color-warning);
-  background: var(--color-warning-soft);
-}
-
-.status-badge--danger {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
-}
-
-.current-tag {
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-}
-
-.backend-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 9px;
-}
-
-.backend-option {
-  display: flex;
-  flex-direction: column;
   gap: 5px;
-  padding: 10px 12px;
-  text-align: left;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--transition-fast),
-    background-color var(--transition-fast);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
-.backend-option:hover:not(:disabled) {
-  border-color: var(--color-accent-border);
+.status-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
 }
 
-.backend-option.is-selected {
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-}
-
-.backend-option.is-disabled,
-.backend-option:disabled {
-  cursor: not-allowed;
-  color: var(--color-text-muted);
-  opacity: 0.7;
-}
-
-.backend-option__head {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.backend-option__head strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.backend-option__badge {
-  padding: 1px 6px;
-  color: var(--color-text-muted);
-  font-size: 10px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-}
-
-.backend-option.is-selected .backend-option__badge {
-  color: var(--color-accent);
-  border-color: var(--color-accent-border);
-}
-
-.backend-option small {
-  color: inherit;
-  font-size: 11px;
-  line-height: 1.55;
-}
+.status-badge--neutral { color: var(--color-text-muted); }
+.status-badge--accent, .current-tag { color: var(--color-accent-strong); }
+.status-badge--success { color: var(--color-success); }
+.status-badge--warning { color: var(--color-warning); }
+.status-badge--danger { color: var(--color-danger); }
 
 .progress-section {
   display: flex;
@@ -2996,303 +2375,10 @@ onBeforeUnmount(() => {
   font-size: 11.5px;
 }
 
-.profile-delete {
-  margin-left: auto;
-  color: var(--color-danger);
-}
-
-.profile-delete:hover:not(:disabled) {
-  color: var(--color-danger);
-  background: var(--color-danger-soft);
-  border-color: var(--color-danger-soft);
-}
-
-.summary-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.summary-card__head {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.summary-card__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  align-items: baseline;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.summary-card__meta span {
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-}
-
-.summary-card__note {
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-
-.cloud-card {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.cloud-card__head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
-.cloud-card__head h4 {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.cloud-card__head p {
-  margin-top: 2px;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.cloud-card .profile-item__title strong {
-  font-size: 13.5px;
-}
-
-.cloud-auto-note {
-  padding: 7px 9px;
-  color: var(--color-accent);
-  font-size: 11.5px;
-  line-height: 1.55;
-  background: var(--color-accent-soft);
-  border-radius: var(--radius-sm);
-}
-
-.cloud-empty {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 11px;
-  background: var(--color-surface);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: var(--radius-sm);
-}
-
-.cloud-empty strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.cloud-empty p {
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-
-.cloud-config-section .subsection-head h4 {
-  font-size: 12px;
-}
-
-.cloud-actions .primary-button {
-  height: 29px;
-  padding: 0 11px;
-  font-size: 11.5px;
-}
-
-.cloud-gate {
-  margin-top: 2px;
-}
-
-.routing-section,
-.privacy-section,
-.provider-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--color-border);
-}
-
-.routing-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 9px;
-}
-
-.routing-option {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 11px;
-  text-align: left;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--transition-fast),
-    background-color var(--transition-fast);
-}
-
-.routing-option:hover:not(:disabled) {
-  border-color: var(--color-accent-border);
-}
-
-.routing-option.is-selected {
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-}
-
-.routing-option.is-disabled,
-.routing-option:disabled {
-  cursor: not-allowed;
-  opacity: 0.65;
-}
-
-.routing-option__title {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.routing-option__title strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.routing-code {
-  padding: 1px 6px;
-  color: var(--color-text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-}
-
-.routing-option small {
-  color: var(--color-text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.routing-disabled {
-  color: var(--color-warning) !important;
-}
-
-.auth-card {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.auth-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 9px;
-}
-
-.auth-fact {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 9px 10px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-}
-
-.auth-fact__label {
-  color: var(--color-text-muted);
-  font-size: 10.5px;
-}
-
-.auth-fact strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.auth-fact small {
-  color: var(--color-text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-.text-success {
-  color: var(--color-success);
-}
-
-.text-muted {
-  color: var(--color-text-muted);
-}
-
-.switch-line {
-  display: flex;
-  gap: 7px;
-  align-items: center;
-  color: var(--color-text-secondary);
-  font-size: 12.5px;
-  cursor: pointer;
-}
-
-.switch-line.is-disabled {
-  cursor: not-allowed;
-  opacity: 0.65;
-}
-
-.switch-line input {
-  width: 15px;
-  height: 15px;
-}
-
-.auth-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-
-.auth-actions .primary-button,
-.auth-actions .ghost-button {
-  height: 30px;
-  padding: 0 11px;
-  font-size: 12px;
-}
-
-.auth-enabled-note {
-  color: var(--color-success);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .local-only-card {
   display: flex;
   flex-direction: column;
   gap: 9px;
-}
-
-.local-only-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px 14px;
-  color: var(--color-text-secondary);
-  font-size: 11.5px;
 }
 
 .chip-list {
@@ -3421,10 +2507,6 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 
-.provider-section .profile-item {
-  gap: 7px;
-}
-
 .alert-bar,
 .notice-bar {
   display: flex;
@@ -3505,41 +2587,14 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
-@container settings (max-width: 640px) {
-  .local-only-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+@container settings (max-width: 500px) {
+  .routing-grid { width: 100%; }
+  .routing-grid button { padding: 6px 2px; }
+  .setting-block { padding: 16px 4px; }
+  .cloud-controls { gap: 10px; }
 }
 
-@container settings (max-width: 600px) {
-  .index-settings__head {
-    padding: 16px 16px 0;
-  }
-
-  .index-body {
-    padding: 14px 16px 18px;
-  }
-
-  .profile-delete {
-    margin-left: 0;
-  }
-
-  .current-empty {
-    align-items: stretch;
-  }
-
-  .current-empty .primary-button {
-    width: 100%;
-  }
-
-  .backend-grid,
-  .routing-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .cloud-card__head,
-  .subsection-head {
-    align-items: stretch;
-  }
+@media (max-width: 540px) {
+  .local-only-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

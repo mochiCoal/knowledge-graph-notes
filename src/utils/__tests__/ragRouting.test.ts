@@ -17,7 +17,6 @@ import {
   RETRIEVAL_ROUTING_OPTIONS,
   REVOKE_CONSENT_MESSAGE,
   ROUTING_SCOPE_NOTE,
-  SHAPE_A_CLOUD_DISABLED_HINT,
   buildConsentSummary,
   buildManualRefreshConfirmMessage,
   describeDegradedReason,
@@ -143,15 +142,12 @@ describe('固定文案与路由选项', () => {
       '撤销后将停止所有云端请求，云端索引不会被删除，可稍后重新授权或手动删除配置',
     )
     expect(CLOUD_NO_AUTO_UPLOAD_COPY).toBe(
-      '云端索引不会随笔记保存自动上传；仅在下方手动刷新 / 重建时更新',
+      '保存笔记不会自动上传，只有手动构建或刷新索引时才会发送允许范围内的正文。',
     )
     expect(CLOUD_LOCAL_SUMMARY_COPY).toBe('始终覆盖全部笔记并自动增量更新')
     expect(CLOUD_STALE_HINT).toBe('内容或范围已更新，请手动刷新云端索引')
     expect(CLOUD_INCOMPATIBLE_HINT).toBe(
       '云端嵌入模型或维度已变更，旧索引不可用，请重建后重新绑定',
-    )
-    expect(SHAPE_A_CLOUD_DISABLED_HINT).toBe(
-      '单活云端后端不在本期；如需云端检索请使用「云端与融合」分组',
     )
     expect(ROUTING_SCOPE_NOTE).toBe('只影响之后的检索请求，不会重建索引，也不会改变本地常驻索引')
   })
@@ -163,11 +159,11 @@ describe('固定文案与路由选项', () => {
       'hybrid',
     ])
     expect(getRoutingLabel('local_first')).toBe('本地优先')
-    expect(getRoutingDescription('local_first')).toBe('本地 Top-K 为主，云端结果补充')
+    expect(getRoutingDescription('local_first')).toBe('优先使用本地结果，云端索引可用时补充云端结果。')
     expect(getRoutingLabel('cloud_first')).toBe('云端优先')
-    expect(getRoutingDescription('cloud_first')).toBe('云端 Top-K 为主，本地结果兜底')
-    expect(getRoutingLabel('hybrid')).toBe('混合')
-    expect(getRoutingDescription('hybrid')).toBe('两路 Top-K 按 RRF 融合重排')
+    expect(getRoutingDescription('cloud_first')).toBe('优先使用云端结果，云端不可用时使用本地结果。')
+    expect(getRoutingLabel('hybrid')).toBe('混合检索')
+    expect(getRoutingDescription('hybrid')).toBe('合并本地和云端的检索结果，按相关性重新排序。')
     expect(getRoutingLabel('unknown')).toBe('unknown')
     expect(getRoutingDescription('unknown')).toBe('')
   })
@@ -212,7 +208,7 @@ describe('降级与实际生效路由', () => {
         degraded_reason: 'cloud_disabled',
       }),
     ).toMatchObject({
-      configuredLabel: '混合',
+      configuredLabel: '混合检索',
       effectiveLabel: '本地优先',
       degraded: true,
     })

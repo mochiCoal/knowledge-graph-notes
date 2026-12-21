@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { useNotesStore } from '@/stores/notes'
 import type { KnowledgePoint } from '@/types'
 
@@ -10,11 +11,17 @@ const props = defineProps<{
 }>()
 
 const notes = useNotesStore()
+const noteNav = useNoteNavigation()
 const expanded = ref(true)
 
 const children = computed(() => notes.childrenOf(props.point.id))
 const hasChildren = computed(() => children.value.length > 0)
 const isActive = computed(() => notes.selectedPointId === props.point.id)
+
+function openPoint(): void {
+  if (isActive.value) return
+  void noteNav.open(props.point.id)
+}
 </script>
 
 <template>
@@ -26,9 +33,9 @@ const isActive = computed(() => notes.selectedPointId === props.point.id)
       role="button"
       tabindex="0"
       :aria-current="isActive ? 'true' : undefined"
-      @click="notes.selectPoint(point.id)"
-      @keydown.enter.prevent="notes.selectPoint(point.id)"
-      @keydown.space.prevent="notes.selectPoint(point.id)"
+      @click="openPoint"
+      @keydown.enter.prevent="openPoint"
+      @keydown.space.prevent="openPoint"
     >
       <button
         v-if="hasChildren"

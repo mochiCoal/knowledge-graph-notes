@@ -9,6 +9,7 @@ import type {
   ReviewForecastDay,
   ReviewPhase,
   ReviewPhaseCounts,
+  ReviewQueueCounts,
   ReviewRating,
   ReviewSettingsView,
   ReviewTotals,
@@ -666,10 +667,360 @@ export const REVIEW_CARD_TEMPLATES: Record<ReviewCardTemplateKind, string> = {
   cloze: '{{c1::答案}} #card/cloze',
 }
 
+export const DEFAULT_SELECTION_CARD_FRONT = '问题'
+
 export interface InsertReviewCardTemplateResult {
   content: string
   selectionStart: number
   selectionEnd: number
+}
+
+export interface SelectionCardPlanInput {
+  kind: ReviewCardTemplateKind
+  content: string
+  selectionStart: number
+  selectionEnd: number
+  /** 问答卡正面问题；缺省使用占位问题 */
+  front?: string
+}
+
+export interface SelectionCardPlan {
+  kind: ReviewCardTemplateKind
+  baseContent: string
+  content: string
+  cardParagraph: string
+  selectedText: string
+  front: string
+  insertAt: number
+  selectionStart: number
+  selectionEnd: number
+}
+
+interface ContentLine {
+  start: number
+  end: number
+  text: string
+}
+
+function detectLineBreak(content: string): string {
+  return content.includes('\r\n') ? '\r\n' : '\n'
+}
+
+function clampSelectionRange(
+  content: string,
+  selectionStart: number,
+  selectionEnd: number,
+): { start: number; end: number } {
+  const length = content.length
+  const start = Number.isFinite(selectionStart)
+    ? Math.min(Math.max(Math.floor(selectionStart), 0), length)
+    : length
+  const end = Number.isFinite(selectionEnd)
+    ? Math.min(Math.max(Math.floor(selectionEnd), start), length)
+    : start
+  return { start, end }
+}
+
+function escapeCardTagTokens(text: string): string {
+  return text.replace(/(^|\s)#card/g, '$1\\#card')
+}
+
+function escapeClozeBraces(text: string): string {
+  return text.replace(/\{\{/g, '\\{\\{').replace(/\}\}/g, '\\}\\}')
+}
+
+function collapseSelectionLines(raw: string): string {
+  return raw
+    .replace(/\r\n|\r|\n/g, '\n')
+    .trim()
+    .replace(/[ \t]*\n+[ \t]*/g, ' ')
+}
+
+function sanitizeBasicFront(raw: string | undefined): string {
+  return escapeCardTagTokens(
+    (raw ?? '')
+      .replace(/\r\n|\r|\n/g, ' ')
+      .trim()
+      .replace(/::/g, '：：'),
+  )
+}
+
+function sanitizeBasicAnswer(raw: string): string {
+  return escapeCardTagTokens(collapseSelectionLines(raw))
+}
+
+function sanitizeClozeSnippet(raw: string): string {
+  return escapeClozeBraces(escapeCardTagTokens(collapseSelectionLines(raw)))
+}
+
+function splitContentLines(content: string): ContentLine[] {
+  const lines: ContentLine[] = []
+  let cursor = 0
+
+  while (cursor <= content.length) {
+    const newlineIndex = content.indexOf('\n', cursor)
+    const rawEnd = newlineIndex === -1 ? content.length : newlineIndex
+    const end =
+      rawEnd > cursor && content[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd
+    lines.push({ start: cursor, end, text: content.slice(cursor, end) })
+    if (newlineIndex === -1) break
+    cursor = newlineIndex + 1
+  }
+
+  if (lines.length === 0) {
+    lines.push({ start: 0, end: 0, text: '' })
+  }
+  return lines
+}
+
+function computeFenceEnds(lines: ContentLine[]): number[] {
+  const ends = new Array<number>(lines.length).fill(-1)
+  let open: { char: string; length: number; start: number } | null = null
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].text.trimStart().match(/^(`{3,}|~{3,})/)
+    if (!open) {
+      if (match) {
+        open = { char: match[1][0], length: match[1].length, start: index }
+      }
+      continue
+    }
+    if (match && match[1][0] === open.char && match[1].length >= open.length) {
+      for (let cursor = open.start; cursor <= index; cursor += 1) {
+        ends[cursor] = index
+      }
+      open = null
+    }
+  }
+
+  if (open) {
+    for (let cursor = open.start; cursor < lines.length; cursor += 1) {
+      ends[cursor] = lines.length - 1
+    }
+  }
+  return ends
+}
+
+function findLineIndexForOffset(lines: ContentLine[], offset: number): number {
+  let target = 0
+  for (let index = 0; index < lines.length; index += 1) {
+    if (lines[index].start <= offset) {
+      target = index
+    } else {
+      break
+    }
+  }
+  return target
+}
+
+function isPlainParagraphLine(line: ContentLine, inFence: boolean): boolean {
+  if (inFence) return false
+  const trimmed = line.text.trim()
+  if (!trimmed) return false
+  if (/^(?: {4}|\t)/.test(line.text)) return false
+  if (/^#{1,6}(?:\s|$)/.test(trimmed)) return false
+  if (/^(?:>|[-*+]\s|\d+[.)]\s|\||`{3,}|~{3,})/.test(trimmed)) return false
+  if (/^([-*_])(?:\s*\1){2,}\s*$/.test(trimmed)) return false
+  return true
+}
+
+function findPlainParagraph(
+  lines: ContentLine[],
+  fenceEnds: number[],
+  startLine: number,
+  endLine: number,
+): { startLine: number; endLine: number } | null {
+  for (let index = startLine; index <= endLine; index += 1) {
+    if (!isPlainParagraphLine(lines[index], fenceEnds[index] >= 0)) return null
+  }
+
+  let first = startLine
+  while (
+    first > 0 &&
+    isPlainParagraphLine(lines[first - 1], fenceEnds[first - 1] >= 0)
+  ) {
+    first -= 1
+  }
+
+  let last = endLine
+  while (
+    last + 1 < lines.length &&
+    isPlainParagraphLine(lines[last + 1], fenceEnds[last + 1] >= 0)
+  ) {
+    last += 1
+  }
+
+  return { startLine: first, endLine: last }
+}
+
+function findBlockInsertionOffset(
+  lines: ContentLine[],
+  fenceEnds: number[],
+  selectionEnd: number,
+): number {
+  const probe = selectionEnd > 0 ? selectionEnd - 1 : 0
+  const lineIndex = findLineIndexForOffset(lines, probe)
+  let endLine = lineIndex
+
+  if (fenceEnds[lineIndex] >= 0) {
+    endLine = fenceEnds[lineIndex]
+  } else if (lines[lineIndex].text.trim() !== '') {
+    while (endLine + 1 < lines.length) {
+      const next = endLine + 1
+      if (fenceEnds[next] >= 0) {
+        endLine = fenceEnds[next]
+        continue
+      }
+      if (lines[next].text.trim() === '') break
+      endLine = next
+    }
+  }
+
+  return lines[endLine].end
+}
+
+function insertParagraphAt(
+  content: string,
+  offset: number,
+  paragraph: string,
+  newline: string,
+): string {
+  const before = content.slice(0, offset)
+  const after = content.slice(offset)
+
+  const endsWithBlankLine = /(?:\r?\n){2}$/.test(before)
+  const endsWithLineBreak = /\r?\n$/.test(before)
+  const prefix =
+    before === '' || endsWithBlankLine
+      ? ''
+      : endsWithLineBreak
+        ? newline
+        : newline + newline
+
+  const startsWithBlankLine = /^(?:\r?\n){2}/.test(after)
+  const startsWithLineBreak = /^\r?\n/.test(after)
+  const suffix =
+    after === '' || startsWithBlankLine
+      ? ''
+      : startsWithLineBreak
+        ? newline
+        : newline + newline
+
+  return before + prefix + paragraph + suffix + after
+}
+
+/**
+ * 根据当前选区生成制卡候选：
+ * - 问答卡：保留原文，把选区作为答案，在所在块后插入新卡段落；
+ * - 挖空卡：保留原文，在所在普通段落的副本中标记挖空，并插在原段落之后。
+ */
+export function buildSelectionCardPlan(
+  input: SelectionCardPlanInput,
+): SelectionCardPlan {
+  const { content, kind } = input
+  const { start, end } = clampSelectionRange(
+    content,
+    input.selectionStart,
+    input.selectionEnd,
+  )
+  const newline = detectLineBreak(content)
+  const selectedText = content.slice(start, end)
+  const lines = splitContentLines(content)
+  const fenceEnds = computeFenceEnds(lines)
+  const insertAt = findBlockInsertionOffset(lines, fenceEnds, end)
+
+  let front = ''
+  let cardParagraph = ''
+
+  if (kind === 'basic') {
+    front = sanitizeBasicFront(input.front ?? DEFAULT_SELECTION_CARD_FRONT)
+    const answer = sanitizeBasicAnswer(selectedText)
+    cardParagraph = `${front} :: ${answer} #card`
+  } else {
+    const startLine = findLineIndexForOffset(
+      lines,
+      Math.min(start, Math.max(content.length - 1, 0)),
+    )
+    const endProbe = end > start ? end - 1 : start
+    const endLine = findLineIndexForOffset(
+      lines,
+      Math.min(endProbe, Math.max(content.length - 1, 0)),
+    )
+    const paragraph = findPlainParagraph(lines, fenceEnds, startLine, endLine)
+    let marked = ''
+
+    if (paragraph) {
+      const rawStart = lines[paragraph.startLine].start
+      const rawEnd = lines[paragraph.endLine].end
+      const rawCopy = content.slice(rawStart, rawEnd)
+      const stripped = rawCopy.replace(/\s*#card(?:\/[^\s]+)?\s*$/, '')
+      const relStart = Math.min(
+        Math.max(start - rawStart, 0),
+        stripped.length,
+      )
+      const relEnd = Math.min(
+        Math.max(end - rawStart, relStart),
+        stripped.length,
+      )
+      const contextUnsafe =
+        /\{\{/.test(stripped) || /(^|\s)#card/.test(stripped)
+
+      if (!contextUnsafe) {
+        const selectedForMarker = escapeClozeBraces(
+          escapeCardTagTokens(stripped.slice(relStart, relEnd)),
+        )
+        marked =
+          stripped.slice(0, relStart) +
+          `{{c1::${selectedForMarker}}}` +
+          stripped.slice(relEnd)
+      }
+    }
+
+    if (!marked) {
+      marked = `{{c1::${sanitizeClozeSnippet(selectedText)}}}`
+    }
+    cardParagraph = `${marked} #card/cloze`
+  }
+
+  cardParagraph = cardParagraph.replace(/\r\n|\r|\n/g, newline)
+  const nextContent = insertParagraphAt(
+    content,
+    insertAt,
+    cardParagraph,
+    newline,
+  )
+
+  return {
+    kind,
+    baseContent: content,
+    content: nextContent,
+    cardParagraph,
+    selectedText,
+    front,
+    insertAt,
+    selectionStart: start,
+    selectionEnd: end,
+  }
+}
+
+/** 仅当预览生成时依据的正文仍是当前正文时才允许应用 */
+export function canApplySelectionCardPlan(
+  plan: Pick<SelectionCardPlan, 'baseContent'>,
+  currentContent: string,
+): boolean {
+  return plan.baseContent === currentContent
+}
+
+/** 预览至少生成一张卡片且没有错误级诊断时才允许确认 */
+export function isSelectionCardPreviewConfirmable(
+  cardCount: number,
+  diagnostics: Pick<CardDiagnostic, 'severity'>[],
+): boolean {
+  return (
+    Number.isFinite(cardCount) &&
+    cardCount > 0 &&
+    !diagnostics.some((diagnostic) => diagnostic.severity === 'error')
+  )
 }
 
 export function insertReviewCardTemplate(
@@ -678,34 +1029,48 @@ export function insertReviewCardTemplate(
   selectionEnd: number,
   kind: ReviewCardTemplateKind,
 ): InsertReviewCardTemplateResult {
-  const length = content.length
-  const start = Number.isFinite(selectionStart)
-    ? Math.min(Math.max(Math.floor(selectionStart), 0), length)
-    : length
-  const end = Number.isFinite(selectionEnd)
-    ? Math.min(Math.max(Math.floor(selectionEnd), start), length)
-    : start
+  const { start, end } = clampSelectionRange(
+    content,
+    selectionStart,
+    selectionEnd,
+  )
+
+  if (end > start) {
+    const plan = buildSelectionCardPlan({
+      kind,
+      content,
+      selectionStart: start,
+      selectionEnd: end,
+    })
+    return {
+      content: plan.content,
+      selectionStart: plan.selectionStart,
+      selectionEnd: plan.selectionEnd,
+    }
+  }
 
   const before = content.slice(0, start)
   const after = content.slice(end)
   const template = REVIEW_CARD_TEMPLATES[kind]
-  const newline = content.includes('\r\n') ? '\r\n' : '\n'
+  const newline = detectLineBreak(content)
 
   const endsWithBlankLine = /(?:\r?\n){2}$/.test(before)
   const endsWithLineBreak = /\r?\n$/.test(before)
-  const prefix = before === '' || endsWithBlankLine
-    ? ''
-    : endsWithLineBreak
-      ? newline
-      : newline + newline
+  const prefix =
+    before === '' || endsWithBlankLine
+      ? ''
+      : endsWithLineBreak
+        ? newline
+        : newline + newline
 
   const startsWithBlankLine = /^(?:\r?\n){2}/.test(after)
   const startsWithLineBreak = /^\r?\n/.test(after)
-  const suffix = after === '' || startsWithBlankLine
-    ? ''
-    : startsWithLineBreak
-      ? newline
-      : newline + newline
+  const suffix =
+    after === '' || startsWithBlankLine
+      ? ''
+      : startsWithLineBreak
+        ? newline
+        : newline + newline
 
   const inserted = prefix + template + suffix
   const caret = before.length + prefix.length + template.length
@@ -849,6 +1214,205 @@ export function resolveEmptyQueueReason(
     reason: 'no_due_cards',
     message: '暂无到期卡片',
     hint: hadActiveCards ? '今日到期卡片已全部完成，可稍后重新检查。' : null,
+  }
+}
+
+export interface TodayReviewAvailability {
+  dueLearning: number
+  dueReview: number
+  dueCount: number
+  reviewableReview: number
+  newAvailable: number
+  learnableCount: number
+}
+
+function normalizeReviewCount(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
+}
+
+/** 与后端队列口径一致：已到期为原始到期数，现在可学受每日限额与新卡额度约束 */
+export function summarizeTodayReviewAvailability(
+  today: TodayReviewCounts,
+): TodayReviewAvailability {
+  const dueLearning = normalizeReviewCount(today.due_learning)
+  const dueReview = normalizeReviewCount(today.due_review)
+  const reviewRemaining = normalizeReviewCount(today.review_remaining)
+  const reviewableReview = Math.min(dueReview, reviewRemaining)
+  const newAvailable = normalizeReviewCount(today.new_available)
+  return {
+    dueLearning,
+    dueReview,
+    dueCount: dueLearning + dueReview,
+    reviewableReview,
+    newAvailable,
+    learnableCount: dueLearning + reviewableReview + newAvailable,
+  }
+}
+
+export interface ReviewQueueBatchSummary {
+  batchCount: number
+  totalLearnable: number
+  truncated: boolean
+}
+
+export function summarizeReviewQueueBatch(
+  queueLength: number,
+  counts: ReviewQueueCounts,
+): ReviewQueueBatchSummary {
+  const batchCount = normalizeReviewCount(queueLength)
+  const totalLearnable =
+    normalizeReviewCount(counts.due_learning) +
+    normalizeReviewCount(counts.due_review) +
+    normalizeReviewCount(counts.new_available)
+  return {
+    batchCount,
+    totalLearnable,
+    truncated: totalLearnable > batchCount,
+  }
+}
+
+export type HomeReviewState =
+  | 'no_cards'
+  | 'due'
+  | 'new_only'
+  | 'limit_reached'
+  | 'waiting_next_due'
+  | 'no_due'
+
+export interface HomeReviewSummary extends TodayReviewAvailability {
+  state: HomeReviewState
+  headline: string
+  hint: string | null
+  actionLabel: string
+  actionTo: '/review' | '/notes'
+  resetLabel: string | null
+  nextDueAt: string | null
+  nextResetAt: string | null
+}
+
+export interface ResolveHomeReviewSummaryInput {
+  today: TodayReviewCounts
+  totals?: ReviewTotals | null
+  next_due_at?: string | null
+  now?: Date | string | number
+}
+
+function formatResetLabel(
+  nextResetAt: string | null | undefined,
+  reference: Date | string | number,
+): string | null {
+  const label = formatReviewNextReset(nextResetAt, reference)
+  return label === `下次重置：${EMPTY_VALUE}` ? null : label
+}
+
+export function resolveHomeReviewSummary(
+  input: ResolveHomeReviewSummaryInput,
+): HomeReviewSummary {
+  const reference = input.now ?? new Date()
+  const availability = summarizeTodayReviewAvailability(input.today)
+  const nextDueAt = input.next_due_at ?? null
+  const nextResetAt = input.today.next_reset_at ?? null
+  const resetLabel = formatResetLabel(nextResetAt, reference)
+  const base = {
+    ...availability,
+    resetLabel,
+    nextDueAt,
+    nextResetAt,
+  }
+
+  if (input.totals && normalizeReviewCount(input.totals.active_cards) <= 0) {
+    return {
+      ...base,
+      state: 'no_cards',
+      headline: '从笔记中创建第一张复习卡',
+      hint: null,
+      actionLabel: '去制卡',
+      actionTo: '/notes',
+    }
+  }
+
+  const dueAvailable = availability.dueLearning + availability.reviewableReview
+  if (dueAvailable > 0) {
+    const headline =
+      availability.dueLearning === 0 &&
+      availability.dueReview > availability.reviewableReview &&
+      availability.newAvailable === 0
+        ? `${availability.dueCount} 张到期，今天还可复习 ${availability.reviewableReview} 张`
+        : availability.dueLearning === 0 &&
+            availability.dueReview > 0 &&
+            availability.newAvailable === 0
+          ? `${availability.dueCount} 张到期`
+          : `${availability.dueCount} 张到期，现在可学 ${availability.learnableCount} 张`
+    return {
+      ...base,
+      state: 'due',
+      headline,
+      hint: null,
+      actionLabel: '开始复习',
+      actionTo: '/review',
+    }
+  }
+
+  const limitMessages = getTodayLimitMessages(input.today, reference)
+  if (availability.newAvailable > 0) {
+    return {
+      ...base,
+      state: 'new_only',
+      headline: `今天还可学习 ${availability.newAvailable} 张新卡`,
+      hint:
+        limitMessages.reviewLimitReached && resetLabel
+          ? `今日复习额度已用完；${resetLabel}`
+          : null,
+      actionLabel: '学习新卡',
+      actionTo: '/review',
+    }
+  }
+
+  const hasNewCards = input.totals
+    ? normalizeReviewCount(input.totals.new_cards) > 0
+    : true
+  const newLimitReached = hasNewCards && limitMessages.newLimitReached
+  if (limitMessages.reviewLimitReached || newLimitReached) {
+    const headline =
+      limitMessages.reviewLimitReached && newLimitReached
+        ? '今日复习和新卡额度已用完'
+        : limitMessages.reviewLimitReached
+          ? '今日复习额度已用完'
+          : '今日新卡额度已用完'
+    return {
+      ...base,
+      state: 'limit_reached',
+      headline,
+      hint: resetLabel,
+      actionLabel: '查看计划',
+      actionTo: '/review',
+    }
+  }
+
+  if (nextDueAt) {
+    const countdown = formatReviewCountdown(nextDueAt, reference)
+    const dueDate = formatReviewDueDate(nextDueAt, reference)
+    const headline =
+      countdown !== EMPTY_VALUE && countdown !== '已到期'
+        ? `下一张卡将在 ${countdown}后到期`
+        : '有卡片已到复习时间'
+    return {
+      ...base,
+      state: 'waiting_next_due',
+      headline,
+      hint: dueDate !== EMPTY_VALUE ? `下次到期：${dueDate}` : null,
+      actionLabel: '查看计划',
+      actionTo: '/review',
+    }
+  }
+
+  return {
+    ...base,
+    state: 'no_due',
+    headline: '暂无到期任务',
+    hint: '今日到期卡片已全部完成，可稍后重新查看。',
+    actionLabel: '查看计划',
+    actionTo: '/review',
   }
 }
 

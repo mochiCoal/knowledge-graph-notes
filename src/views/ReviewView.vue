@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import type { IconName } from '@/components/common/icons'
@@ -35,10 +35,6 @@ onMounted(() => {
   } else {
     void review.refreshAfterMutation()
   }
-})
-
-onBeforeUnmount(() => {
-  review.resetSession()
 })
 
 function selectTab(tab: ReviewTab): void {

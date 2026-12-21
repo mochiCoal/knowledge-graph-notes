@@ -20,7 +20,7 @@ export const REVOKE_CONSENT_MESSAGE =
   '撤销后将停止所有云端请求，云端索引不会被删除，可稍后重新授权或手动删除配置'
 
 export const CLOUD_NO_AUTO_UPLOAD_COPY =
-  '云端索引不会随笔记保存自动上传；仅在下方手动刷新 / 重建时更新'
+  '保存笔记不会自动上传，只有手动构建或刷新索引时才会发送允许范围内的正文。'
 
 export const CLOUD_LOCAL_SUMMARY_COPY = '始终覆盖全部笔记并自动增量更新'
 
@@ -31,9 +31,6 @@ export const CLOUD_INCOMPATIBLE_HINT =
 
 export const ROUTING_SCOPE_NOTE =
   '只影响之后的检索请求，不会重建索引，也不会改变本地常驻索引'
-
-export const SHAPE_A_CLOUD_DISABLED_HINT =
-  '单活云端后端不在本期；如需云端检索请使用「云端与融合」分组'
 
 export const MANUAL_REFRESH_CONFIRM_PREFIX = '将把允许范围内容发送到云端服务商'
 
@@ -52,17 +49,17 @@ export const RETRIEVAL_ROUTING_OPTIONS: RoutingOption[] = [
   {
     value: 'local_first',
     label: '本地优先',
-    description: '本地 Top-K 为主，云端结果补充',
+    description: '优先使用本地结果，云端索引可用时补充云端结果。',
   },
   {
     value: 'cloud_first',
     label: '云端优先',
-    description: '云端 Top-K 为主，本地结果兜底',
+    description: '优先使用云端结果，云端不可用时使用本地结果。',
   },
   {
     value: 'hybrid',
-    label: '混合',
-    description: '两路 Top-K 按 RRF 融合重排',
+    label: '混合检索',
+    description: '合并本地和云端的检索结果，按相关性重新排序。',
   },
 ]
 
@@ -528,8 +525,12 @@ export function buildConsentSummary(input: ConsentSummaryInput): ConsentSummary 
 export function buildManualRefreshConfirmMessage(
   profileLabel: string,
   preview: CloudScopePreview | null,
+  mode: IndexBuildMode = 'incremental',
+  providerLabel?: string,
 ): string {
-  const base = `确定手动刷新云端索引「${profileLabel}」吗？${MANUAL_REFRESH_CONFIRM_PREFIX}。`
+  const action = mode === 'full' ? '重新构建' : mode === 'resume' ? '继续构建' : '手动刷新'
+  const provider = providerLabel ? `「${providerLabel}」` : ''
+  const base = `确定${action}云端索引「${profileLabel}」吗？${MANUAL_REFRESH_CONFIRM_PREFIX}${provider}。`
   if (!preview) {
     return `${base}外发范围与预计上传量正在统计，刷新前会发送当前允许范围的笔记正文。`
   }

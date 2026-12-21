@@ -102,7 +102,7 @@ describe('source mapping', () => {
       resolveSourceNavigation(
         makeSource({ note_id: 'note-1', knowledge_point_id: 'kp-1', course_id: 'course-1' }),
       ),
-    ).toBe('/notes?point=kp-1')
+    ).toBe('/notes?point=kp-1&note=note-1')
     expect(
       resolveSourceNavigation(
         makeSource({ note_id: null, knowledge_point_id: 'kp-2', course_id: 'course-1' }),
