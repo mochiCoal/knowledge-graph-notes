@@ -53,6 +53,7 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
   height: var(--shell-tab-height);
   min-width: 0;
   font-size: 13px;
+  font-weight: 500;
 }
 
 .breadcrumb__link {
@@ -74,7 +75,6 @@ const collapseLabel = computed(() => (sidebarCollapsed.value ? '展开侧边栏'
   padding-inline: 14px;
   overflow: hidden;
   color: var(--shell-accent);
-  font-weight: 600;
   white-space: nowrap;
   text-overflow: ellipsis;
   background: var(--shell-selected);

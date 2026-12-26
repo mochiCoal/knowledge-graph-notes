@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNotesStore } from '@/stores/notes'
+import { useMasteryStore } from '@/stores/mastery'
 import { buildSelectionCardPlan } from '@/utils/review'
 import type { KnowledgePoint, Note } from '@/types'
 
@@ -8,6 +9,7 @@ const notesApiMock = vi.hoisted(() => ({
   getNote: vi.fn(),
   saveNote: vi.fn(),
   deleteNote: vi.fn(),
+  restoreNoteVersion: vi.fn(),
 }))
 
 vi.mock('@/services/notes', () => ({
@@ -89,6 +91,7 @@ beforeEach(() => {
   notesApiMock.getNote.mockReset()
   notesApiMock.saveNote.mockReset()
   notesApiMock.deleteNote.mockReset()
+  notesApiMock.restoreNoteVersion.mockReset()
 })
 
 afterEach(() => {
@@ -157,6 +160,48 @@ describe('notes store 保存与删除竞态', () => {
     expect(order).toEqual(['save:start', 'delete'])
     expect(store.note).toBeNull()
     expect(store.draft.content).toBe('')
+  })
+
+  it('restoreVersion 等待在途保存落盘后调用后端恢复并覆盖草稿', async () => {
+    const store = prepareStore()
+    const saveGate = deferred<Note>()
+    const order: string[] = []
+
+    notesApiMock.saveNote.mockImplementation(() => {
+      order.push('save:start')
+      return saveGate.promise
+    })
+    notesApiMock.restoreNoteVersion.mockImplementation(async () => {
+      order.push('restore')
+      return {
+        note: makeNote('note-1', '历史内容', '2026-05-02T00:00:00Z'),
+        sync: { created: 0, updated: 0, deleted: 0, orphaned: 0 },
+        pre_restore_version_id: 'v-pre',
+      }
+    })
+
+    store.updateContent('尚未保存的新内容')
+    const saveCall = store.saveNow()
+    const restoreCall = store.restoreVersion('v-old')
+    await Promise.resolve()
+    expect(order).toEqual(['save:start'])
+
+    saveGate.resolve(makeNote('note-1', '尚未保存的新内容', '2026-05-01T00:00:05Z'))
+    await Promise.all([saveCall, restoreCall])
+
+    expect(order).toEqual(['save:start', 'restore'])
+    expect(notesApiMock.restoreNoteVersion).toHaveBeenCalledWith('note-1', 'v-old')
+    expect(store.note?.content).toBe('历史内容')
+    expect(store.draft.content).toBe('历史内容')
+    expect(store.saveStatus).toBe('saved')
+  })
+
+  it('restoreVersion 在当前草稿保存失败时中止恢复', async () => {
+    const store = prepareStore()
+    notesApiMock.saveNote.mockRejectedValueOnce(new Error('写入失败'))
+    store.updateContent('保存失败内容')
+    await expect(store.restoreVersion('v-old')).rejects.toThrow('当前笔记保存失败')
+    expect(notesApiMock.restoreNoteVersion).not.toHaveBeenCalled()
   })
 })
 
@@ -243,5 +288,29 @@ describe('长文写作与精确定位', () => {
     expect(notesApiMock.saveNote.mock.calls[1][0].content).toBe(baseContent)
     expect(store.note?.content).toBe(baseContent)
     expect(store.draft.content).toBe(baseContent)
+  })
+})
+
+describe('notes store 变更后通知掌握度刷新', () => {
+  it('保存、删除与恢复历史版本成功后递增掌握度修订号', async () => {
+    const store = prepareStore()
+    const mastery = useMasteryStore()
+
+    notesApiMock.saveNote.mockResolvedValueOnce(makeNote('note-1', '保存后', '2026-05-02T00:00:01Z'))
+    store.updateContent('保存后')
+    await store.saveNow()
+    expect(mastery.revision).toBe(1)
+
+    notesApiMock.restoreNoteVersion.mockResolvedValueOnce({
+      note: makeNote('note-1', '历史版本', '2026-05-02T00:00:02Z'),
+      sync: { created: 0, updated: 0, deleted: 0, orphaned: 0 },
+      pre_restore_version_id: 'v-pre',
+    })
+    await store.restoreVersion('v-old')
+    expect(mastery.revision).toBe(2)
+
+    notesApiMock.deleteNote.mockResolvedValueOnce(undefined)
+    await store.deleteCurrentNote()
+    expect(mastery.revision).toBe(3)
   })
 })

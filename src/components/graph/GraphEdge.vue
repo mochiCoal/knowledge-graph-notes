@@ -3,21 +3,23 @@ import { computed } from 'vue'
 import { BaseEdge, useVueFlow, type EdgeProps, type GraphNode } from '@vue-flow/core'
 import type { GraphEdgeData } from '@/types'
 import { routeEdge } from '@/utils/graphRouting'
-import type { GraphBox } from '@/utils/graphGeometry'
+import { styledNodeBox, type GraphBox } from '@/utils/graphGeometry'
+import { useGraphStore } from '@/stores/graph'
 import { GRAPH_NODE_HEIGHT, GRAPH_NODE_WIDTH } from '@/utils/graphLayout'
 
 const props = defineProps<EdgeProps<GraphEdgeData>>()
 
 const { nodes } = useVueFlow()
+const graph = useGraphStore()
 
 /** 从 Vue Flow 的运行时节点读取绝对位置与实测尺寸，首帧未测量时退回常量尺寸 */
 function nodeBox(node: GraphNode): GraphBox {
-  return {
+  return styledNodeBox({
     x: node.computedPosition?.x ?? node.position?.x ?? 0,
     y: node.computedPosition?.y ?? node.position?.y ?? 0,
     width: node.dimensions?.width || GRAPH_NODE_WIDTH,
     height: node.dimensions?.height || GRAPH_NODE_HEIGHT,
-  }
+  }, graph.styleMode, props.data?.kind === 'hierarchy' && node.data?.point?.depth > 0)
 }
 
 /**

@@ -1,12 +1,18 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { parseReviewError, reviewApi } from '@/services/review'
+import {
+  parseReviewError,
+  reviewApi,
+  type ReviewQueueScopeInput,
+} from '@/services/review'
+import { useMasteryStore } from '@/stores/mastery'
 import type {
   PreviewReviewResult,
   ReviewOverview,
   ReviewQueueCounts,
   ReviewQueueItem,
   ReviewQueueResult,
+  ReviewQueueScope,
   ReviewRating,
   ReviewSettingsView,
   SubmitReviewResult,
@@ -70,6 +76,8 @@ export const useReviewStore = defineStore('review', () => {
   const queue = ref<ReviewQueueItem[]>([])
   const queueCounts = ref<ReviewQueueCounts>(emptyQueueCounts())
   const nextDueAt = ref<string | null>(null)
+  const queueScope = ref<ReviewQueueScope | null>(null)
+  let activeScopeInput: ReviewQueueScopeInput | null = null
 
   const isOverviewLoading = ref(false)
   const isSettingsLoading = ref(false)
@@ -209,17 +217,45 @@ export const useReviewStore = defineStore('review', () => {
     }
   }
 
-  async function loadQueue(limit?: number | null): Promise<ReviewQueueResult | null> {
+  function normalizeScopeInput(
+    scope: ReviewQueueScopeInput | null | undefined,
+  ): ReviewQueueScopeInput | null {
+    const pointId = scope?.knowledgePointId?.trim()
+    if (!pointId) return null
+    return {
+      knowledgePointId: pointId,
+      includeDescendants: Boolean(scope?.includeDescendants),
+    }
+  }
+
+  async function loadQueue(
+    limit?: number | null,
+    scopeInput?: ReviewQueueScopeInput | null,
+  ): Promise<ReviewQueueResult | null> {
+    if (scopeInput !== undefined) {
+      activeScopeInput = normalizeScopeInput(scopeInput)
+    }
+    const scope = activeScopeInput
     const token = ++queueRequestToken
     const epoch = sessionEpoch
     clearError()
     isQueueLoading.value = true
     try {
-      const result = await reviewApi.getReviewQueue(limit)
+      const result = scope
+        ? await reviewApi.getReviewQueue(limit, scope)
+        : await reviewApi.getReviewQueue(limit)
       if (token !== queueRequestToken || epoch !== sessionEpoch) return null
       queue.value = result.items
       queueCounts.value = result.counts
       nextDueAt.value = result.next_due_at ?? null
+      queueScope.value =
+        result.scope ??
+        (scope
+          ? {
+              knowledge_point_id: scope.knowledgePointId,
+              include_descendants: Boolean(scope.includeDescendants),
+            }
+          : null)
       if (!isSubmitting.value) {
         pendingSubmission.value = null
       }
@@ -238,8 +274,13 @@ export const useReviewStore = defineStore('review', () => {
     }
   }
 
-  async function refreshAfterMutation(): Promise<void> {
-    await Promise.all([loadOverview(), loadQueue()])
+  async function refreshAfterMutation(
+    scopeInput?: ReviewQueueScopeInput | null,
+  ): Promise<void> {
+    await Promise.all([
+      loadOverview(),
+      scopeInput === undefined ? loadQueue() : loadQueue(undefined, scopeInput),
+    ])
   }
 
   async function startSession(limit?: number | null): Promise<ReviewQueueResult | null> {
@@ -264,6 +305,7 @@ export const useReviewStore = defineStore('review', () => {
     queue.value = []
     queueCounts.value = emptyQueueCounts()
     nextDueAt.value = null
+    queueScope.value = null
     batchCompleted.value = 0
     batchTotal.value = 0
     lastSubmission.value = null
@@ -387,6 +429,7 @@ export const useReviewStore = defineStore('review', () => {
       syncBatchTotal()
       clearPreview()
       currentStartedAt = Date.now()
+      useMasteryStore().invalidate()
 
       if (queue.value.length === 0) {
         await loadQueue()
@@ -438,6 +481,7 @@ export const useReviewStore = defineStore('review', () => {
       lastSubmission.value = null
       pendingSubmission.value = null
       clearPreview()
+      useMasteryStore().invalidate()
       await refreshAfterMutation()
       return result
     } catch (error) {
@@ -459,6 +503,7 @@ export const useReviewStore = defineStore('review', () => {
     queue,
     queueCounts,
     nextDueAt,
+    queueScope,
     isOverviewLoading,
     isSettingsLoading,
     isQueueLoading,

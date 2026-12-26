@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::models::review::{CardDiagnostic, ExtractedCard, ReviewCardRow, ReviewSyncSummary};
 use crate::review::markdown::parse_note_cards;
+use crate::review::retention::ORPHAN_CARDS;
 
-pub const ORPHAN_RETENTION_DAYS: i64 = 30;
 pub const BACKFILL_SETTING_KEY: &str = "review.backfill_v1";
 
 const CARD_ACTIVE: &str = "active";
@@ -86,7 +86,11 @@ fn load_notes(
 ) -> Result<Vec<(String, String)>, String> {
     if let Some(ids) = note_ids {
         let mut statement = conn
-            .prepare("SELECT content FROM notes WHERE id = ?1")
+            .prepare(
+                "SELECT content FROM notes
+                 WHERE id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = notes.id)",
+            )
             .map_err(|e| db_error("读取笔记", e))?;
         let mut notes = Vec::new();
 
@@ -104,7 +108,11 @@ fn load_notes(
     }
 
     let mut statement = conn
-        .prepare("SELECT id, content FROM notes ORDER BY created_at ASC, id ASC")
+        .prepare(
+            "SELECT id, content FROM notes
+             WHERE NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = notes.id)
+             ORDER BY created_at ASC, id ASC",
+        )
         .map_err(|e| db_error("读取笔记", e))?;
     let rows = statement
         .query_map([], |row| {
@@ -179,8 +187,6 @@ fn purge_expired_orphans(
     note_id: &str,
     now: DateTime<Utc>,
 ) -> Result<i64, String> {
-    let cutoff = now - Duration::days(ORPHAN_RETENTION_DAYS);
-
     let orphaned_rows = {
         let mut statement = conn
             .prepare(
@@ -198,6 +204,10 @@ fn purge_expired_orphans(
             .map_err(|e| db_error("读取孤儿卡片", e))?
     };
 
+    if orphaned_rows.is_empty() {
+        return Ok(0);
+    }
+    let cutoff = now - Duration::days(ORPHAN_CARDS.read(conn)?);
     let mut purged = 0_i64;
     for (card_id, orphaned_at) in orphaned_rows {
         let Some(orphaned_at) = orphaned_at else {

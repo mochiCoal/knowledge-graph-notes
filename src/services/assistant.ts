@@ -53,6 +53,15 @@ export function parseAssistantError(error: unknown): AssistantErrorInfo {
 
 function mapRunOptions(options: ChatRunOptions = {}) {
   const context = options.context ?? null
+  const mentions =
+    options.mentions && options.mentions.length > 0
+      ? options.mentions.map((mention) => ({
+          noteId: mention.noteId,
+          title: mention.title,
+          startOffset: mention.startOffset,
+          endOffset: mention.endOffset,
+        }))
+      : null
   return {
     mode: options.mode ?? 'qa',
     providerId: options.providerId ?? null,
@@ -63,6 +72,7 @@ function mapRunOptions(options: ChatRunOptions = {}) {
           knowledgePointId: context.knowledgePointId ?? null,
         }
       : null,
+    ...(mentions ? { mentions } : {}),
   }
 }
 

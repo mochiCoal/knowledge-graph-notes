@@ -1,9 +1,10 @@
 <script lang="ts">
+import { reactive } from 'vue'
+
 /**
- * 模块级弹窗打开顺序栈（所有 BaseModal 实例共享）。
- * 组件常挂载、`open` 切换显隐，也可能多层叠加（例如表单弹窗上再开确认框）。
+ * Teleport 的挂载顺序可能与弹窗打开顺序不同，显示层级和键盘交互共用这个栈。
  */
-const openStack: symbol[] = []
+const openStack = reactive<symbol[]>([])
 </script>
 
 <script setup lang="ts">
@@ -16,6 +17,7 @@ const props = withDefaults(
     title: string
     /** 卡片最大宽度 */
     width?: number
+    reader?: boolean
   }>(),
   {
     width: 460,
@@ -55,6 +57,8 @@ watch(() => props.open, syncOpenState, { immediate: true })
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || event.defaultPrevented) return
   if (openStack[openStack.length - 1] !== modalId) return
+  // 关闭后下层弹窗可能在同一次按键事件中成为栈顶。
+  event.preventDefault()
   emit('close')
 }
 
@@ -68,18 +72,26 @@ onBeforeUnmount(() => {
 <template>
   <Teleport to="body">
     <Transition name="modal">
-      <div v-if="open" class="modal-backdrop" @mousedown.self="emit('close')">
+      <div
+        v-if="open"
+        class="modal-backdrop"
+        :style="{ zIndex: 200 + openStack.indexOf(modalId) }"
+        :inert="openStack[openStack.length - 1] !== modalId"
+        @mousedown.self="emit('close')"
+      >
         <div
           ref="card"
           tabindex="-1"
           class="modal-card"
+          :class="{ 'modal-reader': reader }"
           role="dialog"
           aria-modal="true"
           :aria-label="title"
           :style="{ maxWidth: `${width}px` }"
         >
           <header class="modal-header">
-            <h2>{{ title }}</h2>
+            <h2 :title="title">{{ title }}</h2>
+            <slot name="header-actions" />
             <button type="button" class="icon-button" aria-label="关闭" @click="emit('close')">
               <AppIcon name="x" :size="16" />
             </button>
@@ -102,7 +114,6 @@ onBeforeUnmount(() => {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 200;
   display: grid;
   place-items: center;
   padding: 24px;
@@ -111,12 +122,16 @@ onBeforeUnmount(() => {
 }
 
 .modal-card {
+  /* 只有弹窗内的表单和嵌套面板跟随弹窗底色，不改变页面表单。 */
+  --color-surface-raised: var(--color-surface);
+  accent-color: var(--color-accent);
   display: flex;
   flex-direction: column;
+  min-width: 0;
   width: 100%;
   max-height: calc(100dvh - 48px);
   overflow: hidden;
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-pop);
@@ -128,29 +143,53 @@ onBeforeUnmount(() => {
   gap: 12px;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 18px;
-  background: var(--color-surface-soft);
-  border-bottom: 1px solid var(--color-border);
+  padding: 16px 20px 0;
 }
 
 .modal-header h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 .modal-body {
-  padding: 20px;
+  padding: 14px 20px 20px;
   overflow-y: auto;
+}
+
+.modal-reader {
+  height: calc(100dvh - 48px);
+}
+
+.modal-reader .modal-header {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.modal-reader h2 {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.modal-reader .modal-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
 }
 
 .modal-footer {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
-  padding: 14px 18px 18px;
-  background: var(--color-surface-soft);
+  padding: 14px 20px 18px;
   border-top: 1px solid var(--color-border);
 }
 

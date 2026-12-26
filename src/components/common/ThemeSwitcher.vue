@@ -73,9 +73,9 @@ const ICONS: Record<ThemeMode, IconName> = {
 }
 
 .theme-switcher__option.is-active {
-  color: var(--color-text);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-sm);
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
 }
 
 .theme-switcher__label {

@@ -105,7 +105,7 @@ defineExpose({ open })
   z-index: 1000;
   min-width: 158px;
   padding: 5px;
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);

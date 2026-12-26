@@ -150,7 +150,7 @@ fn backup_success_records_state_history_events_and_cleans_temp() {
     let outcome = expect_ok(&env, false);
     assert_eq!(outcome.status, "succeeded");
     let meta = outcome.snapshot.clone().expect("成功结果应包含快照元数据");
-    assert_eq!(meta.schema_version, 6);
+    assert_eq!(meta.schema_version, 13);
     assert_eq!(meta.counts.note_count, 1);
     assert_eq!(meta.device_label, "测试设备");
     assert_eq!(meta.schema_version, crate::db::current_schema_version());

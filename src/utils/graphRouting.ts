@@ -28,6 +28,7 @@ interface Vec {
 
 /** 锚点所在边对应的外法线方向，贝塞尔控制点沿该方向伸出 */
 function anchorDirection(anchor: GraphAnchor): Vec {
+  if (anchor.normal) return anchor.normal
   switch (anchor.position) {
     case 'left':
       return { x: -1, y: 0 }
@@ -74,8 +75,11 @@ function pathHitsObstacle(a: Vec, c1: Vec, c2: Vec, b: Vec, obstacles: GraphBox[
 
 function routeSelfLoop(source: GraphBox, parallelIndex: number): EdgeRoute {
   const centerX = source.x + source.width / 2
-  const top = source.y
-  const spread = 26
+  const radius = source.width / 2
+  const spread = Math.min(26, radius * 0.6)
+  const top = source.shape === 'circle'
+    ? source.y + radius - Math.sqrt(radius ** 2 - spread ** 2)
+    : source.y
   // 多条自环边时逐条抬高弧顶，避免完全重叠
   const lift = 64 + parallelIndex * 26
 

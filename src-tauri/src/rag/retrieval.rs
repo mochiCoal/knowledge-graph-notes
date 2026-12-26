@@ -171,6 +171,11 @@ fn load_active_chunks(
                     note_id, knowledge_point_id, course_id, embedding, chunk_index
              FROM rag_chunks
              WHERE profile_id = ?1 AND generation = ?2
+               AND (source_kind != 'note' OR EXISTS (
+                   SELECT 1 FROM notes n
+                   WHERE n.id = rag_chunks.source_id
+                     AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
+               ))
              ORDER BY id ASC",
         )
         .map_err(|e| format!("读取索引块失败：{e}"))?;
@@ -550,11 +555,42 @@ fn mark_if_dim_mismatch(conn: &Connection, profile_id: &str, error: String) -> S
     error
 }
 
+fn normalized_note_filter(filters: Option<&RetrievalFilters>) -> Option<HashSet<String>> {
+    let filters = filters?;
+    if filters.note_ids.is_empty() {
+        return None;
+    }
+    Some(
+        filters
+            .note_ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+fn note_filter_allows_chunk(note_ids: Option<&HashSet<String>>, chunk: &ChunkRow) -> bool {
+    match note_ids {
+        None => true,
+        Some(note_ids) => {
+            chunk.source_kind == "note"
+                && chunk
+                    .note_id
+                    .as_deref()
+                    .map(|id| note_ids.contains(id))
+                    .unwrap_or(false)
+        }
+    }
+}
+
 fn run_local_branch(
     conn: &Connection,
     registry: &EmbeddingEngineRegistry,
     query: &str,
     top_k: i64,
+    note_ids: Option<&HashSet<String>>,
 ) -> BranchExecution {
     let started = Instant::now();
     let record = match resolve_query_target(conn) {
@@ -603,6 +639,7 @@ fn run_local_branch(
         let error = mark_if_dim_mismatch(conn, &record.profile.id, error);
         return branch_failed(Some(&record), error, started);
     }
+    let note_filter = |chunk: &ChunkRow| note_filter_allows_chunk(note_ids, chunk);
     match score_profile_chunks_filtered(
         conn,
         &record,
@@ -610,7 +647,7 @@ fn run_local_branch(
         expected_dim,
         top_k,
         started,
-        None,
+        Some(&note_filter),
         true,
     ) {
         Ok(result) => branch_succeeded(&record, result, started),
@@ -623,6 +660,7 @@ fn run_cloud_branch(
     registry: &EmbeddingEngineRegistry,
     query: &str,
     top_k: i64,
+    note_ids: Option<&HashSet<String>>,
 ) -> BranchExecution {
     let started = Instant::now();
     let settings = match get_backend_settings(conn) {
@@ -763,11 +801,12 @@ fn run_cloud_branch(
         return branch_failed(Some(&record), error, started);
     }
     let filter = |chunk: &ChunkRow| {
-        scope_filter.allows_chunk(
-            &chunk.source_kind,
-            chunk.course_id.as_deref(),
-            chunk.note_id.as_deref(),
-        )
+        note_filter_allows_chunk(note_ids, chunk)
+            && scope_filter.allows_chunk(
+                &chunk.source_kind,
+                chunk.course_id.as_deref(),
+                chunk.note_id.as_deref(),
+            )
     };
     match score_profile_chunks_filtered(
         conn,
@@ -1027,6 +1066,19 @@ fn apply_route_filters(
     } else {
         Some(filters.tag_ids.iter().cloned().collect())
     };
+    let note_ids: Option<HashSet<String>> = if filters.note_ids.is_empty() {
+        None
+    } else {
+        Some(
+            filters
+                .note_ids
+                .iter()
+                .map(|id| id.trim())
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect(),
+        )
+    };
     let note_tags = if tag_ids.is_some() {
         Some(load_note_tags_for_filter(conn)?)
     } else {
@@ -1052,6 +1104,17 @@ fn apply_route_filters(
                     .as_deref()
                     .map(|id| point_ids.contains(id))
                     .unwrap_or(false);
+                if !matched {
+                    return false;
+                }
+            }
+            if let Some(note_ids) = &note_ids {
+                let matched = hit.source_kind == "note"
+                    && hit
+                        .note_id
+                        .as_deref()
+                        .map(|id| note_ids.contains(id))
+                        .unwrap_or(false);
                 if !matched {
                     return false;
                 }
@@ -1108,8 +1171,9 @@ pub fn query_retrieval(
             "未知的检索路由：{requested_routing}"
         )));
     }
-    let local = run_local_branch(conn, registry, &query, top_k);
-    let cloud = run_cloud_branch(conn, registry, &query, top_k);
+    let note_ids = normalized_note_filter(filters);
+    let local = run_local_branch(conn, registry, &query, top_k, note_ids.as_ref());
+    let cloud = run_cloud_branch(conn, registry, &query, top_k, note_ids.as_ref());
     let mut degraded_reasons: Vec<String> = Vec::new();
     let hits = if requested_routing == "hybrid" {
         if !local.is_available() && !cloud.is_available() {
@@ -2898,5 +2962,216 @@ mod tests {
         assert_eq!(transport.calls(), calls_before + 1);
         let serialized = serde_json::to_string(&fallback).expect("序列化失败");
         assert!(!serialized.contains("sk-route-secret"));
+    }
+
+    #[test]
+    fn active_chunks_exclude_trashed_notes_and_restore_visibility() {
+        let mut conn = setup();
+        let profile = create_profile(&mut conn, "回收站过滤", "bge-small-zh-v1.5", 4);
+        force_status(&conn, &profile.id, "ready", 1, None, 1);
+        insert_note_chunk(
+            &conn,
+            &profile.id,
+            1,
+            "chunk-trash",
+            0,
+            "链表",
+            "链表正文",
+            &[1.0, 0.0, 0.0, 0.0],
+        );
+        assert_eq!(
+            load_active_chunks(&conn, &profile.id, 1)
+                .expect("读取索引块失败")
+                .len(),
+            1
+        );
+        conn.execute(
+            "INSERT INTO note_trash (note_id, deleted_at, expire_at)
+             VALUES ('n1', '2026-12-19T02:00:00Z', '2027-01-18T02:00:00Z')",
+            [],
+        )
+        .expect("移入回收站失败");
+        assert!(
+            load_active_chunks(&conn, &profile.id, 1)
+                .expect("读取索引块失败")
+                .is_empty(),
+            "回收站笔记的索引块不得参与检索评分"
+        );
+        conn.execute("DELETE FROM note_trash WHERE note_id = 'n1'", [])
+            .expect("恢复失败");
+        assert_eq!(
+            load_active_chunks(&conn, &profile.id, 1)
+                .expect("读取索引块失败")
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn note_id_filter_is_applied_before_top_k_in_both_branches() {
+        let (conn, local, cloud, registry, transport) =
+            setup_route_env(Some("sk-route-secret"), "all", vec![1.0, 0.0, 0.0, 0.0]);
+        insert_filter_fixture(&conn);
+        insert_route_chunk(
+            &conn, &local.id, "la", "note", "n1", Some("n1"), Some("kp1"), Some("c1"), 0,
+            "local-a", &[0.8, 0.6, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &local.id, "lb", "note", "n2", Some("n2"), Some("kp2"), Some("c2"), 1,
+            "local-b-excluded", &[1.0, 0.0, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &local.id, "lc", "point", "kp1", None, Some("kp1"), Some("c1"), 2,
+            "local-point-excluded", &[1.0, 0.0, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &cloud.id, "ca", "note", "n1", Some("n1"), Some("kp1"), Some("c1"), 1,
+            "cloud-a", &[0.8, 0.6, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &cloud.id, "cb", "note", "n2", Some("n2"), Some("kp2"), Some("c2"), 1,
+            "cloud-b-excluded", &[1.0, 0.0, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &cloud.id, "cc", "point", "kp1", None, Some("kp1"), Some("c1"), 2,
+            "cloud-point-excluded", &[1.0, 0.0, 0.0, 0.0],
+        );
+        let filters = RetrievalFilters {
+            note_ids: vec!["n1".to_string()],
+            ..Default::default()
+        };
+
+        push_cloud_query(&transport, vec![1.0, 0.0, 0.0, 0.0]);
+        let result = query_retrieval(
+            &conn,
+            &registry,
+            "查询",
+            Some(1),
+            Some("local_first"),
+            Some(&filters),
+        )
+        .expect("限定笔记检索应成功");
+        assert_eq!(result.branches.local.status, "ok");
+        assert_eq!(result.branches.local.hit_count, 1);
+        assert_eq!(result.branches.cloud.status, "ok");
+        assert_eq!(result.branches.cloud.hit_count, 1);
+        let ids: Vec<&str> = result.hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+        assert_eq!(ids, vec!["la", "ca"]);
+        assert!(result
+            .hits
+            .iter()
+            .all(|hit| hit.source_kind == "note" && hit.note_id.as_deref() == Some("n1")));
+    }
+
+    #[test]
+    fn empty_note_filter_scope_returns_empty_without_falling_back() {
+        let (conn, local, cloud, registry, transport) =
+            setup_route_env(Some("sk-route-secret"), "all", vec![1.0, 0.0, 0.0, 0.0]);
+        insert_filter_fixture(&conn);
+        insert_route_chunk(
+            &conn, &local.id, "la", "note", "n1", Some("n1"), Some("kp1"), Some("c1"), 0,
+            "local-a", &[1.0, 0.0, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &cloud.id, "ca", "note", "n1", Some("n1"), Some("kp1"), Some("c1"), 0,
+            "cloud-a", &[1.0, 0.0, 0.0, 0.0],
+        );
+        let filters = RetrievalFilters {
+            note_ids: vec!["n-missing".to_string()],
+            ..Default::default()
+        };
+
+        push_cloud_query(&transport, vec![1.0, 0.0, 0.0, 0.0]);
+        let result = query_retrieval(
+            &conn,
+            &registry,
+            "查询",
+            Some(2),
+            Some("local_first"),
+            Some(&filters),
+        )
+        .expect("空范围检索应成功返回空结果");
+        assert!(result.hits.is_empty(), "不得回退命中未选中的笔记");
+        assert_eq!(result.branches.local.status, "empty");
+        assert_eq!(result.branches.local.hit_count, 0);
+        assert_eq!(result.branches.cloud.status, "empty");
+        assert_eq!(result.branches.cloud.hit_count, 0);
+        assert_eq!(transport.calls(), 1);
+    }
+
+    #[test]
+    fn note_filter_combines_with_course_point_tag_and_cloud_privacy() {
+        let (mut conn, local, cloud, registry, transport) =
+            setup_route_env(Some("sk-route-secret"), "all", vec![1.0, 0.0, 0.0, 0.0]);
+        insert_filter_fixture(&conn);
+        update_backend_settings(
+            &mut conn,
+            &json!({ "privacy": { "local_only_course_ids": ["c2"] } }),
+        )
+        .expect("设置仅本地课程失败");
+        insert_route_chunk(
+            &conn, &local.id, "la", "note", "n1", Some("n1"), Some("kp1"), Some("c1"), 0,
+            "local-a", &[1.0, 0.0, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &local.id, "lb", "note", "n2", Some("n2"), Some("kp2"), Some("c2"), 1,
+            "local-b", &[1.0, 0.0, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &cloud.id, "ca", "note", "n1", Some("n1"), Some("kp1"), Some("c1"), 0,
+            "cloud-a", &[1.0, 0.0, 0.0, 0.0],
+        );
+        insert_route_chunk(
+            &conn, &cloud.id, "cb", "note", "n2", Some("n2"), Some("kp2"), Some("c2"), 1,
+            "cloud-b-local-only", &[1.0, 0.0, 0.0, 0.0],
+        );
+
+        let scoped_filters = RetrievalFilters {
+            note_ids: vec!["n2".to_string()],
+            course_ids: vec!["c2".to_string()],
+            knowledge_point_ids: vec!["kp2".to_string()],
+            tag_ids: vec!["t2".to_string()],
+            ..Default::default()
+        };
+        push_cloud_query(&transport, vec![1.0, 0.0, 0.0, 0.0]);
+        let scoped = query_retrieval(
+            &conn,
+            &registry,
+            "查询",
+            Some(2),
+            Some("local_first"),
+            Some(&scoped_filters),
+        )
+        .expect("组合过滤检索应成功");
+        assert_eq!(scoped.branches.local.status, "ok");
+        assert_eq!(scoped.branches.local.hit_count, 1);
+        assert_eq!(scoped.branches.cloud.status, "empty");
+        assert_eq!(scoped.branches.cloud.hit_count, 0);
+        let ids: Vec<&str> = scoped.hits.iter().map(|hit| hit.chunk_id.as_str()).collect();
+        assert_eq!(ids, vec!["lb"], "云端命中不得绕过仅本地课程隐私范围");
+
+        let conflict_filters = RetrievalFilters {
+            note_ids: vec!["n2".to_string()],
+            course_ids: vec!["c1".to_string()],
+            knowledge_point_ids: vec!["kp2".to_string()],
+            tag_ids: vec!["t2".to_string()],
+            ..Default::default()
+        };
+        push_cloud_query(&transport, vec![1.0, 0.0, 0.0, 0.0]);
+        let conflict = query_retrieval(
+            &conn,
+            &registry,
+            "查询",
+            Some(2),
+            Some("local_first"),
+            Some(&conflict_filters),
+        )
+        .expect("冲突过滤检索应成功返回空结果");
+        assert!(
+            conflict.hits.is_empty(),
+            "笔记与课程等过滤条件应取交集而非回退"
+        );
+        assert_eq!(conflict.branches.local.status, "ok");
+        assert_eq!(conflict.branches.cloud.status, "empty");
     }
 }

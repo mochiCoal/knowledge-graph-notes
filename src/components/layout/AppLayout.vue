@@ -13,27 +13,12 @@ const contentRef = ref<HTMLElement | null>(null)
 
 const isImmersive = computed(() => route.meta.immersive === true)
 
-/** 页面过渡名称：沉浸式工作区使用纯淡入淡出，其余页面保留轻微位移 */
-const transitionName = ref(isImmersive.value ? 'page-fade' : 'page')
-
-/**
- * 实际生效的沉浸式布局。
- *
- * 内容区边距和高度在旧页面完全离场后再切换（before-enter），
- * 避免正在淡出的旧页面突然收缩，也保证新页面一入场就是最终布局。
- */
-const appliedImmersive = ref(isImmersive.value)
-
-watch(isImmersive, (immersive, previous) => {
-  // 只要往返涉及沉浸式页面，就用纯淡入淡出，避免工作区 / 画布出现位移
-  transitionName.value = immersive || previous ? 'page-fade' : 'page'
-})
-
-/** 旧页面已离场：切换内容区布局并归零滚动位置，再让新页面从顶部进入 */
-function handleBeforeEnter(): void {
-  appliedImmersive.value = isImmersive.value
-  contentRef.value?.scrollTo({ top: 0 })
-}
+// 与页面组件的 key 保持一致，页内查询参数变化时保留滚动位置。
+watch(
+  () => route.path,
+  () => contentRef.value?.scrollTo({ top: 0 }),
+  { flush: 'post' },
+)
 
 /** Ctrl + K / Cmd + K 打开或关闭全局搜索；搜索打开时 Esc 也能关闭 */
 function handleGlobalKeydown(event: KeyboardEvent): void {
@@ -63,16 +48,14 @@ onBeforeUnmount(() => document.removeEventListener('keydown', handleGlobalKeydow
       <main
         ref="contentRef"
         class="app-content"
-        :class="{ 'app-content--flush': appliedImmersive }"
+        :class="{ 'app-content--flush': isImmersive }"
       >
         <div
           class="app-content__inner"
-          :class="{ 'app-content__inner--flush': appliedImmersive }"
+          :class="{ 'app-content__inner--flush': isImmersive }"
         >
           <RouterView v-slot="{ Component, route: currentRoute }">
-            <Transition :name="transitionName" mode="out-in" @before-enter="handleBeforeEnter">
-              <component :is="Component" :key="currentRoute.path" />
-            </Transition>
+            <component :is="Component" :key="currentRoute.path" />
           </RouterView>
         </div>
       </main>

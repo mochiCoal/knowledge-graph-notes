@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import BaseModal from '@/components/common/BaseModal.vue'
+import { materials, type ReferenceResolution } from '@/services/materials'
 import { notesApi } from '@/services/notes'
 import type { KnowledgePoint, KnowledgeRelation } from '@/types'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -9,6 +10,7 @@ import NoteReviewSection from '@/components/notes/NoteReviewSection.vue'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { formatDateTime } from '@/utils/format'
+import { extractMaterialReferences } from '@/utils/materialReading'
 import type { RelationSuggestion, Tag } from '@/types'
 
 const notes = useNotesStore()
@@ -81,6 +83,69 @@ const removingTagId = ref<string | null>(null)
 const suggestionBusyId = ref<string | null>(null)
 const suggestionError = ref('')
 const suggestionNotice = ref('')
+
+const materialReferences = computed(() => extractMaterialReferences(notes.draft.content))
+const references = ref<ReferenceResolution[]>([])
+const referencesLoading = ref(false)
+const referencesError = ref('')
+let referencesToken = 0
+let referencesTimer: number | null = null
+
+function scheduleResolveReferences() {
+  if (referencesTimer !== null) {
+    window.clearTimeout(referencesTimer)
+    referencesTimer = null
+  }
+  const list = materialReferences.value
+  const token = ++referencesToken
+  referencesError.value = ''
+  if (!list.length) {
+    references.value = []
+    referencesLoading.value = false
+    return
+  }
+  referencesLoading.value = true
+  referencesTimer = window.setTimeout(() => {
+    referencesTimer = null
+    void Promise.all(list.map((raw) => materials.resolveReference(raw)))
+      .then((resolved) => {
+        if (token === referencesToken) references.value = resolved
+      })
+      .catch((error) => {
+        if (token === referencesToken) referencesError.value = errorText(error)
+      })
+      .finally(() => {
+        if (token === referencesToken) referencesLoading.value = false
+      })
+  }, 220)
+}
+
+watch(
+  () => materialReferences.value.join('\n'),
+  scheduleResolveReferences,
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  referencesToken++
+  if (referencesTimer !== null) window.clearTimeout(referencesTimer)
+})
+
+async function openReference(item: ReferenceResolution) {
+  referencesError.value = ''
+  if (item.status !== 'ok' || !item.material_id) {
+    referencesError.value = item.reason || '来源资料已失效'
+    return
+  }
+  try {
+    if (notes.note) await notes.flushSave()
+  } catch {
+    // 保存失败不阻止回跳阅读来源
+  }
+  const query: Record<string, string> = { material: item.material_id }
+  if (item.locator) query.locator = item.locator
+  await router.push({ name: 'materials', query })
+}
 
 const hasSelection = computed(() => notes.selectedPoint !== null)
 
@@ -220,6 +285,44 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
         </div>
         <p class="meta-stat">
           更新于 {{ updatedLabel }} · {{ notes.characterCount }} 字
+        </p>
+      </section>
+
+      <section class="meta-section">
+        <h3>
+          资料引用
+          <span class="meta-count">{{ materialReferences.length }}</span>
+        </h3>
+        <p v-if="referencesLoading" class="meta-hint" role="status">正在解析资料来源…</p>
+        <p v-else-if="referencesError" class="form-error" role="alert">{{ referencesError }}</p>
+        <ul v-if="references.length" class="material-ref-list">
+          <li v-for="item in references" :key="item.href || item.reason || 'ref'">
+            <button
+              v-if="item.status === 'ok' && item.material_id"
+              type="button"
+              class="material-ref"
+              @click="openReference(item)"
+            >
+              <AppIcon name="library" :size="14" />
+              <span class="material-ref__body">
+                <strong>{{ item.material_name || '资料' }}</strong>
+                <small>
+                  {{ item.locator_label || '全文' }}
+                  <template v-if="item.course_name"> · {{ item.course_name }}</template>
+                </small>
+              </span>
+            </button>
+            <div v-else class="material-ref material-ref--invalid" role="note">
+              <AppIcon name="alert" :size="14" />
+              <span class="material-ref__body">
+                <strong>来源资料已失效</strong>
+                <small>{{ item.reason || '来源不可用' }}</small>
+              </span>
+            </div>
+          </li>
+        </ul>
+        <p v-else-if="!materialReferences.length && !referencesLoading" class="meta-hint">
+          笔记中还没有资料来源引用。
         </p>
       </section>
 
@@ -601,6 +704,55 @@ async function rejectSuggestion(suggestion: RelationSuggestion): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.material-ref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.material-ref {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  width: 100%;
+  padding: 7px 9px;
+  text-align: left;
+  color: var(--color-text);
+  background: transparent;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  transition: background-color var(--transition-fast);
+}
+
+.material-ref:hover {
+  background: var(--color-surface-hover);
+}
+
+.material-ref--invalid {
+  color: var(--color-text-muted);
+  border-style: dashed;
+}
+
+.material-ref__body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.material-ref__body strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.material-ref__body small {
+  color: var(--color-text-muted);
+  font-size: 11px;
 }
 
 .related-item {

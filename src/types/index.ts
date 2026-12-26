@@ -1,3 +1,5 @@
+import type { MasterySummary } from './mastery'
+
 /**
  * 前端领域模型类型
  *
@@ -68,6 +70,8 @@ export interface GraphNodeData {
   scope: string | null
   /** 完整层级路径，用于悬浮提示 */
   pathLabel: string
+  /** 学习情况图层开启时对应知识点的掌握度摘要；关闭时为 null/缺省 */
+  mastery?: MasterySummary | null
 }
 
 /** 自定义图谱连线的数据 */
@@ -152,6 +156,120 @@ export interface NoteSummary {
   character_count: number
   /** 笔记的标签名称（按名称排序） */
   tag_names: string[]
+}
+
+/** 历史版本来源（与后端 note_versions.source 对齐） */
+export type NoteVersionSource =
+  | 'auto'
+  | 'manual'
+  | 'import_overwrite'
+  | 'ai_update'
+  | 'ai_cards'
+  | 'pre_restore'
+
+/** 笔记历史版本摘要（后端 `list_note_versions` 返回） */
+export interface NoteVersionSummary {
+  id: string
+  note_id: string
+  title: string
+  source: NoteVersionSource
+  label: string | null
+  created_at: string
+  char_count: number
+  content_hash: string
+}
+
+/** 笔记历史版本详情（后端 `get_note_version` 返回） */
+export interface NoteVersionDetail extends NoteVersionSummary {
+  content: string
+}
+
+/** 恢复历史版本结果（后端 `restore_note_version` 返回） */
+export interface RestoreNoteVersionResult {
+  note: Note
+  sync: unknown
+  pre_restore_version_id: string | null
+}
+
+/** 回收站中的笔记条目（后端 `list_trash_notes` 返回） */
+export interface TrashNoteItem {
+  note_id: string
+  title: string
+  excerpt: string
+  course_id: string
+  course_name: string
+  knowledge_point_id: string
+  knowledge_point_title: string
+  deleted_at: string
+  expire_at: string
+  remaining_days: number
+  active_card_count: number
+  version_count: number
+}
+
+/** 清空回收站结果（后端 `empty_trash` 返回） */
+export interface TrashEmptyResult {
+  notes_purged: number
+  subtrees_purged: number
+}
+
+/** 回收站设置（后端 `get_trash_settings` / `update_trash_settings` 返回） */
+export interface TrashSettingsView {
+  retention_days: number
+}
+
+/** 回收站中的知识点 / 课程子树（后端 `list_trash_subtrees` 返回） */
+export interface TrashSubtreeItem {
+  batch_id: string
+  entity_type: 'knowledge_point' | 'course' | string
+  root_id: string
+  root_title: string
+  course_id: string | null
+  course_name: string | null
+  parent_id: string | null
+  deleted_at: string
+  expire_at: string
+  remaining_days: number
+  note_count: number
+  card_count: number
+  relation_count: number
+}
+
+/** 子树恢复选项（后端 `TrashSubtreeRestoreOptions`，camelCase） */
+export interface TrashSubtreeRestoreOptions {
+  /** 未传使用原父节点；null 恢复为根节点；字符串为同课程现存知识点 ID */
+  parentId?: string | null
+  /** 同级重名时 keep 保留 / rename 自动改名，默认 keep */
+  onDuplicateTitle?: 'keep' | 'rename'
+}
+
+/** 子树恢复冲突预览（后端 `get_trash_subtree_restore_preview` 返回） */
+export interface TrashSubtreeRestorePreview {
+  entity_type: string
+  root_id: string
+  root_title: string
+  course_exists: boolean
+  original_parent_id: string | null
+  original_parent_exists: boolean
+  duplicate_titles: string[]
+  relation_total: number
+  internal_relation_count: number
+  external_valid_count: number
+  missing_relation_count: number
+  tags_missing_count: number
+  note_count: number
+  card_count: number
+}
+
+/** 子树恢复结果（后端 `restore_trash_subtree` 返回） */
+export interface TrashSubtreeRestoreResult {
+  restored_points: number
+  restored_notes: number
+  restored_cards: number
+  restored_relations: number
+  skipped_relations: number
+  renamed_root: boolean
+  root_id: string
 }
 
 /** 导入前读取到的本地 Markdown 文件（后端 `read_markdown_file` 返回） */
@@ -294,7 +412,7 @@ export interface DashboardOverview extends DashboardStats {
 }
 
 /** 全局搜索命中的实体类型 */
-export type SearchHitKind = 'course' | 'knowledge_point' | 'note' | 'tag' | 'relation'
+export type SearchHitKind = 'course' | 'knowledge_point' | 'note' | 'tag' | 'relation' | 'material'
 
 /** 全局搜索的单条结果 */
 export interface SearchHit {
@@ -308,6 +426,8 @@ export interface SearchHit {
   course_id: string | null
   knowledge_point_id: string | null
   updated_at: string | null
+  /** 资料正文命中时的阅读定位（page:/slide:/block:/offset:） */
+  locator?: string | null
 }
 
 /** 全局搜索结果（按实体类型分组） */
@@ -320,6 +440,7 @@ export interface GlobalSearchResult {
   notes: SearchHit[]
   tags: SearchHit[]
   relations: SearchHit[]
+  materials: SearchHit[]
 }
 
 /** 数据库文件与数据量信息 */

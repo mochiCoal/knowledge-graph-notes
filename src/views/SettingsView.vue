@@ -5,9 +5,12 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ThemeSwitcher from '@/components/common/ThemeSwitcher.vue'
+import CloudMaterials from '@/components/materials/CloudMaterials.vue'
 import CloudBackupPanel from '@/components/settings/CloudBackupPanel.vue'
 import DefaultChatModelPanel from '@/components/settings/DefaultChatModelPanel.vue'
 import IndexSettingsPanel from '@/components/settings/IndexSettingsPanel.vue'
+import PaletteSwitcher from '@/components/settings/PaletteSwitcher.vue'
+import RetentionSettingRow from '@/components/settings/RetentionSettingRow.vue'
 import { APP_NAME, APP_VERSION } from '@/config'
 import {
   databaseApi,
@@ -15,12 +18,25 @@ import {
   pickDatabaseRestoreFile,
   revealDatabaseFile,
 } from '@/services/database'
-import { THEME_OPTIONS } from '@/services/theme'
+import { reviewApi } from '@/services/review'
 import { useThemeStore } from '@/stores/theme'
+import { useTrashStore } from '@/stores/trash'
 import type { DatabaseInfo } from '@/types'
 import { formatDate, formatFileSize, formatNumber } from '@/utils/format'
 
 const themeStore = useThemeStore()
+const trash = useTrashStore()
+
+async function loadTrashDays(): Promise<number> {
+  await trash.loadSettings()
+  if (trash.settingsError) throw new Error(trash.settingsError)
+  return trash.settings.retention_days
+}
+
+async function saveTrashDays(days: number): Promise<number> {
+  if (!await trash.updateRetentionDays(days)) throw new Error(trash.actionError || '保存失败')
+  return trash.settings.retention_days
+}
 
 type SettingsSection = 'appearance' | 'assistant' | 'intelligence' | 'data' | 'about'
 const route = useRoute()
@@ -41,10 +57,10 @@ const sectionItems: Array<{
   description: string
   icon: 'sun' | 'assistant' | 'sparkles' | 'database' | 'graph'
 }> = [
-  { value: 'appearance', label: '外观', description: '主题与显示', icon: 'sun' },
+  { value: 'appearance', label: '外观', description: '主题与配色', icon: 'sun' },
   { value: 'assistant', label: 'AI 助手', description: '默认对话模型', icon: 'assistant' },
   { value: 'intelligence', label: '智能检索', description: '索引 · 云端 · 隐私', icon: 'sparkles' },
-  { value: 'data', label: '数据与备份', description: '备份与恢复', icon: 'database' },
+  { value: 'data', label: '数据与备份', description: '保留期限、备份与恢复', icon: 'database' },
   { value: 'about', label: '关于', description: '版本与存储', icon: 'graph' },
 ]
 
@@ -81,12 +97,10 @@ const restoreCandidate = ref<string | null>(null)
 
 let reloadTimer: number | null = null
 
-const currentThemeLabel = computed(
-  () => THEME_OPTIONS.find((option) => option.value === themeStore.mode)?.label ?? '自动',
-)
-const resolvedThemeLabel = computed(() =>
-  themeStore.resolvedTheme === 'dark' ? '当前为夜间配色' : '当前为日间配色',
-)
+const resolvedThemeLabel = computed(() => {
+  const label = themeStore.isDark ? '夜间' : '日间'
+  return themeStore.mode === 'auto' ? `跟随系统，当前为${label}模式` : `始终使用${label}模式`
+})
 
 const showRestoreConfirm = computed(() => restoreCandidate.value !== null)
 
@@ -96,7 +110,7 @@ const restoreMessage = computed(() => {
 
   return (
     `确定从「${source}」恢复吗？当前数据库会被备份文件覆盖，` +
-    '恢复前会自动保存一份当前数据的安全副本。恢复完成后应用将重新加载。'
+    '恢复将替换当前资料，旧备份可能不含原件。恢复前会自动保存一份当前数据的安全副本。恢复完成后应用将重新加载。'
   )
 })
 
@@ -276,7 +290,7 @@ onBeforeUnmount(() => {
               <div class="settings-card__title">
                 <div>
                   <h2>外观</h2>
-                  <p>选择“自动”可跟随系统主题。</p>
+                  <p>更改会立即生效，并保存在本机。</p>
                 </div>
               </div>
             </div>
@@ -284,9 +298,17 @@ onBeforeUnmount(() => {
             <div class="settings-row">
               <div class="settings-row__label">
                 <span>主题模式</span>
-                <small>{{ currentThemeLabel }} · {{ resolvedThemeLabel }}</small>
+                <small>{{ resolvedThemeLabel }}</small>
               </div>
               <ThemeSwitcher :show-labels="true" />
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row__label">
+                <span>界面配色</span>
+                <small>切换明暗模式时保留所选配色</small>
+              </div>
+              <PaletteSwitcher />
             </div>
           </section>
         </div>
@@ -310,6 +332,23 @@ onBeforeUnmount(() => {
           role="tabpanel"
           aria-label="数据与备份"
         >
+          <section class="settings-card" aria-label="数据保留期限">
+            <div class="settings-card__head">
+              <h2>数据保留期限</h2>
+              <p>可分别设置 1–365 天。保存设置时不会删除数据。</p>
+            </div>
+            <RetentionSettingRow label="回收站" :load="loadTrashDays" :save="saveTrashDays">
+              笔记、知识点和课程到期后会自动彻底删除。新期限仅适用于之后移入回收站的内容。
+            </RetentionSettingRow>
+            <RetentionSettingRow
+              label="孤儿卡片"
+              :load="reviewApi.getOrphanRetentionDays"
+              :save="reviewApi.updateOrphanRetentionDays"
+            >
+              从笔记中移除的复习卡片会暂时保留。同步对应笔记或手动清理时，超过新期限的孤儿卡片及其复习记录会被永久删除。
+            </RetentionSettingRow>
+          </section>
+
           <section class="settings-card">
             <div class="settings-card__head">
               <div class="settings-card__title">
@@ -391,6 +430,7 @@ onBeforeUnmount(() => {
             </template>
           </section>
 
+          <CloudMaterials />
           <CloudBackupPanel />
         </div>
 
@@ -442,20 +482,24 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .settings-page {
+  container: page / inline-size;
+  height: 100%;
+  padding: 24px var(--space-page) 0;
   gap: 20px;
 }
 
 .settings-layout {
   display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: clamp(200px, 17%, 300px) minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
 }
 
 .settings-nav {
-  position: sticky;
-  top: 0;
   display: flex;
+  overflow-y: auto;
   flex-direction: column;
   gap: 4px;
 }
@@ -496,11 +540,11 @@ onBeforeUnmount(() => {
 .settings-nav__text strong {
   color: var(--color-text-secondary);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .settings-nav__item.is-active .settings-nav__text strong {
-  color: var(--color-text);
+  color: var(--color-accent-strong);
 }
 
 .settings-nav__text small {
@@ -511,38 +555,25 @@ onBeforeUnmount(() => {
 .settings-content {
   container: settings / inline-size;
   min-width: 0;
+  min-height: 0;
 }
 
 .settings-pane {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 8px 40px 0;
+}
+
+.settings-pane > * {
+  flex-shrink: 0;
 }
 
 .settings-pane.is-hidden {
   display: none;
-}
-
-.settings-pane:not(.is-hidden) {
-  animation: settings-pane-in 0.22s ease;
-}
-
-@keyframes settings-pane-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .settings-pane:not(.is-hidden) {
-    animation: none;
-  }
 }
 
 .settings-card {
@@ -780,14 +811,22 @@ onBeforeUnmount(() => {
   text-underline-offset: 3px;
 }
 
+@media (max-width: 800px) {
+  .settings-page { padding: 18px 20px 0; }
+}
+
+@media (max-width: 520px) {
+  .settings-page { padding: 16px 12px 0; }
+}
+
 @container page (max-width: 820px) {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
     gap: 14px;
   }
 
   .settings-nav {
-    position: static;
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
@@ -808,7 +847,12 @@ onBeforeUnmount(() => {
 }
 
 @container settings (max-width: 600px) {
-  .settings-row,
+  .settings-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
   .data-grid,
   .settings-actions {
     align-items: stretch;

@@ -17,6 +17,9 @@ pub struct SearchHit {
     pub course_id: Option<String>,
     /// 结果关联的知识点（用于跳转笔记工作区与知识关联页）
     pub knowledge_point_id: Option<String>,
+    /// 资料正文命中时的阅读定位（page/slide/block/offset）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locator: Option<String>,
     pub updated_at: Option<String>,
 }
 
@@ -31,4 +34,5 @@ pub struct GlobalSearchResult {
     pub notes: Vec<SearchHit>,
     pub tags: Vec<SearchHit>,
     pub relations: Vec<SearchHit>,
+    pub materials: Vec<SearchHit>,
 }

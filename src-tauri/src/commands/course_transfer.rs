@@ -51,7 +51,7 @@ fn ensure_json_extension(path: PathBuf) -> PathBuf {
 }
 
 /// 读取课程及其下全部内容，组装成课程包
-fn load_package(conn: &Connection, course_id: &str) -> Result<CoursePackage, String> {
+pub(crate) fn load_package(conn: &Connection, course_id: &str) -> Result<CoursePackage, String> {
     let course = conn
         .query_row(
             "SELECT name, description, created_at, updated_at FROM courses WHERE id = ?1",
@@ -101,6 +101,7 @@ fn load_package(conn: &Connection, course_id: &str) -> Result<CoursePackage, Str
                    FROM notes n
                    JOIN knowledge_points kp ON n.knowledge_point_id = kp.id
                   WHERE kp.course_id = ?1
+                    AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
                   ORDER BY n.created_at ASC, n.id ASC",
             )
             .map_err(|e| db_error("读取课程笔记", e))?;
@@ -132,6 +133,7 @@ fn load_package(conn: &Connection, course_id: &str) -> Result<CoursePackage, Str
                    JOIN notes n ON nt.note_id = n.id
                    JOIN knowledge_points kp ON n.knowledge_point_id = kp.id
                   WHERE kp.course_id = ?1
+                    AND NOT EXISTS (SELECT 1 FROM note_trash tr WHERE tr.note_id = n.id)
                   ORDER BY t.name ASC",
             )
             .map_err(|e| db_error("读取课程标签", e))?;
@@ -221,6 +223,9 @@ fn load_package(conn: &Connection, course_id: &str) -> Result<CoursePackage, Str
         notes,
         relations,
         relation_types,
+        material_links: Vec::new(),
+        material_tags: Vec::new(),
+        material_excerpts: Vec::new(),
     })
 }
 
@@ -274,6 +279,63 @@ fn validate_package(package: &CoursePackage) -> Result<(), String> {
         }
     }
 
+    let mut link_keys: HashSet<(&str, &str)> = HashSet::new();
+    for link in &package.material_links {
+        if link.material_id.trim().is_empty() {
+            return Err("课程包中的资料关联缺少资料标识".into());
+        }
+        if !point_ids.contains(link.knowledge_point_id.as_str()) {
+            return Err("课程包中的资料关联指向了不存在的知识点".into());
+        }
+        if link.locator.is_some() != link.end_locator.is_some() {
+            return Err("课程包中的资料关联起止范围不完整".into());
+        }
+        if !link_keys.insert((link.material_id.as_str(), link.knowledge_point_id.as_str())) {
+            return Err("课程包中存在重复的资料关联".into());
+        }
+    }
+    for tag in &package.material_tags {
+        if tag.material_id.trim().is_empty() {
+            return Err("课程包中的资料标签缺少资料标识".into());
+        }
+        crate::commands::tag::validate_tag_name(&tag.tag)?;
+    }
+    for excerpt in &package.material_excerpts {
+        if excerpt.material_id.trim().is_empty() {
+            return Err("课程包中的摘录缺少资料标识".into());
+        }
+        if excerpt.locator.trim().is_empty() || excerpt.quote.trim().is_empty() {
+            return Err("课程包中的摘录缺少定位或内容".into());
+        }
+        if let Some(point_id) = &excerpt.knowledge_point_id
+            && !point_ids.contains(point_id.as_str())
+        {
+            return Err("课程包中的摘录指向了不存在的知识点".into());
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_material_refs(
+    package: &CoursePackage,
+    material_ids: &HashSet<String>,
+) -> Result<(), String> {
+    for link in &package.material_links {
+        if !material_ids.contains(&link.material_id) {
+            return Err("课程包中的资料关联指向了不存在的资料".into());
+        }
+    }
+    for tag in &package.material_tags {
+        if !material_ids.contains(&tag.material_id) {
+            return Err("课程包中的资料标签指向了不存在的资料".into());
+        }
+    }
+    for excerpt in &package.material_excerpts {
+        if !material_ids.contains(&excerpt.material_id) {
+            return Err("课程包中的摘录指向了不存在的资料".into());
+        }
+    }
     Ok(())
 }
 
@@ -375,6 +437,16 @@ fn resolve_tag(conn: &Connection, name: &str) -> Result<String, String> {
 
 /// 在一个事务内写入课程包，任何一步失败都会整体回滚
 fn import_package(conn: &mut Connection, package: CoursePackage) -> Result<CourseImportResult, String> {
+    if !package.material_links.is_empty()
+        || !package.material_tags.is_empty()
+        || !package.material_excerpts.is_empty()
+    {
+        return Err("纯结构课程包不含资料关联、标签或摘录，请使用完整课程包导入".into());
+    }
+    import_full(conn, package, None)
+}
+
+pub(crate) fn import_full(conn: &mut Connection, mut package: CoursePackage, files: Option<(Vec<crate::materials::Item>,Connection)>) -> Result<CourseImportResult,String> {
     let now_at = chrono::Utc::now();
     let timestamp = now_at.to_rfc3339();
     let tx = conn
@@ -437,6 +509,9 @@ fn import_package(conn: &mut Connection, package: CoursePackage) -> Result<Cours
         .map_err(|e| db_error("建立知识点层级", e))?;
     }
 
+    if let Some((items, source))=files {
+        crate::materials::attach_course(&tx, &mut package, &course_id, &source, items, &point_ids)?;
+    }
     let mut note_count = 0_i64;
     let mut tag_names: HashSet<String> = HashSet::new();
 
@@ -560,7 +635,9 @@ pub fn export_course_package(
     let package = load_package(&conn, &course_id)?;
     let path = ensure_json_extension(PathBuf::from(destination));
 
-    write_package(&package, &path)?;
+    if path.extension().is_some_and(|x|x.eq_ignore_ascii_case("kgn")) {
+        crate::materials::write_course(&conn, &course_id, &package, &path)?;
+    } else { write_package(&package, &path)?; }
 
     let tag_count = package
         .notes
@@ -587,8 +664,20 @@ pub fn import_course_package(app: AppHandle, source: String) -> Result<CourseImp
         return Err("请选择要导入的课程包".into());
     }
 
-    let package = read_package(Path::new(source))?;
     let mut conn = get_connection(&app)?;
+    if Path::new(source).extension().is_some_and(|x|x.eq_ignore_ascii_case("kgn")) {
+        let (package,items,archive) = crate::materials::read_course(Path::new(source))?;
+        validate_package(&package)?;
+        let material_ids = crate::materials::item_ids(&items);
+        validate_material_refs(&package, &material_ids)?;
+        let guard = crate::materials::FILES.lock().map_err(|e|e.to_string())?;
+        let result=import_full(&mut conn,package,Some((items,archive)))?;
+        drop(guard);
+        let service=app.try_state::<IndexService>();
+        let _=hooks::on_course_imported(&conn, service.as_deref());
+        return Ok(result)
+    }
+    let package = read_package(Path::new(source))?;
     let service = app
         .try_state::<IndexService>()
         .map(|state| state.inner().clone());

@@ -3,12 +3,16 @@ mod backup;
 mod cloud_backup;
 mod commands;
 mod db;
+mod materials;
 mod models;
 mod point_path;
 pub mod rag;
 #[allow(dead_code)] // 复习模块在 T3/T7 逐步接入
 mod review;
 mod text;
+
+#[cfg(test)]
+mod test_support;
 
 use std::sync::Arc;
 
@@ -33,6 +37,7 @@ pub fn run() {
             db::initialize_database(app.handle()).map_err(std::io::Error::other)?;
 
             let db_path = db::database_path(app.handle()).map_err(std::io::Error::other)?;
+            materials::startup(&db_path).map_err(std::io::Error::other)?;
             let resource_dir = app.path().resource_dir().ok();
             let app_data_dir = app.path().app_data_dir().ok();
             #[cfg(debug_assertions)]
@@ -52,9 +57,17 @@ pub fn run() {
             let assistant_service = assistant::service::AssistantService::new(
                 db_path.clone(),
                 Arc::clone(&registry),
-                credential_store,
+                Arc::clone(&credential_store),
                 Arc::new(assistant::transport::UreqChatTransport::new()),
                 Arc::new(assistant::service::TauriAssistantEventSink::new(
+                    app.handle().clone(),
+                )),
+            );
+            let card_generation_service = assistant::card_generation::CardGenerationService::new(
+                db_path.clone(),
+                Arc::clone(&credential_store),
+                Arc::new(assistant::transport::UreqChatTransport::new()),
+                Arc::new(assistant::card_generation::TauriCardGenerationEventSink::new(
                     app.handle().clone(),
                 )),
             );
@@ -67,6 +80,7 @@ pub fn run() {
             let _ = service.auto_increment_after_startup();
             app.manage(service);
             app.manage(assistant_service);
+            app.manage(card_generation_service);
 
             let cloud_backup_service =
                 commands::cloud_backup::initialize_cloud_backup_service(app.handle())
@@ -80,6 +94,41 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            materials::prepare_material_import,
+            materials::commit_material_import,
+            materials::cancel_material_import,
+            materials::list_materials,
+            materials::read_material,
+            materials::manage_material,
+            materials::archive::material_cloud_policy,
+            materials::convert::office_converter_status,
+            materials::study::preview_material_study,
+            materials::study::generate_material_study,
+            materials::structure::apply_material_structure,
+            materials::jobs::cancel_material_job,
+            materials::ocr::recognize_material_page,
+            materials::ocr::get_material_ocr,
+            materials::reading::get_material_reading_state,
+            materials::reading::save_material_progress,
+            materials::reading::add_material_bookmark,
+            materials::reading::delete_material_bookmark,
+            materials::reading::index_material_sections,
+            materials::reading::clear_material_sections,
+            materials::reading::get_material_note_draft,
+            materials::reading::save_material_note_draft,
+            materials::links::get_material_links,
+            materials::links::add_material_link,
+            materials::links::remove_material_link,
+            materials::links::list_point_materials,
+            materials::links::get_material_move_impact,
+            materials::links::get_knowledge_point_move_impact,
+            materials::links::get_material_tags,
+            materials::links::attach_material_tag,
+            materials::links::detach_material_tag,
+            materials::links::list_material_excerpts,
+            materials::links::add_material_excerpt,
+            materials::links::remove_material_excerpt,
+            materials::links::resolve_material_reference,
             commands::assistant::list_chat_conversations,
             commands::assistant::get_chat_conversation,
             commands::assistant::rename_chat_conversation,
@@ -89,6 +138,12 @@ pub fn run() {
             commands::assistant::apply_chat_action,
             commands::assistant::reject_chat_action,
             commands::assistant::undo_chat_action,
+            commands::ai_cards::start_ai_card_generation,
+            commands::ai_cards::cancel_ai_card_generation,
+            commands::ai_cards::get_ai_card_proposal,
+            commands::ai_cards::apply_ai_card_proposal,
+            commands::ai_cards::reject_ai_card_proposal,
+            commands::ai_cards::undo_ai_card_proposal,
             commands::course::list_courses,
             commands::course::get_course,
             commands::course::create_course,
@@ -109,6 +164,20 @@ pub fn run() {
             commands::note::list_point_notes,
             commands::note::save_note,
             commands::note::delete_note,
+            commands::note_history::list_note_versions,
+            commands::note_history::get_note_version,
+            commands::note_history::create_note_version,
+            commands::note_history::restore_note_version,
+            commands::note_trash::list_trash_notes,
+            commands::note_trash::restore_note_from_trash,
+            commands::note_trash::purge_note_from_trash,
+            commands::note_trash::empty_trash,
+            commands::note_trash::get_trash_settings,
+            commands::note_trash::update_trash_settings,
+            commands::trash_subtree::list_trash_subtrees,
+            commands::trash_subtree::get_trash_subtree_restore_preview,
+            commands::trash_subtree::restore_trash_subtree,
+            commands::trash_subtree::purge_trash_subtree,
             commands::note::list_notes,
             commands::note::search_notes,
             commands::note::export_note_markdown,
@@ -179,12 +248,16 @@ pub fn run() {
             commands::review::get_note_review_summary,
             commands::review::get_review_overview,
             commands::review::get_review_queue,
+            commands::review::get_course_mastery,
+            commands::review::get_point_mastery_detail,
             commands::review::preview_review,
             commands::review::submit_review,
             commands::review::get_review_settings,
             commands::review::update_review_settings,
             commands::review::list_review_cards,
             commands::review::resync_review_cards,
+            commands::review::get_orphan_retention_days,
+            commands::review::update_orphan_retention_days,
             commands::review::purge_orphaned_review_cards,
             commands::review::get_review_stats,
             commands::review::undo_last_review,

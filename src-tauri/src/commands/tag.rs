@@ -108,7 +108,10 @@ fn list_tag_summaries(
     keyword: Option<&str>,
 ) -> Result<Vec<TagSummary>, String> {
     let base = "SELECT t.id, t.name,
-                       (SELECT COUNT(*) FROM note_tags nt WHERE nt.tag_id = t.id)
+                       (SELECT COUNT(*) FROM note_tags nt
+                        JOIN notes n ON n.id = nt.note_id
+                        WHERE nt.tag_id = t.id
+                          AND NOT EXISTS (SELECT 1 FROM note_trash tr WHERE tr.note_id = n.id))
                 FROM tags t";
 
     let sql = match keyword.map(str::trim).filter(|keyword| !keyword.is_empty()) {
@@ -175,7 +178,10 @@ fn rename_tag(conn: &Connection, tag_id: &str, name: &str) -> Result<Tag, String
 /// 统计标签仍被多少条笔记引用
 pub(crate) fn tag_reference_count(conn: &Connection, tag_id: &str) -> Result<i64, String> {
     conn.query_row(
-        "SELECT COUNT(*) FROM note_tags WHERE tag_id = ?1",
+        "SELECT COUNT(*) FROM note_tags nt
+         JOIN notes n ON n.id = nt.note_id
+         WHERE nt.tag_id = ?1
+           AND NOT EXISTS (SELECT 1 FROM note_trash tr WHERE tr.note_id = n.id)",
         [tag_id],
         |row| row.get(0),
     )
@@ -212,13 +218,14 @@ pub(crate) fn tags_of_note(conn: &Connection, note_id: &str) -> Result<Vec<Tag>,
 }
 
 pub(crate) fn attach_tag(conn: &Connection, note_id: &str, tag_id: &str) -> Result<(), String> {
-    let note_exists: i64 = conn
-        .query_row("SELECT COUNT(*) FROM notes WHERE id = ?1", [note_id], |row| {
-            row.get(0)
-        })
-        .map_err(|e| db_error("读取笔记", e))?;
-    if note_exists == 0 {
-        return Err("笔记不存在或已被删除，请刷新后重试".into());
+    match crate::review::trash::note_state(conn, note_id)? {
+        crate::review::trash::NoteState::Active => {}
+        crate::review::trash::NoteState::Trashed => {
+            return Err("NOTE_TRASHED: 笔记已移入回收站，无法添加标签".into());
+        }
+        crate::review::trash::NoteState::Missing => {
+            return Err("笔记不存在或已被删除，请刷新后重试".into());
+        }
     }
 
     require_tag(conn, tag_id)?;
@@ -346,8 +353,7 @@ mod tests {
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
-        conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("初始化数据库失败");
+        crate::db::run_migrations(&conn).expect("执行迁移失败");
         conn
     }
 

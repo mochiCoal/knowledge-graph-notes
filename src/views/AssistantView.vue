@@ -10,10 +10,25 @@ import AssistantMessageList from '@/components/assistant/AssistantMessageList.vu
 import AssistantTopBar from '@/components/assistant/AssistantTopBar.vue'
 import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
+import { notesApi } from '@/services/notes'
 import { useAssistantStore } from '@/stores/assistant'
-import type { ChatConversationSummary, ChatMode, ChatSource } from '@/types/assistant'
-import { getAssistantIndexNotice, parseAssistantRouteQuery } from '@/utils/assistant'
+import type {
+  ChatConversationSummary,
+  ChatMentionInput,
+  ChatMessageMention,
+  ChatMode,
+  ChatSource,
+  MentionNoteStatus,
+} from '@/types/assistant'
+import {
+  AI_ORGANIZE_DRAFT,
+  getAssistantIndexNotice,
+  parseAssistantRouteQuery,
+} from '@/utils/assistant'
+import { computeMentionOffsets, normalizeMentionTitle } from '@/utils/assistantMentions'
 import { resolveSourceNavigation } from '@/utils/assistantCitations'
+
+const TARGET_NOTE_UNAVAILABLE_TEXT = '目标笔记已删除或不可用，请重新选择'
 
 const route = useRoute()
 const router = useRouter()
@@ -37,6 +52,8 @@ watch(
 )
 
 const draft = ref('')
+const draftMentions = ref<ChatMentionInput[]>([])
+const routeNoteNotice = ref('')
 const mobilePane = ref<'list' | 'chat'>('chat')
 const composerRef = ref<InstanceType<typeof AssistantComposer> | null>(null)
 
@@ -75,8 +92,36 @@ const hasNotices = computed(
     providerGuideVisible.value ||
     Boolean(assistant.providersError) ||
     cloudGateVisible.value ||
-    Boolean(assistant.actionError),
+    Boolean(assistant.actionError) ||
+    Boolean(routeNoteNotice.value),
 )
+
+interface TargetNoteContext {
+  title: string
+  status: MentionNoteStatus
+  recent: boolean
+}
+
+const targetNoteContext = computed<TargetNoteContext | null>(() => {
+  if (assistant.mode !== 'agent') return null
+  if (draftMentions.value.length > 0) {
+    const first = [...draftMentions.value].sort(
+      (left, right) => left.startOffset - right.startOffset,
+    )[0]
+    const title = first ? normalizeMentionTitle(first.title) ?? first.title.trim() : ''
+    if (!first || !title) return null
+    return { title, status: 'available', recent: false }
+  }
+  if (draft.value.trim()) return null
+  let latest: ChatMessageMention | null = null
+  for (const message of messages.value) {
+    if (message.role !== 'user') continue
+    const target = (message.mentions ?? []).find((mention) => mention.role === 'target')
+    if (target) latest = target
+  }
+  if (!latest) return null
+  return { title: latest.note_title, status: latest.note_status, recent: true }
+})
 
 const deleteMessage = computed(() => {
   const target = deleteTarget.value
@@ -87,15 +132,59 @@ const deleteMessage = computed(() => {
 
 let consumingQuery = false
 
+async function loadRouteTargetNote(
+  noteId: string,
+  knowledgePointId: string | null,
+): Promise<{ title: string } | null> {
+  if (knowledgePointId) {
+    try {
+      const note = await notesApi.getNote(knowledgePointId, noteId)
+      return note && note.id === noteId ? { title: note.title } : null
+    } catch {
+      return null
+    }
+  }
+  try {
+    const summaries = await notesApi.listNotes()
+    const summary = summaries.find((item) => item.id === noteId)
+    return summary ? { title: summary.title } : null
+  } catch {
+    return null
+  }
+}
+
 async function consumeRouteQuery() {
   if (consumingQuery) return
   const parsed = parseAssistantRouteQuery(route.query as Record<string, unknown>)
   if (!parsed.hasAny) return
   consumingQuery = true
   try {
+    if (parsed.noteId) assistant.createConversation()
     assistant.applyRouteQuery(parsed.mode, parsed.knowledgePointId)
-    if (parsed.draft !== null) {
+    routeNoteNotice.value = ''
+    if (parsed.noteId) {
+      const note = await loadRouteTargetNote(parsed.noteId, parsed.knowledgePointId)
+      const title = note ? normalizeMentionTitle(note.title) : null
+      if (title) {
+        const body = parsed.draft ?? AI_ORGANIZE_DRAFT
+        const serialized = computeMentionOffsets([
+          { type: 'mention', mention: { noteId: parsed.noteId, title } },
+          { type: 'text', text: ` ${body}` },
+        ])
+        draft.value = serialized.content
+        draftMentions.value = serialized.mentions
+        mobilePane.value = 'chat'
+        void nextTick(() => composerRef.value?.focusAtEnd())
+      } else {
+        routeNoteNotice.value = TARGET_NOTE_UNAVAILABLE_TEXT
+        draft.value = parsed.draft ?? ''
+        draftMentions.value = []
+        mobilePane.value = 'chat'
+        if (draft.value) void nextTick(() => composerRef.value?.focus())
+      }
+    } else if (parsed.draft !== null) {
       draft.value = parsed.draft
+      draftMentions.value = []
       mobilePane.value = 'chat'
       void nextTick(() => composerRef.value?.focus())
     }
@@ -125,6 +214,8 @@ function reloadDetail() {
 
 function openNewConversation() {
   draft.value = ''
+  draftMentions.value = []
+  routeNoteNotice.value = ''
   assistant.createConversation()
   mobilePane.value = 'chat'
   void nextTick(() => composerRef.value?.focus())
@@ -145,6 +236,8 @@ function handleModeChange(nextMode: ChatMode) {
 
 function fillSamplePrompt(text: string) {
   draft.value = text
+  draftMentions.value = []
+  routeNoteNotice.value = ''
   mobilePane.value = 'chat'
   void nextTick(() => composerRef.value?.focus())
 }
@@ -152,9 +245,12 @@ function fillSamplePrompt(text: string) {
 async function handleSend() {
   const content = draft.value
   if (!content.trim()) return
-  const started = await assistant.sendMessage(content)
+  const mentions = draftMentions.value
+  const started = await assistant.sendMessage(content, mentions)
   if (started) {
     draft.value = ''
+    draftMentions.value = []
+    routeNoteNotice.value = ''
     void nextTick(() => composerRef.value?.focus())
   }
 }
@@ -253,7 +349,7 @@ onMounted(async () => {
 })
 
 watch(
-  () => [route.query.mode, route.query.kp, route.query.draft],
+  () => [route.query.mode, route.query.kp, route.query.note, route.query.draft],
   () => {
     if (!assistant.initialized) return
     void consumeRouteQuery()
@@ -292,6 +388,9 @@ watch(
         :saving-provider="assistant.savingProviderId"
         :topic="topic"
         :context-knowledge-point-id="assistant.contextKnowledgePointId"
+        :target-note-title="targetNoteContext?.title"
+        :target-note-status="targetNoteContext?.status"
+        :target-note-recent="targetNoteContext?.recent"
         @toggle-conversations="mobilePane = 'list'"
         @mode-change="handleModeChange"
         @provider-change="handleProviderChange"
@@ -323,6 +422,14 @@ watch(
           <span class="assistant-banner__text">{{ assistant.cloudGate.message }}</span>
           <button class="ghost-button assistant-banner__btn" type="button" @click="goSettings('intelligence')">
             前往设置
+          </button>
+        </div>
+
+        <div v-if="routeNoteNotice" class="assistant-banner assistant-banner--warning" role="alert">
+          <AppIcon name="alert" :size="15" />
+          <span class="assistant-banner__text">{{ routeNoteNotice }}</span>
+          <button class="assistant-banner__dismiss" type="button" @click="routeNoteNotice = ''">
+            关闭
           </button>
         </div>
 
@@ -367,6 +474,7 @@ watch(
         <AssistantComposer
           ref="composerRef"
           v-model="draft"
+          :mentions="draftMentions"
           :mode="assistant.mode"
           :busy="isBusy"
           :stopping="isStopping"
@@ -374,6 +482,7 @@ watch(
           :disabled="Boolean(assistant.chatBlockReason)"
           :disabled-reason="assistant.chatBlockReason"
           @send="handleSend"
+          @update:mentions="draftMentions = $event"
           @stop="handleStop"
         />
       </div>

@@ -6,8 +6,7 @@
  * - light：强制日间
  * - dark：强制夜间
  *
- * 真正的颜色定义在 src/styles/tokens.css 的 `[data-theme]` 中，
- * 这里只负责读取偏好、解析最终主题并写入 <html data-theme="...">。
+ * 配色独立于明暗模式，分别通过根元素的 data-palette、data-theme 生效。
  */
 
 export type ThemeMode = 'auto' | 'light' | 'dark'
@@ -15,6 +14,16 @@ export type ResolvedTheme = 'light' | 'dark'
 
 /** 与 index.html 首屏脚本中的键保持一致 */
 export const THEME_STORAGE_KEY = 'kgn:theme-mode'
+export const PALETTE_STORAGE_KEY = 'kgn:palette'
+
+export const PALETTE_OPTIONS = [
+  { value: 'green', label: '松绿' },
+  { value: 'blue', label: '雾蓝' },
+  { value: 'sand', label: '暖砂' },
+  { value: 'purple', label: '鸢紫' },
+] as const
+export type Palette = (typeof PALETTE_OPTIONS)[number]['value']
+export const DEFAULT_PALETTE: Palette = 'green'
 
 export interface ThemeOption {
   value: ThemeMode
@@ -41,12 +50,29 @@ export function readStoredThemeMode(): ThemeMode {
   }
 }
 
-export function persistThemeMode(mode: ThemeMode): void {
+export function readStoredPalette(): Palette {
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, mode)
+    const stored = window.localStorage.getItem(PALETTE_STORAGE_KEY)
+    return PALETTE_OPTIONS.find(({ value }) => value === stored)?.value ?? DEFAULT_PALETTE
+  } catch {
+    return DEFAULT_PALETTE
+  }
+}
+
+function persistPreference(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
   } catch {
     // localStorage 不可用时忽略，仅影响主题偏好的记忆
   }
+}
+
+export function persistThemeMode(mode: ThemeMode): void {
+  persistPreference(THEME_STORAGE_KEY, mode)
+}
+
+export function persistPalette(palette: Palette): void {
+  persistPreference(PALETTE_STORAGE_KEY, palette)
 }
 
 export function getSystemPrefersDark(): boolean {
@@ -63,6 +89,7 @@ export function resolveTheme(mode: ThemeMode, systemPrefersDark: boolean): Resol
   return mode
 }
 
-export function applyTheme(theme: ResolvedTheme): void {
+export function applyTheme(theme: ResolvedTheme, palette: Palette): void {
   document.documentElement.setAttribute('data-theme', theme)
+  document.documentElement.setAttribute('data-palette', palette)
 }

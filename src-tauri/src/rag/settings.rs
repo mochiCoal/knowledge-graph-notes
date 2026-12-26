@@ -658,7 +658,7 @@ mod tests {
         let conn = setup();
         let settings = get_backend_settings(&conn).expect("读取设置失败");
         assert_eq!(settings, BackendSettings::default());
-        assert_eq!(setting_count(&conn), 17);
+        assert_eq!(setting_count(&conn), 18);
 
         let expected = [
             ("embedding.mode", "\"local\""),
@@ -678,6 +678,7 @@ mod tests {
             ("index.batch_size", "16"),
             ("index.max_concurrency", "1"),
             ("usage.retention_days", "90"),
+            ("trash.retention_days", "30"),
         ];
         for (key, value) in expected {
             assert_eq!(raw_value(&conn, key), value, "默认值不符合约定：{key}");
@@ -690,7 +691,7 @@ mod tests {
         .expect("修改已有设置失败");
         ensure_defaults(&conn).expect("重复补齐默认设置失败");
 
-        assert_eq!(setting_count(&conn), 17);
+        assert_eq!(setting_count(&conn), 18);
         assert_eq!(raw_value(&conn, "embedding.auto_update"), "false");
         assert!(
             !get_backend_settings(&conn)

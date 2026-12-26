@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { materialDeleteSummary } from '@/services/materials'
+import MaterialPanel from '@/components/materials/MaterialPanel.vue'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -35,6 +37,7 @@ const errorMessage = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 const formOpen = ref(false)
 const deleteOpen = ref(false)
+const materialSummary = ref('')
 const deleteReviewCardCount = ref(0)
 let deletePrequeryToken = 0
 const deleting = ref(false)
@@ -47,8 +50,8 @@ const deleteMessage = computed(() => {
   const base =
     `确定删除「${course.value.name}」吗？该课程下的 ` +
     `${course.value.knowledge_point_count} 个知识点、${course.value.note_count} 条笔记，` +
-    '以及相关的标签关联和知识点关联会一并删除，且无法恢复。'
-  return buildCourseDeleteConfirmDescription(base, deleteReviewCardCount.value)
+    '以及相关的标签关联和知识点关联会一并移入回收站，可在保留期限内恢复。'
+  return buildCourseDeleteConfirmDescription(base + materialSummary.value, deleteReviewCardCount.value)
 })
 
 /** 把课程下的知识点按 parent_id 展开成带层级深度的扁平列表 */
@@ -132,6 +135,10 @@ async function requestDelete(): Promise<void> {
   if (!target) return
   const token = ++deletePrequeryToken
   actionError.value = null
+  materialSummary.value = ''
+  void materialDeleteSummary(target.id).then(summary => {
+    if(token === deletePrequeryToken) materialSummary.value = summary
+  }).catch(() => {})
   deleteReviewCardCount.value = 0
   deleteOpen.value = true
 
@@ -263,6 +270,7 @@ async function exportCurrentCourse(): Promise<void> {
         <span>更新于 {{ formatDate(course.updated_at) }}</span>
       </section>
 
+      <MaterialPanel :course-id="courseId" @structured="load" />
       <div class="course-sections">
         <section class="detail-card">
           <header class="detail-card__head">

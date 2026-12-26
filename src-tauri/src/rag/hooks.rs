@@ -172,7 +172,11 @@ fn collect_notes_for_points(
     let mut notes = Vec::new();
     for point_id in point_ids {
         let mut stmt = conn
-            .prepare("SELECT id FROM notes WHERE knowledge_point_id = ?1")
+            .prepare(
+                "SELECT id FROM notes n
+                 WHERE n.knowledge_point_id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
+            )
             .map_err(|e| hook_error("收集知识点笔记", e))?;
         let rows = stmt
             .query_map([point_id], |row| row.get::<_, String>(0))
@@ -191,12 +195,24 @@ pub fn on_note_saved(
     note_id: &str,
     service: Option<&IndexService>,
 ) -> Result<(), String> {
+    on_notes_saved(conn, &[note_id.to_string()], service)
+}
+
+/// 批量标记笔记脏源；多个笔记共用一次调度，避免重复唤醒索引。
+pub fn on_notes_saved(
+    conn: &Connection,
+    note_ids: &[String],
+    service: Option<&IndexService>,
+) -> Result<(), String> {
     let records = profile_records(conn)?;
-    if records.is_empty() {
+    if records.is_empty() || note_ids.is_empty() {
         return Ok(());
     }
     let now = now_timestamp();
-    let dirty_sources = [("note", note_id)];
+    let dirty_sources: Vec<(&str, &str)> = note_ids
+        .iter()
+        .map(|id| ("note", id.as_str()))
+        .collect();
     let schedule = mark_sources_dirty(conn, &records, &dirty_sources, &now)?;
     if let Some(profile_id) = schedule {
         schedule_auto_update(service, &profile_id, false)?;
@@ -209,8 +225,17 @@ pub fn on_note_deleted(
     note_id: &str,
     service: Option<&IndexService>,
 ) -> Result<(), String> {
+    on_notes_deleted(conn, &[note_id.to_string()], service)
+}
+
+/// 批量移除笔记脏源与索引块，并按 profile 只刷新一次状态。
+pub fn on_notes_deleted(
+    conn: &Connection,
+    note_ids: &[String],
+    service: Option<&IndexService>,
+) -> Result<(), String> {
     let records = profile_records(conn)?;
-    if records.is_empty() {
+    if records.is_empty() || note_ids.is_empty() {
         return Ok(());
     }
     let active = active_profile_if_auto(conn)?;
@@ -219,7 +244,15 @@ pub fn on_note_deleted(
         if !is_tracked_profile(record) && record.status.active_generation <= 0 {
             continue;
         }
-        delete_dirty(conn, &record.profile.id, "note", note_id)?;
+        for note_id in note_ids {
+            delete_dirty(conn, &record.profile.id, "note", note_id)?;
+            conn.execute(
+                "DELETE FROM rag_chunks
+                 WHERE profile_id = ?1 AND source_kind = 'note' AND source_id = ?2",
+                params![record.profile.id, note_id],
+            )
+            .map_err(|e| hook_error("清理笔记索引块", e))?;
+        }
         mark_stale_if_ready(conn, record)?;
         refresh_chunk_count(
             conn,
@@ -262,6 +295,20 @@ pub fn on_point_changed(
     Ok(())
 }
 
+fn delete_source_chunks(
+    conn: &Connection,
+    profile_id: &str,
+    source_kind: &str,
+    source_id: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM rag_chunks WHERE profile_id = ?1 AND source_kind = ?2 AND source_id = ?3",
+        params![profile_id, source_kind, source_id],
+    )
+    .map_err(|e| hook_error("清理索引块", e))?;
+    Ok(())
+}
+
 pub fn on_points_deleted(
     conn: &Connection,
     point_ids: &[String],
@@ -280,9 +327,11 @@ pub fn on_points_deleted(
         }
         for id in point_ids {
             delete_dirty(conn, &record.profile.id, "point", id)?;
+            delete_source_chunks(conn, &record.profile.id, "point", id)?;
         }
         for id in note_ids {
             delete_dirty(conn, &record.profile.id, "note", id)?;
+            delete_source_chunks(conn, &record.profile.id, "note", id)?;
         }
         mark_stale_if_ready(conn, record)?;
         refresh_chunk_count(conn, &record.profile.id, record.status.active_generation)?;
@@ -340,11 +389,14 @@ pub fn on_course_deleted(
             continue;
         }
         delete_dirty(conn, &record.profile.id, "course", course_id)?;
+        delete_source_chunks(conn, &record.profile.id, "course", course_id)?;
         for id in point_ids {
             delete_dirty(conn, &record.profile.id, "point", id)?;
+            delete_source_chunks(conn, &record.profile.id, "point", id)?;
         }
         for id in note_ids {
             delete_dirty(conn, &record.profile.id, "note", id)?;
+            delete_source_chunks(conn, &record.profile.id, "note", id)?;
         }
         mark_stale_if_ready(conn, record)?;
         refresh_chunk_count(conn, &record.profile.id, record.status.active_generation)?;
@@ -388,7 +440,10 @@ pub fn on_course_imported(
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|e| hook_error("读取知识点列表", e))?;
         let notes: Vec<String> = conn
-            .prepare("SELECT id FROM notes")
+            .prepare(
+                "SELECT n.id FROM notes n
+                 WHERE NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
+            )
             .map_err(|e| hook_error("读取笔记列表", e))?
             .query_map([], |row| row.get::<_, String>(0))
             .map_err(|e| hook_error("读取笔记列表", e))?

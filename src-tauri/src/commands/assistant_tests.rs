@@ -20,7 +20,7 @@ use crate::assistant::transport::{
     ChatTransport, ScriptedChatTransport, ScriptedResponse, ScriptedStep,
 };
 use crate::db;
-use crate::models::assistant::{ChatRunContext, ChatRunOptions, ChatSource};
+use crate::models::assistant::{ChatMentionInput, ChatRunContext, ChatRunOptions, ChatSource};
 use crate::models::rag::CreateEmbeddingProfileInput;
 use crate::rag::credentials::{CredentialStore, MemoryCredentialStore};
 use crate::rag::embedding::{
@@ -1816,4 +1816,452 @@ fn end_to_end_mock_qa_and_agent_organize_apply_hooks_and_undo() {
 
     drop(conn);
     index_service.shutdown();
+}
+
+fn push_plain_response(transport: &ScriptedChatTransport, text: &str) {
+    transport.push_response(ScriptedResponse::Stream(vec![
+        ScriptedStep::frame(
+            json!({ "choices": [{ "delta": { "content": text } }] }).to_string(),
+        ),
+        ScriptedStep::frame("[DONE]"),
+    ]));
+}
+
+fn seed_mention_notes(conn: &Connection) {
+    conn.execute_batch(
+        "
+        INSERT INTO courses (id, name, description, created_at, updated_at)
+        VALUES ('c1', '数据结构', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO knowledge_points
+            (id, course_id, parent_id, title, description, created_at, updated_at)
+        VALUES ('kp1', 'c1', NULL, '线性表', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+        VALUES
+            ('n1', 'kp1', '链表笔记', '链表正文', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n2', 'kp1', '数据库标题', '数据库正文', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n3', 'kp1', '回收站笔记', '回收站正文', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO note_trash (note_id, deleted_at, expire_at)
+        VALUES ('n3', '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z');
+        ",
+    )
+    .expect("写入提及测试业务数据失败");
+}
+
+#[test]
+fn mentions_persist_with_roles_offsets_titles_and_note_status_roundtrip() {
+    let (_dir, db_path) = setup_db();
+    {
+        let conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+        seed_mention_notes(&conn);
+        insert_ollama_provider(&conn);
+    }
+    let (service, transport, sink) = create_test_service(&db_path);
+    push_plain_response(&transport, "已整理");
+    let options = ChatRunOptions {
+        mode: "agent".to_string(),
+        use_retrieval: false,
+        mentions: vec![
+            ChatMentionInput {
+                note_id: "n1".to_string(),
+                title: "链表笔记".to_string(),
+                start_offset: 0,
+                end_offset: 5,
+            },
+            ChatMentionInput {
+                note_id: "n2".to_string(),
+                title: "旧快照标题".to_string(),
+                start_offset: 6,
+                end_offset: 12,
+            },
+        ],
+        ..ChatRunOptions::default()
+    };
+    let result = service
+        .start_chat_run(None, "  @链表笔记 @旧快照标题 整理目标  ", &options)
+        .expect("带提及的运行应启动成功");
+    assert!(
+        wait_for(Duration::from_secs(5), || sink.finished_events().len() == 1),
+        "等待首次运行结束超时"
+    );
+
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    let (title, content): (String, String) = conn
+        .query_row(
+            "SELECT (SELECT title FROM chat_conversations WHERE id = ?1),
+                    (SELECT content FROM chat_messages WHERE id = ?2)",
+            params![result.conversation_id, result.user_message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("读取会话标题与用户消息失败");
+    assert_eq!(title, "整理：链表笔记");
+    assert_eq!(content, "@链表笔记 @旧快照标题 整理目标");
+
+    let detail = get_chat_conversation_in_conn(&conn, &result.conversation_id)
+        .expect("读取会话详情失败");
+    assert_eq!(detail.conversation.title, "整理：链表笔记");
+    let user = &detail.messages[0];
+    assert_eq!(user.id, result.user_message_id);
+    assert_eq!(user.mentions.len(), 2);
+    assert_eq!(user.mentions[0].note_id, "n1");
+    assert_eq!(user.mentions[0].note_title, "链表笔记");
+    assert_eq!(user.mentions[0].role, "target");
+    assert_eq!(
+        (user.mentions[0].start_offset, user.mentions[0].end_offset),
+        (0, 5)
+    );
+    assert_eq!(user.mentions[0].message_id, result.user_message_id);
+    assert_eq!(user.mentions[0].note_status, "available");
+    assert!(!user.mentions[0].id.is_empty());
+    assert_eq!(user.mentions[1].note_id, "n2");
+    assert_eq!(user.mentions[1].note_title, "旧快照标题");
+    assert_eq!(user.mentions[1].role, "reference");
+    assert_eq!(
+        (user.mentions[1].start_offset, user.mentions[1].end_offset),
+        (6, 12)
+    );
+    assert_eq!(user.mentions[1].note_status, "available");
+    assert!(detail.messages[1].mentions.is_empty());
+    drop(conn);
+
+    // 在同一会话再次提及同一 note_id 应允许（唯一约束按 message_id）
+    push_plain_response(&transport, "再整理");
+    let second_options = ChatRunOptions {
+        mode: "agent".to_string(),
+        use_retrieval: false,
+        mentions: vec![ChatMentionInput {
+            note_id: "n1".to_string(),
+            title: "链表笔记".to_string(),
+            start_offset: 0,
+            end_offset: 5,
+        }],
+        ..ChatRunOptions::default()
+    };
+    let second = service
+        .start_chat_run(
+            Some(&result.conversation_id),
+            "@链表笔记 再整理",
+            &second_options,
+        )
+        .expect("同一会话第二次提及应成功");
+    assert!(
+        wait_for(Duration::from_secs(5), || sink.finished_events().len() == 2),
+        "等待第二次运行结束超时"
+    );
+
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    assert_eq!(
+        conn.query_row(
+            "SELECT title FROM chat_conversations WHERE id = ?1",
+            params![result.conversation_id],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("读取会话标题失败"),
+        "整理：链表笔记",
+        "已有会话后续消息不自动改名"
+    );
+    assert_eq!(count_rows(&conn, "chat_message_mentions"), 3);
+    let detail = get_chat_conversation_in_conn(&conn, &result.conversation_id)
+        .expect("读取第二次会话详情失败");
+    let second_user = detail
+        .messages
+        .iter()
+        .find(|message| message.id == second.user_message_id)
+        .expect("应存在第二次用户消息");
+    assert_eq!(second_user.mentions.len(), 1);
+    assert_eq!(second_user.mentions[0].role, "target");
+
+    // 历史快照保留；回收站 / 物理删除后实时计算 note_status
+    conn.execute(
+        "INSERT INTO note_trash (note_id, deleted_at, expire_at)
+         VALUES ('n1', '2026-01-03T00:00:00Z', '2026-02-02T00:00:00Z')",
+        [],
+    )
+    .expect("移入回收站失败");
+    conn.execute("DELETE FROM notes WHERE id = 'n2'", [])
+        .expect("物理删除笔记失败");
+    let detail = get_chat_conversation_in_conn(&conn, &result.conversation_id)
+        .expect("读取失效状态详情失败");
+    let first_user = detail
+        .messages
+        .iter()
+        .find(|message| message.id == result.user_message_id)
+        .expect("应存在首次用户消息");
+    assert_eq!(first_user.mentions[0].note_status, "trashed");
+    assert_eq!(first_user.mentions[0].note_title, "链表笔记");
+    assert_eq!(first_user.mentions[1].note_status, "missing");
+    assert_eq!(first_user.mentions[1].note_title, "旧快照标题");
+    drop(conn);
+
+    service
+        .delete_chat_conversation(&result.conversation_id)
+        .expect("删除会话失败");
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    assert_eq!(count_rows(&conn, "chat_message_mentions"), 0);
+    assert_eq!(count_rows(&conn, "chat_messages"), 0);
+    assert_eq!(count_rows(&conn, "chat_conversations"), 0);
+}
+
+#[test]
+fn legacy_messages_without_mentions_return_empty_and_message_delete_cascades() {
+    let (_dir, db_path) = setup_db();
+    let conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+    seed_mention_notes(&conn);
+    insert_conversation(&conn, "c-legacy", "旧会话", "2026-01-01T00:00:00Z");
+    insert_message(
+        &conn,
+        "m-legacy",
+        "c-legacy",
+        "user",
+        "旧消息",
+        "complete",
+        "2026-01-01T00:00:01Z",
+        None,
+    );
+
+    let detail = get_chat_conversation_in_conn(&conn, "c-legacy").expect("读取旧会话失败");
+    assert!(detail.messages[0].mentions.is_empty());
+
+    conn.execute(
+        "INSERT INTO chat_message_mentions
+            (id, message_id, conversation_id, note_id, note_title, role,
+             start_offset, end_offset, created_at)
+         VALUES ('mt-1', 'm-legacy', 'c-legacy', 'n1', '链表笔记', 'reference',
+                 0, 5, '2026-01-01T00:00:01Z')",
+        [],
+    )
+    .expect("写入测试提及失败");
+    let detail = get_chat_conversation_in_conn(&conn, "c-legacy").expect("读取含提及会话失败");
+    assert_eq!(detail.messages[0].mentions.len(), 1);
+    assert_eq!(detail.messages[0].mentions[0].note_status, "available");
+
+    conn.execute("DELETE FROM chat_messages WHERE id = 'm-legacy'", [])
+        .expect("删除消息失败");
+    assert_eq!(count_rows(&conn, "chat_message_mentions"), 0);
+}
+
+#[test]
+fn invalid_mentions_and_shortcut_fail_before_any_writes_or_provider_requests() {
+    let (_dir, db_path) = setup_db();
+    {
+        let conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+        seed_mention_notes(&conn);
+        insert_ollama_provider(&conn);
+    }
+    let (service, transport, sink) = create_test_service(&db_path);
+
+    let invalid_cases = [
+        (
+            "@链表笔记",
+            ChatRunOptions {
+                mode: "agent".to_string(),
+                mentions: vec![ChatMentionInput {
+                    note_id: "missing".to_string(),
+                    title: "链表笔记".to_string(),
+                    start_offset: 0,
+                    end_offset: 5,
+                }],
+                ..ChatRunOptions::default()
+            },
+        ),
+        (
+            "@回收站笔记",
+            ChatRunOptions {
+                mode: "agent".to_string(),
+                mentions: vec![ChatMentionInput {
+                    note_id: "n3".to_string(),
+                    title: "回收站笔记".to_string(),
+                    start_offset: 0,
+                    end_offset: 6,
+                }],
+                ..ChatRunOptions::default()
+            },
+        ),
+        (
+            "@链表笔记 @链表笔记",
+            ChatRunOptions {
+                mode: "qa".to_string(),
+                mentions: vec![
+                    ChatMentionInput {
+                        note_id: "n1".to_string(),
+                        title: "链表笔记".to_string(),
+                        start_offset: 0,
+                        end_offset: 5,
+                    },
+                    ChatMentionInput {
+                        note_id: "n1".to_string(),
+                        title: "链表笔记".to_string(),
+                        start_offset: 6,
+                        end_offset: 11,
+                    },
+                ],
+                ..ChatRunOptions::default()
+            },
+        ),
+    ];
+    for (content, options) in invalid_cases {
+        let error = service
+            .start_chat_run(None, content, &options)
+            .expect_err("非法提及应被拒绝");
+        assert_eq!(
+            error,
+            "CHAT_MENTION_INVALID: 所选笔记已失效或提及格式不正确，请移除后重新选择"
+        );
+    }
+
+    let shortcut_options = ChatRunOptions {
+        mode: "agent".to_string(),
+        ..ChatRunOptions::default()
+    };
+    let error = service
+        .start_chat_run(None, " 整理当前笔记 ", &shortcut_options)
+        .expect_err("无目标快捷整理应被拒绝");
+    assert_eq!(error, "CHAT_MENTION_REQUIRED: 请先输入 @ 选择要整理的笔记");
+
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    assert_eq!(count_rows(&conn, "chat_conversations"), 0);
+    assert_eq!(count_rows(&conn, "chat_messages"), 0);
+    assert_eq!(count_rows(&conn, "chat_message_mentions"), 0);
+    assert!(transport.requests().is_empty());
+    assert!(sink.events().is_empty());
+}
+
+#[test]
+fn conversation_title_uses_target_or_first_mention_and_respects_truncation() {
+    let (_dir, db_path) = setup_db();
+    {
+        let conn = db::open_connection(&db_path).expect("打开测试数据库失败");
+        seed_mention_notes(&conn);
+        insert_ollama_provider(&conn);
+    }
+    let (service, transport, sink) = create_test_service(&db_path);
+    for _ in 0..5 {
+        push_plain_response(&transport, "好");
+    }
+
+    // qa 有提及：问答：首个提及快照标题
+    let qa_mention = ChatRunOptions {
+        mode: "qa".to_string(),
+        use_retrieval: false,
+        mentions: vec![ChatMentionInput {
+            note_id: "n1".to_string(),
+            title: "链表笔记".to_string(),
+            start_offset: 0,
+            end_offset: 5,
+        }],
+        ..ChatRunOptions::default()
+    };
+    let result = service
+        .start_chat_run(None, "@链表笔记 问题", &qa_mention)
+        .expect("qa 提及运行失败");
+    assert!(wait_for(Duration::from_secs(5), || sink.finished_events().len() == 1));
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    let title: String = conn
+        .query_row(
+            "SELECT title FROM chat_conversations WHERE id = ?1",
+            params![result.conversation_id],
+            |row| row.get(0),
+        )
+        .expect("读取标题失败");
+    assert_eq!(title, "问答：链表笔记");
+    drop(conn);
+
+    // qa 无提及沿用默认标题
+    let qa_plain = ChatRunOptions {
+        mode: "qa".to_string(),
+        use_retrieval: false,
+        ..ChatRunOptions::default()
+    };
+    let result = service
+        .start_chat_run(None, "第一行标题\n第二行内容", &qa_plain)
+        .expect("qa 无提及运行失败");
+    assert!(wait_for(Duration::from_secs(5), || sink.finished_events().len() == 2));
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    let title: String = conn
+        .query_row(
+            "SELECT title FROM chat_conversations WHERE id = ?1",
+            params![result.conversation_id],
+            |row| row.get(0),
+        )
+        .expect("读取标题失败");
+    assert_eq!(title, "第一行标题");
+    drop(conn);
+
+    // agent 有目标：整理：目标快照标题，总长 30 字符截断
+    let long_snapshot = "长".repeat(200);
+    let agent_long = ChatRunOptions {
+        mode: "agent".to_string(),
+        use_retrieval: false,
+        mentions: vec![ChatMentionInput {
+            note_id: "n1".to_string(),
+            title: long_snapshot.clone(),
+            start_offset: 0,
+            end_offset: 201,
+        }],
+        ..ChatRunOptions::default()
+    };
+    let content = format!("@{long_snapshot} 整理");
+    let result = service
+        .start_chat_run(None, &content, &agent_long)
+        .expect("agent 长标题运行失败");
+    assert!(wait_for(Duration::from_secs(5), || sink.finished_events().len() == 3));
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    let title: String = conn
+        .query_row(
+            "SELECT title FROM chat_conversations WHERE id = ?1",
+            params![result.conversation_id],
+            |row| row.get(0),
+        )
+        .expect("读取标题失败");
+    let expected: String = format!("整理：{long_snapshot}").chars().take(30).collect();
+    assert_eq!(title, expected);
+    assert_eq!(title.chars().count(), 30);
+    assert!(title.starts_with("整理："));
+    drop(conn);
+
+    // agent 无提及普通文本沿用默认标题
+    let agent_plain = ChatRunOptions {
+        mode: "agent".to_string(),
+        use_retrieval: false,
+        ..ChatRunOptions::default()
+    };
+    let result = service
+        .start_chat_run(None, "帮我总结一下", &agent_plain)
+        .expect("agent 无提及运行失败");
+    assert!(wait_for(Duration::from_secs(5), || sink.finished_events().len() == 4));
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    let title: String = conn
+        .query_row(
+            "SELECT title FROM chat_conversations WHERE id = ?1",
+            params![result.conversation_id],
+            |row| row.get(0),
+        )
+        .expect("读取标题失败");
+    assert_eq!(title, "帮我总结一下");
+    drop(conn);
+
+    // 已有会话后续带提及消息不改名
+    let followup = ChatRunOptions {
+        mode: "agent".to_string(),
+        use_retrieval: false,
+        mentions: vec![ChatMentionInput {
+            note_id: "n1".to_string(),
+            title: "链表笔记".to_string(),
+            start_offset: 0,
+            end_offset: 5,
+        }],
+        ..ChatRunOptions::default()
+    };
+    service
+        .start_chat_run(Some(&result.conversation_id), "@链表笔记 继续", &followup)
+        .expect("已有会话继续发送失败");
+    assert!(wait_for(Duration::from_secs(5), || sink.finished_events().len() == 5));
+    let conn = db::open_connection(&db_path).expect("打开检查连接失败");
+    let title: String = conn
+        .query_row(
+            "SELECT title FROM chat_conversations WHERE id = ?1",
+            params![result.conversation_id],
+            |row| row.get(0),
+        )
+        .expect("读取标题失败");
+    assert_eq!(title, "帮我总结一下");
 }

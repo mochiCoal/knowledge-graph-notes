@@ -2,14 +2,23 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import GraphCanvas from '@/components/graph/GraphCanvas.vue'
 import GraphDetailPanel from '@/components/graph/GraphDetailPanel.vue'
+import GraphStylePicker from '@/components/graph/GraphStylePicker.vue'
 import { useGraphStore } from '@/stores/graph'
+import { useMasteryStore } from '@/stores/mastery'
 import type { GraphLayoutMode } from '@/types'
+import {
+  MASTERY_STATUS_ORDER,
+  getMasteryStatusMeta,
+} from '@/utils/mastery'
 
 const canvas = ref<InstanceType<typeof GraphCanvas> | null>(null)
 const route = useRoute()
 const store = useGraphStore()
+const mastery = useMasteryStore()
+const showLegend = ref(true)
 
 const queryCourseId =
   typeof route.query.course === 'string' && route.query.course
@@ -46,6 +55,47 @@ const layoutOptions: { value: GraphLayoutMode; label: string; icon: 'tree' | 'gr
   { value: 'force', label: '关系网络', icon: 'graph' },
 ]
 
+const masteryLegend = MASTERY_STATUS_ORDER.map((status) => ({
+  status,
+  meta: getMasteryStatusMeta(status),
+}))
+
+const masteryByPoint = computed(() =>
+  mastery.layerEnabled && mastery.courseView ? mastery.summaryByPoint : null,
+)
+
+async function refreshMasteryCourse(): Promise<void> {
+  if (!mastery.layerEnabled || !store.activeCourseId) {
+    mastery.clearCourse()
+    return
+  }
+  await mastery.loadCourseMastery(store.activeCourseId)
+}
+
+async function refreshMasteryDetail(): Promise<void> {
+  if (!mastery.layerEnabled || !store.selectedPointId) {
+    mastery.clearDetail()
+    return
+  }
+  await mastery.loadPointDetail(store.selectedPointId)
+}
+
+function retryMastery(): void {
+  if (!mastery.layerEnabled) return
+  void Promise.all([refreshMasteryCourse(), refreshMasteryDetail()])
+}
+
+function onMasteryLayerToggle(event: Event): void {
+  mastery.setLayerEnabled((event.target as HTMLInputElement).checked)
+}
+
+async function refreshGraph(): Promise<void> {
+  await store.refresh()
+  if (mastery.layerEnabled) {
+    await Promise.all([refreshMasteryCourse(), refreshMasteryDetail()])
+  }
+}
+
 onMounted(async () => {
   if (!store.initialized) {
     await store.initialize(queryCourseId)
@@ -60,7 +110,38 @@ onMounted(async () => {
     resetGraph()
     store.revealPoint(point)
   }
+  void refreshMasteryCourse()
+  void refreshMasteryDetail()
 })
+
+// 课程 / 图层开关 / 统计范围 / mutation 修订号变化时刷新课程掌握度
+watch(
+  () =>
+    [
+      store.activeCourseId,
+      mastery.layerEnabled,
+      mastery.includeDescendants,
+      mastery.revision,
+    ] as const,
+  () => {
+    void refreshMasteryCourse()
+  },
+)
+
+// 选中知识点变化或 mutation 后刷新详情证据
+watch(
+  () =>
+    [
+      store.selectedPointId,
+      store.activeCourseId,
+      mastery.layerEnabled,
+      mastery.includeDescendants,
+      mastery.revision,
+    ] as const,
+  () => {
+    void refreshMasteryDetail()
+  },
+)
 
 function resetGraph() {
   store.selectPoint(null)
@@ -70,13 +151,11 @@ function resetGraph() {
   canvas.value?.scheduleFit()
 }
 
-function onCourseChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
+function onCourseChange(value: string): void {
   if (value) void store.selectCourse(value)
 }
 
-function onDepthChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
+function onDepthChange(value: string): void {
   store.setMaxDepth(value === '' ? null : Number(value))
 }
 
@@ -114,6 +193,7 @@ watch(
           class="ghost-button"
           :to="{ name: 'notes', query: { point: route.query.from, note: route.query.fromNote } }"
         >返回原笔记</RouterLink>
+        <GraphStylePicker />
         <button type="button" class="ghost-button" @click="resetGraph">恢复全图</button>
         <div v-if="store.activeCourse" class="graph-header__stats">
           <span class="graph-header__stat">
@@ -134,7 +214,7 @@ watch(
           type="button"
           class="ghost-button"
           :disabled="store.isLoading || store.isLoadingCourse"
-          @click="store.refresh()"
+          @click="refreshGraph"
         >
           <AppIcon name="refresh" :size="15" />
           刷新
@@ -184,15 +264,16 @@ watch(
       <section class="graph-toolbar" aria-label="图谱筛选与布局">
         <label class="toolbar-field">
           <span class="toolbar-field__label">课程</span>
-          <select
-            class="select toolbar-field__select"
-            :value="store.activeCourseId ?? ''"
-            @change="onCourseChange"
+          <FilterSelect
+            class="toolbar-field__select filter-select--course"
+            :title="store.activeCourse?.name"
+            :model-value="store.activeCourseId ?? ''"
+            @update:model-value="onCourseChange"
           >
             <option v-for="course in store.courses" :key="course.id" :value="course.id">
               {{ course.name }}
             </option>
-          </select>
+          </FilterSelect>
         </label>
 
         <div class="graph-segmented" role="group" aria-label="布局方式">
@@ -212,10 +293,10 @@ watch(
 
         <label class="toolbar-field">
           <span class="toolbar-field__label">层级</span>
-          <select
-            class="select toolbar-field__select toolbar-field__select--depth"
-            :value="store.maxDepth ?? ''"
-            @change="onDepthChange"
+          <FilterSelect
+            class="toolbar-field__select toolbar-field__select--depth"
+            :model-value="store.maxDepth ?? ''"
+            @update:model-value="onDepthChange"
           >
             <option
               v-for="option in depthOptions"
@@ -224,7 +305,7 @@ watch(
             >
               {{ option.label }}
             </option>
-          </select>
+          </FilterSelect>
         </label>
 
         <div class="type-filter" role="group" aria-label="按关联类型筛选">
@@ -277,7 +358,91 @@ watch(
           />
           全部标签
         </label>
+
+        <label class="toolbar-toggle toolbar-toggle--mastery" title="在节点上显示知识掌握情况">
+          <input
+            type="checkbox"
+            :checked="mastery.layerEnabled"
+            @change="onMasteryLayerToggle"
+          />
+          学习情况
+        </label>
+
+        <div
+          v-if="mastery.layerEnabled"
+          class="graph-segmented mastery-scope"
+          role="group"
+          aria-label="学习情况统计范围"
+        >
+          <button
+            type="button"
+            class="graph-segmented__item"
+            :class="{ 'is-active': !mastery.includeDescendants }"
+            :aria-pressed="!mastery.includeDescendants"
+            @click="mastery.setIncludeDescendants(false)"
+          >
+            仅当前知识点
+          </button>
+          <button
+            type="button"
+            class="graph-segmented__item"
+            :class="{ 'is-active': mastery.includeDescendants }"
+            :aria-pressed="mastery.includeDescendants"
+            @click="mastery.setIncludeDescendants(true)"
+          >
+            含子知识点
+          </button>
+        </div>
       </section>
+
+      <div v-if="mastery.layerEnabled" class="mastery-bar" aria-label="学习情况图层">
+        <button
+          type="button"
+          class="mastery-legend__toggle"
+          :aria-expanded="showLegend"
+          @click="showLegend = !showLegend"
+        >
+          <AppIcon name="chart" :size="13" />
+          图例
+        </button>
+
+        <ul v-if="showLegend" class="mastery-legend" aria-label="学习状态图例">
+          <li
+            v-for="item in masteryLegend"
+            :key="item.status"
+            class="mastery-legend__item"
+            :class="`mastery-legend__item--${item.meta.tone}`"
+            :title="item.meta.description"
+          >
+            <span class="mastery-legend__swatch">
+              <AppIcon :name="item.meta.icon" :size="10" />
+            </span>
+            {{ item.meta.label }}
+          </li>
+        </ul>
+
+        <span
+          v-if="mastery.isLoadingCourse"
+          class="mastery-bar__status"
+          role="status"
+        >
+          <span class="spinner" />
+          学习情况加载中…
+        </span>
+
+        <span
+          v-if="mastery.courseError && store.activeCourseId"
+          class="mastery-bar__error"
+          role="alert"
+          :title="mastery.courseError"
+        >
+          <AppIcon name="alert" :size="13" />
+          学习情况加载失败
+          <button type="button" class="mastery-bar__retry" @click="retryMastery">
+            重试
+          </button>
+        </span>
+      </div>
 
       <div class="graph-body">
         <div class="graph-stage">
@@ -290,6 +455,7 @@ watch(
             :show-edge-labels="store.showEdgeLabels"
             :selected-id="store.selectedPointId"
             :focus-ids="store.focusIds"
+            :mastery-by-point="masteryByPoint"
             @select="onSelect"
           />
 
@@ -330,6 +496,7 @@ watch(
 
 <style scoped>
 .graph-page {
+  container: graph / inline-size;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -525,9 +692,8 @@ watch(
 
 .toolbar-field__select {
   width: 142px;
-  height: 29px;
-  padding: 0 6px;
-  font-size: 11.5px;
+  height: 31px;
+  font-size: 12px;
 }
 
 .toolbar-field__select--depth {
@@ -649,6 +815,116 @@ watch(
   accent-color: var(--color-accent);
 }
 
+.toolbar-toggle--mastery {
+  padding-left: 2px;
+  color: var(--color-accent-strong);
+  font-weight: 600;
+}
+
+.mastery-scope {
+  flex: 0 0 auto;
+}
+
+.mastery-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 5px 12px;
+  margin: 0 18px;
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  background: var(--color-surface-soft);
+  border: 1px solid var(--color-border);
+  border-top: none;
+}
+
+.mastery-legend__toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+  padding: 0;
+  color: var(--color-text-secondary);
+  font-size: 10.5px;
+  background: none;
+  border: none;
+}
+
+.mastery-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+
+.mastery-legend__item {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 1px 6px 1px 3px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+}
+
+.mastery-legend__swatch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--color-mastery-neutral);
+  background: var(--color-mastery-neutral-soft);
+  border-radius: 50%;
+}
+
+.mastery-legend__item--accent .mastery-legend__swatch {
+  color: var(--color-mastery-insufficient);
+  background: var(--color-mastery-insufficient-soft);
+}
+
+.mastery-legend__item--warning .mastery-legend__swatch {
+  color: var(--color-warning);
+  background: var(--color-warning-soft);
+}
+
+.mastery-legend__item--danger .mastery-legend__swatch {
+  color: var(--color-danger);
+  background: var(--color-danger-soft);
+}
+
+.mastery-legend__item--success .mastery-legend__swatch {
+  color: var(--color-success);
+  background: var(--color-success-soft);
+}
+
+.mastery-bar__status,
+.mastery-bar__error {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.mastery-bar__error {
+  color: var(--color-danger);
+}
+
+.mastery-bar__retry {
+  padding: 0;
+  color: inherit;
+  font-size: 10.5px;
+  background: none;
+  border: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .graph-body {
   display: flex;
   flex: 1;
@@ -738,11 +1014,17 @@ watch(
   text-underline-offset: 3px;
 }
 
-@media (max-width: 1120px) {
+@container graph (max-width: 960px) {
   .graph-header__stats {
     display: none;
   }
 
+  .graph-header__side {
+    gap: 8px;
+  }
+}
+
+@media (max-width: 1120px) {
   .toolbar-field__select {
     width: 124px;
   }
@@ -758,6 +1040,10 @@ watch(
   }
 
   .graph-toolbar {
+    margin: 0 12px;
+  }
+
+  .mastery-bar {
     margin: 0 12px;
   }
 

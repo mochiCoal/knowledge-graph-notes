@@ -849,10 +849,14 @@ describe('云端备份格式化与阶段文案', () => {
 
 describe('云端备份快照与设备工具', () => {
   it('判断 schema 兼容性与是否来自其他设备', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(5)
+    expect(CURRENT_SCHEMA_VERSION).toBe(11)
     expect(isSnapshotSchemaIncompatible({ schema_version: 4 })).toBe(false)
     expect(isSnapshotSchemaIncompatible({ schema_version: 5 })).toBe(false)
-    expect(isSnapshotSchemaIncompatible({ schema_version: 6 })).toBe(true)
+    expect(isSnapshotSchemaIncompatible({ schema_version: 6 })).toBe(false)
+    expect(isSnapshotSchemaIncompatible({ schema_version: 9 })).toBe(false)
+    expect(isSnapshotSchemaIncompatible({ schema_version: 10 })).toBe(false)
+    expect(isSnapshotSchemaIncompatible({ schema_version: 11 })).toBe(false)
+    expect(isSnapshotSchemaIncompatible({ schema_version: 12 })).toBe(true)
     expect(isSnapshotSchemaIncompatible({ schema_version: 6 }, 7)).toBe(false)
 
     expect(isOtherDeviceSnapshot({ device_id: 'd1' }, 'd1')).toBe(false)

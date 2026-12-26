@@ -197,9 +197,9 @@ pub fn resolve_chat_provider(
     requested_provider_id: Option<&str>,
     mode: &str,
 ) -> Result<ResolvedChatProvider, String> {
-    if !matches!(mode, "qa" | "agent") {
+    if !matches!(mode, "qa" | "agent" | "ai_cards") {
         return Err(validation_error(format!(
-            "mode 只能是 qa 或 agent：{mode}"
+            "mode 只能是 qa、agent 或 ai_cards：{mode}"
         )));
     }
 

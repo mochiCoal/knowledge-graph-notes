@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::assistant::mentions::ResolvedMention;
 use crate::commands::rag::query_retrieval_in_conn;
 use crate::models::assistant::{ChatMessage, ChatSource};
 use crate::models::rag::{RetrievalFilters, RetrievalRouteHit};
@@ -41,6 +42,9 @@ pub const QA_SYSTEM_PROMPT: &str = concat!(
 
 pub const QA_NO_REFERENCE_INSTRUCTION: &str =
     "当前没有可用的笔记参考资料，请仅根据对话内容回答，并说明回答未基于笔记库。";
+
+pub const QA_MENTION_SCOPE_NOTE: &str =
+    "【检索范围】用户通过 @ 限定了参考笔记，本轮参考资料仅来自这些笔记。";
 
 pub const AGENT_SYSTEM_PROMPT_MAX_CHARS: usize = 2200;
 const AGENT_FOCUS_VALUE_MAX_CHARS: usize = 80;
@@ -332,7 +336,16 @@ pub fn build_qa_messages(
 
 /// 组装整理模式系统提示词：冻结骨架 + 可选焦点上下文（§5.5）。
 pub fn build_agent_system_prompt(conn: &Connection, focus_point_id: Option<&str>) -> String {
-    build_agent_prompt(conn, focus_point_id, None)
+    build_agent_prompt(conn, focus_point_id, None, &[])
+}
+
+/// 带结构化提及的整理模式系统提示词（显式目标 / 参考笔记块）。
+pub fn build_agent_system_prompt_with_mentions(
+    conn: &Connection,
+    focus_point_id: Option<&str>,
+    mentions: &[ResolvedMention],
+) -> String {
+    build_agent_prompt(conn, focus_point_id, None, mentions)
 }
 
 /// 组装整理模式系统提示词，并按本轮用户输入追加对应场景预设引导语。
@@ -341,7 +354,27 @@ pub fn build_agent_system_prompt_for_input(
     focus_point_id: Option<&str>,
     user_input: &str,
 ) -> String {
-    build_agent_prompt(conn, focus_point_id, agent_preset_guidance(user_input))
+    build_agent_prompt(
+        conn,
+        focus_point_id,
+        agent_preset_guidance(user_input),
+        &[],
+    )
+}
+
+/// 带结构化提及与场景引导语的整理模式系统提示词。
+pub fn build_agent_system_prompt_for_input_with_mentions(
+    conn: &Connection,
+    focus_point_id: Option<&str>,
+    user_input: &str,
+    mentions: &[ResolvedMention],
+) -> String {
+    build_agent_prompt(
+        conn,
+        focus_point_id,
+        agent_preset_guidance(user_input),
+        mentions,
+    )
 }
 
 /// JSON 模式工具调用系统提示词：在整理骨架与场景引导后追加单步 JSON 决策协议与工具 Schema。
@@ -351,7 +384,24 @@ pub fn build_agent_json_system_prompt_for_input(
     user_input: &str,
     tool_schemas: &[Value],
 ) -> String {
-    let mut prompt = build_agent_system_prompt_for_input(conn, focus_point_id, user_input);
+    let prompt = build_agent_system_prompt_for_input(conn, focus_point_id, user_input);
+    append_agent_json_protocol(prompt, tool_schemas)
+}
+
+/// 带结构化提及的 JSON 模式工具调用系统提示词。
+pub fn build_agent_json_system_prompt_for_input_with_mentions(
+    conn: &Connection,
+    focus_point_id: Option<&str>,
+    user_input: &str,
+    mentions: &[ResolvedMention],
+    tool_schemas: &[Value],
+) -> String {
+    let prompt =
+        build_agent_system_prompt_for_input_with_mentions(conn, focus_point_id, user_input, mentions);
+    append_agent_json_protocol(prompt, tool_schemas)
+}
+
+fn append_agent_json_protocol(mut prompt: String, tool_schemas: &[Value]) -> String {
     prompt.push_str("\n\n");
     prompt.push_str(AGENT_JSON_PROTOCOL_PROMPT);
     prompt.push('\n');
@@ -366,11 +416,38 @@ fn build_agent_prompt(
     conn: &Connection,
     focus_point_id: Option<&str>,
     preset_guidance: Option<&str>,
+    mentions: &[ResolvedMention],
 ) -> String {
     let mut prompt = String::from(AGENT_SYSTEM_PROMPT);
-    if let Some(focus_block) = build_agent_focus_block(conn, focus_point_id) {
+    let target = mentions.iter().find(|mention| mention.role == "target");
+    if let Some(target) = target {
+        let target_block = build_agent_target_block(conn, target);
+        append_prompt_block(&mut prompt, &target_block, AGENT_SYSTEM_PROMPT_MAX_CHARS);
+    } else if let Some(focus_block) = build_agent_focus_block(conn, focus_point_id) {
         append_prompt_block(&mut prompt, &focus_block, AGENT_SYSTEM_PROMPT_MAX_CHARS);
     }
+
+    let references: Vec<&ResolvedMention> = mentions
+        .iter()
+        .filter(|mention| mention.role == "reference")
+        .collect();
+    if !references.is_empty() {
+        let guidance_block = preset_guidance.map(|guidance| format!("\n\n{guidance}"));
+        let guidance_len = guidance_block
+            .as_ref()
+            .map(|block| block.chars().count())
+            .unwrap_or(0);
+        let used = prompt.chars().count();
+        let reference_budget = AGENT_SYSTEM_PROMPT_MAX_CHARS
+            .saturating_sub(used)
+            .saturating_sub(guidance_len);
+        if let Some(reference_block) =
+            build_agent_reference_block(conn, &references, reference_budget)
+        {
+            prompt.push_str(&reference_block);
+        }
+    }
+
     if let Some(guidance) = preset_guidance {
         append_prompt_block(
             &mut prompt,
@@ -379,6 +456,124 @@ fn build_agent_prompt(
         );
     }
     prompt
+}
+
+fn normalize_prompt_identifier(raw: &str) -> String {
+    let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.is_empty() {
+        "（空）".to_string()
+    } else {
+        single_line
+    }
+}
+
+fn current_note_prompt_title(conn: &Connection, note_id: &str, fallback: &str) -> String {
+    let title: Option<String> = conn
+        .query_row(
+            "SELECT title FROM notes WHERE id = ?1",
+            [note_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    sanitize_prompt_value(title.as_deref().unwrap_or(fallback))
+}
+
+fn note_point_prompt_label(conn: &Connection, note_id: &str) -> String {
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT kp.id, kp.title, kp.course_id
+             FROM notes n
+             JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
+             WHERE n.id = ?1",
+            [note_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    let Some((point_id, point_title, course_id)) = row else {
+        return "无".to_string();
+    };
+    let course_name = lookup_course_name(conn, Some(&course_id))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(course_id);
+    format!(
+        "{} / {}（knowledge_point_id={}）",
+        sanitize_prompt_value(&course_name),
+        sanitize_prompt_value(&point_title),
+        sanitize_prompt_value(&point_id)
+    )
+}
+
+fn build_agent_target_block(conn: &Connection, target: &ResolvedMention) -> String {
+    let note_id = normalize_prompt_identifier(&target.note_id);
+    let title = current_note_prompt_title(conn, &target.note_id, &target.note_title);
+    let point_label = note_point_prompt_label(conn, &target.note_id);
+    format!(
+        "\n\n【明确目标】用户通过 @ 指定了本次整理的唯一目标笔记：\nnote_id={note_id}，标题={title}，知识点={point_label}。\n必须先调用 get_note 读取该 note_id 全文；propose_update_note 只能提交该 note_id；\n不得调用 get_note_by_point 猜测当前笔记，不得改写其他笔记。"
+    )
+}
+
+fn build_agent_reference_block(
+    conn: &Connection,
+    references: &[&ResolvedMention],
+    budget_chars: usize,
+) -> Option<String> {
+    if references.is_empty() {
+        return None;
+    }
+    let header = "\n\n【参考笔记】用户还 @ 了以下笔记，仅供读取参考，除非用户明确要求，否则不得改写：\n";
+    let header_len = header.chars().count();
+    if header_len >= budget_chars {
+        return None;
+    }
+
+    let lines: Vec<String> = references
+        .iter()
+        .map(|mention| {
+            let note_id = normalize_prompt_identifier(&mention.note_id);
+            let title = current_note_prompt_title(conn, &mention.note_id, &mention.note_title);
+            format!("- {note_id}：{title}\n")
+        })
+        .collect();
+    let all_len = header_len + lines.iter().map(|line| line.chars().count()).sum::<usize>();
+    if all_len <= budget_chars {
+        return Some(format!("{header}{}", lines.join("")));
+    }
+
+    let mut block = header.to_string();
+    let mut used = header_len;
+    let mut included = 0usize;
+    for (index, line) in lines.iter().enumerate() {
+        let line_len = line.chars().count();
+        let remaining_after = lines.len() - index - 1;
+        let omitted_reserve = if remaining_after > 0 {
+            format!("（其余 {remaining_after} 篇参考笔记因提示词长度限制已省略）\n")
+                .chars()
+                .count()
+        } else {
+            0
+        };
+        if used + line_len + omitted_reserve <= budget_chars {
+            block.push_str(line);
+            used += line_len;
+            included += 1;
+        } else {
+            break;
+        }
+    }
+
+    let omitted = lines.len() - included;
+    if omitted > 0 {
+        let omitted_line = format!("（其余 {omitted} 篇参考笔记因提示词长度限制已省略）\n");
+        if used + omitted_line.chars().count() > budget_chars {
+            return None;
+        }
+        block.push_str(&omitted_line);
+    }
+    Some(block)
 }
 
 fn build_agent_focus_block(conn: &Connection, focus_point_id: Option<&str>) -> Option<String> {
@@ -397,9 +592,10 @@ fn build_agent_focus_block(conn: &Connection, focus_point_id: Option<&str>) -> O
         .unwrap_or_else(|| course_id.clone());
     let note_id: Option<String> = conn
         .query_row(
-            "SELECT id FROM notes
-             WHERE knowledge_point_id = ?1
-             ORDER BY updated_at DESC, rowid DESC
+            "SELECT id FROM notes n
+             WHERE n.knowledge_point_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
+             ORDER BY n.updated_at DESC, n.rowid DESC
              LIMIT 1",
             [point_id],
             |row| row.get(0),
@@ -608,7 +804,13 @@ pub(crate) fn lookup_point_title(
 }
 
 pub(crate) fn lookup_note_title(conn: &Connection, note_id: Option<&str>) -> Option<String> {
-    lookup_optional_title(conn, "SELECT title FROM notes WHERE id = ?1", note_id)
+    lookup_optional_title(
+        conn,
+        "SELECT n.title FROM notes n
+         WHERE n.id = ?1
+           AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
+        note_id,
+    )
 }
 
 fn lookup_optional_title(conn: &Connection, sql: &str, id: Option<&str>) -> Option<String> {
@@ -1686,5 +1888,150 @@ mod tests {
         assert!(prompt.contains("\"name\":\"get_note\""));
         assert!(prompt.contains("knowledge_point_id=kp1"));
         assert!(prompt.contains("其笔记：n1"));
+    }
+
+    fn resolved_mention(
+        note_id: &str,
+        title: &str,
+        role: &str,
+        start: i64,
+        end: i64,
+    ) -> ResolvedMention {
+        ResolvedMention {
+            id: format!("mention-{note_id}-{role}"),
+            note_id: note_id.to_string(),
+            note_title: title.to_string(),
+            role: role.to_string(),
+            start_offset: start,
+            end_offset: end,
+        }
+    }
+
+    #[test]
+    fn agent_prompt_uses_explicit_target_and_references_without_guessing_newer_note() {
+        let conn = setup_db();
+        conn.execute_batch(
+            "
+            UPDATE notes SET title = '链表笔记（数据库当前标题）' WHERE id = 'n1';
+            INSERT INTO notes
+                (id, knowledge_point_id, title, content, created_at, updated_at)
+            VALUES
+                ('n2', 'kp1', '较新的猜测笔记', 'SECRET_BODY_SHOULD_NOT_APPEAR',
+                 '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z'),
+                ('n3', 'kp1', '参考笔记丙', 'SECRET_REFERENCE_BODY',
+                 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            ",
+        )
+        .expect("写入目标 / 参考夹具失败");
+
+        let target = resolved_mention("n1", "链表笔记（旧快照）", "target", 0, 5);
+        let reference = resolved_mention("n3", "参考笔记丙", "reference", 6, 11);
+        let prompt = build_agent_system_prompt_for_input_with_mentions(
+            &conn,
+            Some("kp1"),
+            "整理当前笔记",
+            &[target, reference],
+        );
+        assert!(prompt.starts_with(AGENT_SYSTEM_PROMPT));
+        assert!(prompt.contains("【明确目标】"));
+        assert!(prompt.contains("note_id=n1"));
+        assert!(
+            prompt.contains("标题=链表笔记（数据库当前标题）"),
+            "目标标题应来自数据库当前标题：{prompt}"
+        );
+        assert!(prompt.contains("数据结构 / 线性表（knowledge_point_id=kp1）"));
+        assert!(prompt.contains("【参考笔记】"));
+        assert!(prompt.contains("- n3：参考笔记丙"));
+        assert!(prompt.contains(AGENT_PRESET_ORGANIZE_NOTE));
+        assert!(
+            prompt.find("【明确目标】") < prompt.find("【参考笔记】"),
+            "目标块应优先于参考块"
+        );
+        assert!(!prompt.contains("【焦点上下文】"));
+        assert!(!prompt.contains("其笔记：n2"));
+        assert!(!prompt.contains("note_id=n2"));
+        assert!(!prompt.contains("较新的猜测笔记"));
+        assert!(!prompt.contains("SECRET_BODY_SHOULD_NOT_APPEAR"));
+        assert!(!prompt.contains("SECRET_REFERENCE_BODY"));
+        assert!(prompt.chars().count() <= AGENT_SYSTEM_PROMPT_MAX_CHARS);
+
+        let json_prompt = build_agent_json_system_prompt_for_input_with_mentions(
+            &conn,
+            Some("kp1"),
+            "整理当前笔记",
+            &[resolved_mention("n1", "链表笔记", "target", 0, 5)],
+            &[],
+        );
+        assert!(json_prompt.contains("【明确目标】"));
+        assert!(json_prompt.contains("note_id=n1"));
+        assert!(json_prompt.contains(AGENT_JSON_PROTOCOL_PROMPT));
+        assert!(!json_prompt.contains("其笔记：n2"));
+    }
+
+    #[test]
+    fn agent_prompt_preserves_target_id_and_truncates_references_within_budget() {
+        let conn = setup_db();
+        let target_id = format!("target-{}", "A".repeat(120));
+        conn.execute(
+            "INSERT INTO notes
+                (id, knowledge_point_id, title, content, created_at, updated_at)
+             VALUES (?1, 'kp1', ?2, '目标正文', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            params![target_id, "超长目标标题".repeat(30)],
+        )
+        .expect("写入长目标笔记失败");
+
+        let mut mentions = vec![resolved_mention(&target_id, "目标快照", "target", 0, 5)];
+        for index in 0..4 {
+            let note_id = format!("ref-{index}-{}", "长".repeat(260));
+            conn.execute(
+                "INSERT INTO notes
+                    (id, knowledge_point_id, title, content, created_at, updated_at)
+                 VALUES (?1, 'kp1', ?2, '参考正文', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                params![note_id, "超长参考标题".repeat(30)],
+            )
+            .expect("写入长参考笔记失败");
+            mentions.push(resolved_mention(
+                &note_id,
+                "参考",
+                "reference",
+                10 + index as i64,
+                12 + index as i64,
+            ));
+        }
+
+        let prompt = build_agent_system_prompt_for_input_with_mentions(
+            &conn,
+            Some("kp1"),
+            "整理当前笔记",
+            &mentions,
+        );
+        let length = prompt.chars().count();
+        assert!(
+            length <= AGENT_SYSTEM_PROMPT_MAX_CHARS,
+            "提示词超出预算：{length}"
+        );
+        assert!(prompt.contains("【明确目标】"));
+        assert!(
+            prompt.contains(&format!("note_id={target_id}")),
+            "目标 note_id 必须完整保留"
+        );
+        assert!(prompt.contains("【参考笔记】"));
+        assert!(
+            prompt.contains("篇参考笔记因提示词长度限制已省略）"),
+            "参考列表应截断并注明省略数量：{prompt}"
+        );
+        assert!(prompt.contains(AGENT_PRESET_ORGANIZE_NOTE));
+        assert!(prompt.find("【明确目标】") < prompt.find("【参考笔记】"));
+        let first_ref = &mentions[1].note_id;
+        let second_ref = &mentions[2].note_id;
+        if let Some(second_pos) = prompt.find(second_ref) {
+            assert!(
+                prompt
+                    .find(first_ref)
+                    .map(|first_pos| first_pos < second_pos)
+                    .unwrap_or(false),
+                "参考笔记应按提及顺序保留"
+            );
+        }
     }
 }

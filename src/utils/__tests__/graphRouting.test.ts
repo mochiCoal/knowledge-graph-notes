@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { routeEdge } from '@/utils/graphRouting'
-import type { GraphBox } from '@/utils/graphGeometry'
+import { borderAnchor, boxCenter, styledNodeBox, type GraphBox } from '@/utils/graphGeometry'
+import { GRAPH_STYLE_OPTIONS } from '@/utils/graphStyle'
 
 const boxA: GraphBox = { x: 0, y: 0, width: 200, height: 66 }
 const boxB: GraphBox = { x: 500, y: 0, width: 200, height: 66 }
@@ -10,6 +11,39 @@ const boxB: GraphBox = { x: 500, y: 0, width: 200, height: 66 }
 function pathNumbers(path: string): number[] {
   return (path.match(/-?\d+(\.\d+)?/g) ?? []).map(Number)
 }
+
+describe('图谱样式与连线', () => {
+  const slot = { x: 10, y: 100, width: 200, height: 84 }
+
+  it.each(GRAPH_STYLE_OPTIONS)('%s 切换后保持节点中心，图形留在布局区域内', (style) => {
+    const box = styledNodeBox(slot, style)
+    expect(boxCenter(box)).toEqual(boxCenter(slot))
+    expect(box.width).toBeLessThanOrEqual(slot.width)
+    expect(box.height).toBeLessThanOrEqual(slot.height)
+  })
+
+  it('气泡斜向连线与自环的两端落在圆周上', () => {
+    const a = styledNodeBox(slot, 'bubble')
+    const b = styledNodeBox({ ...slot, x: 390, y: 300 }, 'bubble')
+    for (const target of [a, b]) {
+      const { path } = routeEdge({ source: a, target, selfLoop: a === target })
+      const values = pathNumbers(path)
+      const start = boxCenter(a)
+      const end = boxCenter(target)
+      expect(Math.hypot(values[0] - start.x, values[1] - start.y)).toBeCloseTo(a.width / 2)
+      expect(Math.hypot(values[6] - end.x, values[7] - end.y)).toBeCloseTo(target.width / 2)
+    }
+  })
+
+  it('思维导图的层级边从下划线两端引出，语义边仍使用矩形边界', () => {
+    const branch = styledNodeBox(slot, 'mindmap', true)
+    const to = { x: 410, y: 142 }
+    expect(borderAnchor(branch, to)).toEqual({
+      x: branch.x + branch.width, y: branch.y + branch.height - 1, position: 'right',
+    })
+    expect(borderAnchor(styledNodeBox(slot, 'mindmap'), to).y).toBe(to.y)
+  })
+})
 
 describe('routeEdge', () => {
   it('水平相邻节点：从右边中点连到左边中点，标签位于两端之间', () => {

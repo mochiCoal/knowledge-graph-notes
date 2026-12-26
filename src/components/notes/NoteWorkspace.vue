@@ -3,17 +3,29 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
+import AiSelectionCardDialog from './AiSelectionCardDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import MarkdownImportDialog from './MarkdownImportDialog.vue'
+import MarkdownEditorPanes from './MarkdownEditorPanes.vue'
+import NoteHistoryDialog from './NoteHistoryDialog.vue'
 import SaveStatusIndicator from './SaveStatusIndicator.vue'
 import SelectionCardPreviewDialog from './SelectionCardPreviewDialog.vue'
 import type { IconName } from '@/components/common/icons'
 import { exportNoteToMarkdown } from '@/services/markdownFiles'
+import { materials, message as materialErrorMessage } from '@/services/materials'
 import { parseReviewError, reviewApi } from '@/services/review'
+import { trashApi } from '@/services/trash'
+import { useAiCardsStore } from '@/stores/aiCards'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
 import { buildAssistantOrganizeRoute } from '@/utils/assistant'
-import { renderMarkdown } from '@/utils/markdown'
+import {
+  AI_CARD_NO_SELECTION_MESSAGE,
+  AI_CARD_SELECTION_CHANGED_MESSAGE,
+  AI_CARD_UNDONE_MESSAGE,
+  formatAiCardApplyBanner,
+} from '@/utils/aiCards'
+import { sha256Hex } from '@/utils/hash'
 import { buildNoteRoute, noteRouteExtras } from '@/utils/noteNavigation'
 import {
   DEFAULT_SELECTION_CARD_FRONT,
@@ -27,6 +39,7 @@ import {
   type SelectionCardPlan,
 } from '@/utils/review'
 import type { EditorMode } from '@/types'
+import type { AiCardDialogSession, AiCardKind } from '@/types/aiCards'
 import type {
   CardDiagnostic,
   NoteReviewSummary,
@@ -37,12 +50,14 @@ const app = useAppStore()
 const route = useRoute()
 const router = useRouter()
 const notes = useNotesStore()
+const aiCards = useAiCardsStore()
 const workspace = useWorkspaceStore()
 
-const DELETE_NOTE_CONFIRM_BASE = '删除后无法恢复，确定要删除这条笔记吗？'
+const DELETE_NOTE_CONFIRM_BASE = '删除后笔记会移入回收站，可在保留期限内恢复。确定要删除这条笔记吗？'
 
-const textareaRef = ref<HTMLTextAreaElement | null>(null)
-const previewRef = ref<HTMLElement | null>(null)
+const panesRef = ref<InstanceType<typeof MarkdownEditorPanes> | null>(null)
+const textareaRef = computed<HTMLTextAreaElement | null>(() => panesRef.value?.textarea ?? null)
+const previewRef = computed<HTMLElement | null>(() => panesRef.value?.preview ?? null)
 const focusLabel = computed(() => app.focusMode ? '退出专注模式' : '进入专注模式')
 const source = computed(() => typeof route.query.from === 'string' ? route.query.from : null)
 const fromReview = computed(() => route.query.fromReview === '1')
@@ -72,6 +87,7 @@ let reviewSummaryRequest = 0
 let deleteSummaryRequest = 0
 
 const importOpen = ref(false)
+const historyOpen = ref(false)
 const exporting = ref(false)
 
 interface EditorViewSnapshot {
@@ -108,9 +124,16 @@ let cardPreviewRequest = 0
 let cardPreviewTimer: number | null = null
 const cardUndo = ref<CardInsertionUndo | null>(null)
 
+const aiDialogOpen = ref(false)
+const aiDialogOpening = ref(false)
+const aiDialogSession = ref<AiCardDialogSession | null>(null)
+const aiDialogViewSnapshot = ref<EditorViewSnapshot | null>(null)
+
 interface FileNotice {
   type: 'success' | 'error'
   text: string
+  actionLabel?: string
+  actionTo?: string
 }
 
 const fileNotice = ref<FileNotice | null>(null)
@@ -122,7 +145,6 @@ const modes: { value: EditorMode; label: string; icon: IconName }[] = [
   { value: 'preview', label: '预览', icon: 'eye' },
 ]
 
-const renderedContent = computed(() => renderMarkdown(notes.draft.content))
 const hasSelection = computed(() => notes.selectedPoint !== null)
 const courseName = computed(() => notes.selectedCourse?.name ?? '')
 const pointPath = computed(() => notes.selectedPointPath)
@@ -142,6 +164,19 @@ const reviewEntryTitle = computed(() => {
 const deleteConfirmDescription = computed(() =>
   deleteError.value ? `删除失败：${deleteError.value}` : deleteConfirmMessage.value,
 )
+const aiUndoBannerText = computed(() => {
+  const banner = aiCards.undoBanner
+  if (!banner) return ''
+  if (banner.status === 'applied') {
+    return formatAiCardApplyBanner({
+      insertedCount: banner.insertedCount,
+      actualNewCount: banner.actualNewCount,
+      restoredCount: banner.restoredCount,
+    })
+  }
+  if (banner.status === 'undone') return AI_CARD_UNDONE_MESSAGE
+  return banner.error || '撤销失败，请稍后重试'
+})
 
 // v-model 在中文输入法组合结束后才提交，避免把候选拼音写入自动保存。
 const title = computed({ get: () => notes.draft.title, set: notes.updateTitle })
@@ -225,8 +260,8 @@ watch(
   { immediate: true },
 )
 
-function notify(type: FileNotice['type'], text: string): void {
-  fileNotice.value = { type, text }
+function notify(type: FileNotice['type'], text: string, actionTo?: string): void {
+  fileNotice.value = { type, text, actionLabel: actionTo ? '查看回收站' : undefined, actionTo }
 
   if (noticeTimer !== null) {
     window.clearTimeout(noticeTimer)
@@ -239,6 +274,19 @@ function notify(type: FileNotice['type'], text: string): void {
       noticeTimer = null
     }, 5000)
   }
+}
+
+async function openHistory(): Promise<void> {
+  if (!notes.note || notes.isLoadingNote || notes.loadFailed) return
+  fileNotice.value = null
+  if (await notes.flushSave()) historyOpen.value = true
+  else notify('error', '当前笔记保存失败，请先重试保存再查看历史版本。')
+}
+
+function onHistoryRestored(): void {
+  historyOpen.value = false
+  cardUndo.value = null
+  notify('success', '已恢复到该版本，恢复前内容已保存为历史版本')
 }
 
 async function openImport(): Promise<void> {
@@ -281,10 +329,30 @@ async function exportNote(): Promise<void> {
 
 async function openAiOrganize(): Promise<void> {
   if (!hasSelection.value) return
-  const target = buildAssistantOrganizeRoute(notes.selectedPointId)
-  if (!target) return
   fileNotice.value = null
-  if (await notes.flushSave()) await router.push(target)
+  if (!(await notes.flushSave())) return
+  const target = buildAssistantOrganizeRoute(notes.selectedPointId, notes.note?.id ?? null)
+  if (target) await router.push(target)
+}
+
+async function openMaterialReference(href: string): Promise<void> {
+  try {
+    const resolved = await materials.resolveReference(href)
+    if (resolved.status !== 'ok' || !resolved.material_id) {
+      notify('error', resolved.reason || '来源资料已失效')
+      return
+    }
+    try {
+      if (notes.note) await notes.flushSave()
+    } catch {
+      // 保存失败不阻止回跳阅读来源
+    }
+    const query: Record<string, string> = { material: resolved.material_id }
+    if (resolved.locator) query.locator = resolved.locator
+    await router.push({ name: 'materials', query })
+  } catch (error) {
+    notify('error', materialErrorMessage(error))
+  }
 }
 
 async function onImported(pointId: string, title: string, noteId: string): Promise<void> {
@@ -325,8 +393,14 @@ watch(
   ([pointId, noteId], previous) => {
     if (previous && (previous[0] !== pointId || previous[1] !== noteId)) {
       cardUndo.value = null
+      historyOpen.value = false
+      aiCards.dismissUndoBanner()
       if (cardDialogOpen.value) {
         clearSelectionCardDialogState()
+      }
+      if (aiDialogOpen.value) {
+        void aiCards.closeSession()
+        clearAiCardDialogState()
       }
     }
   },
@@ -339,6 +413,10 @@ watch(cardDialogFront, () => {
 
 onBeforeUnmount(() => {
   rememberPosition()
+  if (aiDialogOpen.value) {
+    void aiCards.closeSession()
+    clearAiCardDialogState()
+  }
   if (scrollFrame) window.cancelAnimationFrame(scrollFrame)
   if (noticeTimer !== null) window.clearTimeout(noticeTimer)
   clearCardPreviewTimer()
@@ -415,6 +493,12 @@ function clearSelectionCardDialogState(): void {
   cardSession = null
 }
 
+function clearAiCardDialogState(): void {
+  aiDialogOpen.value = false
+  aiDialogSession.value = null
+  aiDialogViewSnapshot.value = null
+}
+
 function restoreEditorView(snapshot: EditorViewSnapshot): void {
   const apply = () => {
     const target = textareaRef.value
@@ -431,7 +515,7 @@ function restoreEditorView(snapshot: EditorViewSnapshot): void {
   void nextTick(() => {
     apply()
     window.requestAnimationFrame(() => {
-      if (!cardDialogOpen.value) apply()
+      if (!cardDialogOpen.value && !aiDialogOpen.value) apply()
     })
   })
 }
@@ -607,7 +691,7 @@ function undoCardInsertion(): void {
 
 async function insertCardTemplate(kind: ReviewCardTemplateKind): Promise<void> {
   if (!hasSelection.value || notes.isLoadingNote || notes.loadFailed) return
-  if (cardDialogOpen.value) return
+  if (cardDialogOpen.value || aiDialogOpen.value || aiDialogOpening.value) return
 
   const content = notes.draft.content
   const textarea = textareaRef.value
@@ -632,6 +716,121 @@ async function insertCardTemplate(kind: ReviewCardTemplateKind): Promise<void> {
   if (!target) return
   target.focus()
   target.setSelectionRange(result.selectionStart, result.selectionEnd)
+}
+
+async function openAiCardDialog(): Promise<void> {
+  if (aiDialogOpening.value || aiDialogOpen.value || cardDialogOpen.value) return
+  if (notes.isLoadingNote || notes.loadFailed) return
+  if (!hasSelection.value) return
+
+  const content = notes.draft.content
+  const textarea = textareaRef.value
+  const start = textarea?.selectionStart ?? content.length
+  const end = textarea?.selectionEnd ?? content.length
+  if (end <= start) {
+    notify('error', AI_CARD_NO_SELECTION_MESSAGE)
+    return
+  }
+
+  const selectedText = content.slice(start, end)
+  const snapshot: EditorViewSnapshot = {
+    selectionStart: start,
+    selectionEnd: end,
+    scrollTop: textarea?.scrollTop ?? 0,
+    previewScrollTop: previewRef.value?.scrollTop ?? 0,
+  }
+  const targetPointId = notes.selectedPointId
+  const targetNoteId = notes.note?.id ?? null
+  aiDialogOpening.value = true
+
+  try {
+    const saved = await notes.flushSave()
+    if (!saved) {
+      notify('error', '当前笔记保存失败，请先重试保存后再使用 AI 制卡。')
+      return
+    }
+    if (
+      notes.selectedPointId !== targetPointId ||
+      !notes.note ||
+      (targetNoteId !== null && notes.note.id !== targetNoteId)
+    ) {
+      notify('error', AI_CARD_SELECTION_CHANGED_MESSAGE)
+      return
+    }
+    const savedContent = notes.note.content
+    if (
+      notes.draft.content !== content ||
+      savedContent !== content ||
+      savedContent.slice(start, end) !== selectedText
+    ) {
+      notify('error', AI_CARD_SELECTION_CHANGED_MESSAGE)
+      return
+    }
+
+    aiDialogSession.value = {
+      noteId: notes.note.id,
+      noteTitle: notes.note.title || notes.draft.title || '未命名笔记',
+      selectionStart: start,
+      selectionEnd: end,
+      selectedText,
+      baseContentHash: sha256Hex(savedContent),
+    }
+    aiDialogViewSnapshot.value = snapshot
+    aiDialogOpen.value = true
+  } finally {
+    aiDialogOpening.value = false
+  }
+}
+
+function closeAiCardDialog(): void {
+  const snapshot = aiDialogViewSnapshot.value
+  clearAiCardDialogState()
+  if (snapshot) restoreEditorView(snapshot)
+}
+
+function onAiCardDialogClose(): void {
+  closeAiCardDialog()
+}
+
+function onAiCardApplied(): void {
+  cardUndo.value = null
+  const snapshot = aiDialogViewSnapshot.value
+  clearAiCardDialogState()
+  aiCards.resetSession()
+  if (snapshot) restoreEditorView(snapshot)
+}
+
+function onAiCardManual(kind: AiCardKind): void {
+  const session = aiDialogSession.value
+  const snapshot = aiDialogViewSnapshot.value
+  clearAiCardDialogState()
+  if (!session || notes.note?.id !== session.noteId) {
+    if (snapshot) restoreEditorView(snapshot)
+    return
+  }
+  if (workspace.editorMode === 'preview') {
+    workspace.setEditorMode('split')
+  }
+  openSelectionCardPreview(
+    kind,
+    notes.draft.content,
+    session.selectionStart,
+    session.selectionEnd,
+    textareaRef.value,
+  )
+  if (cardSession && snapshot) {
+    cardSession.scrollTop = snapshot.scrollTop
+    cardSession.previewScrollTop = snapshot.previewScrollTop
+  }
+}
+
+function onAiCardOpenSettings(): void {
+  closeAiCardDialog()
+  void router.push({ path: '/settings', query: { section: 'assistant' } })
+}
+
+async function undoAiCardApply(): Promise<void> {
+  await aiCards.undoLastApply()
 }
 
 async function openDeleteConfirm(): Promise<void> {
@@ -678,6 +877,18 @@ async function confirmDelete(): Promise<void> {
     await notes.deleteCurrentNote()
     confirmDeleteOpen.value = false
     deleteConfirmMessage.value = DELETE_NOTE_CONFIRM_BASE
+    let retentionDays = 30
+    try {
+      retentionDays = (await trashApi.getSettings()).retention_days
+    } catch {
+      // 设置读取失败时按默认 30 天提示
+    }
+    notify('success', `已移入回收站，可保留 ${retentionDays} 天内恢复`, '/trash')
+    try {
+      await notes.refreshCatalog()
+    } catch {
+      // 目录计数刷新失败不影响删除结果
+    }
   } catch (error) {
     deleteError.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -792,6 +1003,17 @@ async function confirmDelete(): Promise<void> {
         </button>
 
         <button
+          type="button"
+          class="icon-button"
+          title="历史版本"
+          aria-label="历史版本"
+          :disabled="!notes.note || notes.isLoadingNote || notes.loadFailed"
+          @click="openHistory"
+        >
+          <AppIcon name="clock" :size="16" />
+        </button>
+
+        <button
           v-if="notes.note"
           type="button"
           class="icon-button"
@@ -849,6 +1071,14 @@ async function confirmDelete(): Promise<void> {
     >
       <AppIcon :name="fileNotice.type === 'success' ? 'sparkles' : 'alert'" :size="14" />
       <span class="workspace-banner__text" :title="fileNotice.text">{{ fileNotice.text }}</span>
+      <RouterLink
+        v-if="fileNotice.actionTo"
+        :to="fileNotice.actionTo"
+        class="workspace-banner__action"
+        @click="fileNotice = null"
+      >
+        {{ fileNotice.actionLabel ?? '查看' }}
+      </RouterLink>
       <button type="button" class="workspace-banner__close" @click="fileNotice = null">
         关闭
       </button>
@@ -867,6 +1097,38 @@ async function confirmDelete(): Promise<void> {
         撤销
       </button>
       <button type="button" class="workspace-banner__close" @click="cardUndo = null">
+        关闭
+      </button>
+    </div>
+
+    <div
+      v-if="aiCards.undoBanner"
+      class="workspace-banner"
+      :class="{ 'workspace-banner--success': aiCards.undoBanner.status !== 'error' }"
+      :role="aiCards.undoBanner.status === 'error' ? 'alert' : 'status'"
+    >
+      <AppIcon
+        :name="aiCards.undoBanner.status === 'error' ? 'alert' : 'sparkles'"
+        :size="14"
+      />
+      <span class="workspace-banner__text" :title="aiUndoBannerText">
+        {{ aiUndoBannerText }}
+      </span>
+      <button
+        v-if="aiCards.undoBanner.status === 'applied' && aiCards.undoBanner.undoAvailable"
+        type="button"
+        class="workspace-banner__action"
+        :disabled="aiCards.undoBusy"
+        @click="undoAiCardApply"
+      >
+        {{ aiCards.undoBusy ? '撤销中…' : '撤销' }}
+      </button>
+      <button
+        type="button"
+        class="workspace-banner__close"
+        :disabled="aiCards.undoBusy"
+        @click="aiCards.dismissUndoBanner"
+      >
         关闭
       </button>
     </div>
@@ -921,7 +1183,7 @@ async function confirmDelete(): Promise<void> {
               class="template-button"
               title="插入问答卡；有选区时以选区为答案并先预览"
               aria-label="插入问答卡模板"
-              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen"
+              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen || aiDialogOpen || aiDialogOpening"
               @click="insertCardTemplate('basic')"
             >
               <AppIcon name="plus" :size="12" />
@@ -932,47 +1194,40 @@ async function confirmDelete(): Promise<void> {
               class="template-button"
               title="插入挖空卡；有选区时在副本中挖空并先预览"
               aria-label="插入挖空卡模板"
-              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen"
+              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen || aiDialogOpen || aiDialogOpening"
               @click="insertCardTemplate('cloze')"
             >
               <AppIcon name="plus" :size="12" />
               <span class="template-button__label">挖空卡</span>
             </button>
+            <button
+              type="button"
+              class="template-button"
+              :class="{ 'template-button--ai': aiDialogOpen }"
+              title="选中正文后用 AI 生成复习卡片"
+              aria-label="AI 制卡"
+              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen || aiDialogOpen || aiDialogOpening"
+              @click="openAiCardDialog"
+            >
+              <AppIcon name="sparkles" :size="12" />
+              <span class="template-button__label">
+                {{ aiDialogOpening ? '保存中…' : 'AI 制卡' }}
+              </span>
+            </button>
           </div>
         </div>
       </div>
 
-      <div class="note-panes" :class="`note-panes--${workspace.editorMode}`">
-        <div v-show="workspace.editorMode !== 'preview'" class="note-pane note-pane--editor">
-          <div class="note-pane__inner">
-            <textarea
-              ref="textareaRef"
-              class="note-textarea"
-              :disabled="notes.isLoadingNote || notes.loadFailed"
-              v-model="content"
-              spellcheck="false"
-              aria-label="Markdown 编辑区"
-              placeholder="开始记录…&#10;&#10;支持 Markdown 标题、列表、引用、代码块与表格。"
-              @keydown="onEditorKeydown"
-              @scroll="onEditorScroll"
-            />
-          </div>
-        </div>
-
-        <div
-          v-show="workspace.editorMode !== 'edit'"
-          class="note-pane note-pane--preview"
-        >
-          <div ref="previewRef" class="note-pane__inner">
-            <article
-              v-if="workspace.editorMode !== 'edit' && notes.draft.content.trim()"
-              class="markdown-body preview-body"
-              v-html="renderedContent"
-            />
-            <p v-else class="preview-placeholder">预览会显示在这里</p>
-          </div>
-        </div>
-      </div>
+      <MarkdownEditorPanes
+        ref="panesRef"
+        v-model="content"
+        :mode="workspace.editorMode"
+        :disabled="notes.isLoadingNote || notes.loadFailed"
+        aria-label="Markdown 编辑区"
+        @keydown="onEditorKeydown"
+        @scroll="onEditorScroll"
+        @link-click="openMaterialReference"
+      />
     </template>
 
     <MarkdownImportDialog
@@ -980,6 +1235,13 @@ async function confirmDelete(): Promise<void> {
       :default-point-id="notes.selectedPointId"
       @close="importOpen = false"
       @imported="onImported"
+    />
+
+    <NoteHistoryDialog
+      :open="historyOpen"
+      :note-id="notes.note?.id ?? null"
+      @close="historyOpen = false"
+      @restored="onHistoryRestored"
     />
 
     <ConfirmDialog
@@ -1003,6 +1265,15 @@ async function confirmDelete(): Promise<void> {
       @cancel="cancelSelectionCardDialog"
       @retry="runCardPreview"
       @confirm="confirmSelectionCardInsert"
+    />
+
+    <AiSelectionCardDialog
+      :open="aiDialogOpen"
+      :session="aiDialogSession"
+      @close="onAiCardDialogClose"
+      @applied="onAiCardApplied"
+      @manual="onAiCardManual"
+      @open-settings="onAiCardOpenSettings"
     />
   </section>
 </template>
@@ -1214,6 +1485,12 @@ async function confirmDelete(): Promise<void> {
   border: none;
 }
 
+.workspace-banner__action:disabled,
+.workspace-banner__close:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .note-toolbar .icon-button:disabled {
   cursor: not-allowed;
   opacity: 0.4;
@@ -1330,6 +1607,12 @@ async function confirmDelete(): Promise<void> {
 }
 
 .template-button:hover:not(:disabled) {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
+  border-color: var(--color-accent-border);
+}
+
+.template-button--ai {
   color: var(--color-accent-strong);
   background: var(--color-accent-soft);
   border-color: var(--color-accent-border);
@@ -1467,7 +1750,6 @@ async function confirmDelete(): Promise<void> {
 .note-workspace:has(.note-panes--split) .note-heading { max-width: none; }
 .mode-switch__option.is-active { color: var(--color-accent-strong); font-weight: 600; }
 .note-title:focus-visible { box-shadow: 0 2px var(--color-accent); }
-.note-textarea:focus-visible { box-shadow: inset 2px 0 var(--color-accent); }
 .split-hint { display: none; }
 @container (max-width: 1060px) {
   .split-hint {

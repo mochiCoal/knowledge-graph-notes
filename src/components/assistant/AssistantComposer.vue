@@ -1,132 +1,386 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
-import type { ChatMode } from '@/types/assistant'
+import AssistantMentionEditor from '@/components/assistant/AssistantMentionEditor.vue'
+import AssistantNoteMentionPicker from '@/components/assistant/AssistantNoteMentionPicker.vue'
+import { notesApi } from '@/services/notes'
+import type { ChatMentionDraft, ChatMentionInput, ChatMode } from '@/types/assistant'
 import {
+  AGENT_ORGANIZE_TARGET_HINT,
   AGENT_QUICK_PROMPTS,
+  AI_ORGANIZE_DRAFT,
   countAssistantCharacters,
   MAX_ASSISTANT_MESSAGE_CHARS,
 } from '@/utils/assistant'
+import {
+  buildQuickPromptSerialization,
+  type MentionInsertResult,
+  type MentionQueryInfo,
+} from '@/utils/assistantMentionEditor'
+import {
+  buildMentionPickerItems,
+  MENTION_PICKER_DEBOUNCE_MS,
+  MENTION_PICKER_DUPLICATE_TEXT,
+  MENTION_PICKER_ERROR_TEXT,
+  MENTION_PICKER_LIMIT_TEXT,
+  MENTION_PICKER_LISTBOX_ID,
+  replaceMentionQueryWithToken,
+  type MentionPickerItem,
+} from '@/utils/assistantMentionPicker'
 
-const props = defineProps<{
-  modelValue: string
-  mode: ChatMode
-  busy: boolean
-  stopping?: boolean
-  sending?: boolean
-  disabled?: boolean
-  disabledReason?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    modelValue: string
+    mentions?: ChatMentionInput[]
+    mode: ChatMode
+    busy: boolean
+    stopping?: boolean
+    sending?: boolean
+    disabled?: boolean
+    disabledReason?: string
+  }>(),
+  {
+    mentions: () => [],
+    stopping: false,
+    sending: false,
+    disabled: false,
+    disabledReason: undefined,
+  },
+)
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
+  'update:mentions': [value: ChatMentionInput[]]
   send: []
   stop: []
 }>()
 
-const textareaRef = ref<HTMLTextAreaElement | null>(null)
-const isComposing = ref(false)
-const MAX_TEXTAREA_HEIGHT = 180
+const editorRef = ref<InstanceType<typeof AssistantMentionEditor> | null>(null)
+const rootRef = ref<HTMLElement | null>(null)
 
+const pickerOpen = ref(false)
+const pickerQuery = ref('')
+const pickerRange = ref<MentionQueryInfo | null>(null)
+const pickerItems = ref<MentionPickerItem[]>([])
+const pickerActiveIndex = ref(0)
+const pickerLoading = ref(false)
+const pickerError = ref('')
+const pickerNotice = ref('')
+const PICKER_OPTION_ID_PREFIX = 'assistant-mention-option-'
+let pickerTimer: ReturnType<typeof setTimeout> | null = null
+let pickerRequestToken = 0
+
+const mentions = computed(() => props.mentions ?? [])
 const charCount = computed(() => countAssistantCharacters(props.modelValue))
 const overLimit = computed(() => charCount.value > MAX_ASSISTANT_MESSAGE_CHARS)
 const isEmpty = computed(() => !props.modelValue.trim())
-const canSend = computed(
-  () => !isEmpty.value && !overLimit.value && !props.disabled && !props.busy && !props.sending,
+const needsTargetMention = computed(
+  () =>
+    props.mode === 'agent' &&
+    mentions.value.length === 0 &&
+    props.modelValue.trim() === AI_ORGANIZE_DRAFT,
 )
-
-const placeholder = computed(() => {
-  return props.mode === 'agent'
-    ? '描述你想如何整理当前笔记或知识点…'
-    : '输入问题…'
-})
+const canSend = computed(
+  () =>
+    !isEmpty.value &&
+    !overLimit.value &&
+    !needsTargetMention.value &&
+    !props.disabled &&
+    !props.busy &&
+    !props.sending,
+)
 
 const sendTitle = computed(() => {
   if (props.sending) return '正在发送…'
   if (props.disabled && props.disabledReason) return props.disabledReason
   if (overLimit.value) return `消息不能超过 ${MAX_ASSISTANT_MESSAGE_CHARS} 字`
   if (isEmpty.value) return '请输入问题或整理要求'
+  if (needsTargetMention.value) return AGENT_ORGANIZE_TARGET_HINT
   if (props.busy) return '当前会话正在生成回答'
   return '发送（Enter）'
 })
 
-function resizeTextarea() {
-  const element = textareaRef.value
-  if (!element) return
-  element.style.height = 'auto'
-  const nextHeight = Math.min(element.scrollHeight, MAX_TEXTAREA_HEIGHT)
-  element.style.height = `${nextHeight}px`
-  element.style.overflowY = element.scrollHeight > MAX_TEXTAREA_HEIGHT ? 'auto' : 'hidden'
+function onEditorUpdateModel(value: string) {
+  pickerNotice.value = ''
+  emit('update:modelValue', value)
 }
 
-watch(
-  () => props.modelValue,
-  () => {
-    void nextTick(resizeTextarea)
-  },
-)
-
-// 输入内容不变时，切换面板和缩放窗口也会改变换行数。
-let observer: ResizeObserver | undefined
-onMounted(() => {
-  resizeTextarea()
-  if (!textareaRef.value || typeof ResizeObserver === 'undefined') return
-  let lastWidth = textareaRef.value.offsetWidth
-  observer = new ResizeObserver(() => {
-    const width = textareaRef.value?.offsetWidth
-    if (!width || width === lastWidth) return
-    lastWidth = width
-    resizeTextarea()
-  })
-  observer.observe(textareaRef.value)
-})
-onBeforeUnmount(() => observer?.disconnect())
-
-function onInput(event: Event) {
-  emit('update:modelValue', (event.target as HTMLTextAreaElement).value)
+function onEditorUpdateMentions(value: ChatMentionInput[]) {
+  pickerNotice.value = ''
+  emit('update:mentions', value)
 }
 
-function onCompositionStart() {
-  isComposing.value = true
-}
-
-function onCompositionEnd() {
-  isComposing.value = false
-}
-
-function onKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.shiftKey) return
-  if (event.isComposing || isComposing.value || event.keyCode === 229) return
-  event.preventDefault()
+function onEditorSend() {
   if (!canSend.value) return
+  closeMentionPicker()
   emit('send')
 }
 
-function applyQuickPrompt(prompt: string) {
-  emit('update:modelValue', prompt)
-  void nextTick(() => {
-    textareaRef.value?.focus()
-    resizeTextarea()
+function cancelPickerTimer() {
+  if (pickerTimer !== null) {
+    clearTimeout(pickerTimer)
+    pickerTimer = null
+  }
+}
+
+function closePickerState() {
+  cancelPickerTimer()
+  pickerRequestToken += 1
+  pickerOpen.value = false
+  pickerRange.value = null
+  pickerItems.value = []
+  pickerLoading.value = false
+  pickerError.value = ''
+  pickerActiveIndex.value = 0
+}
+
+function closeMentionPicker() {
+  if (pickerOpen.value) closePickerState()
+}
+
+async function loadPickerItems(query: string, token: number) {
+  try {
+    const trimmed = query.trim()
+    const summaries = trimmed
+      ? await notesApi.searchNotes(trimmed)
+      : await notesApi.listNotes()
+    if (
+      token !== pickerRequestToken ||
+      !pickerOpen.value ||
+      query !== pickerQuery.value
+    ) {
+      return
+    }
+    pickerItems.value = buildMentionPickerItems(summaries, query)
+    if (pickerActiveIndex.value >= pickerItems.value.length) {
+      pickerActiveIndex.value = 0
+    }
+  } catch {
+    if (
+      token !== pickerRequestToken ||
+      !pickerOpen.value ||
+      query !== pickerQuery.value
+    ) {
+      return
+    }
+    pickerItems.value = []
+    pickerError.value = MENTION_PICKER_ERROR_TEXT
+  } finally {
+    if (
+      token === pickerRequestToken &&
+      pickerOpen.value &&
+      query === pickerQuery.value
+    ) {
+      pickerLoading.value = false
+    }
+  }
+}
+
+function schedulePickerSearch(query: string) {
+  cancelPickerTimer()
+  const token = ++pickerRequestToken
+  pickerLoading.value = true
+  pickerError.value = ''
+  pickerItems.value = []
+  pickerActiveIndex.value = 0
+  pickerTimer = setTimeout(() => {
+    pickerTimer = null
+    void loadPickerItems(query, token)
+  }, MENTION_PICKER_DEBOUNCE_MS)
+}
+
+function retryPickerSearch() {
+  if (!pickerOpen.value) return
+  cancelPickerTimer()
+  const token = ++pickerRequestToken
+  pickerLoading.value = true
+  pickerError.value = ''
+  pickerItems.value = []
+  void loadPickerItems(pickerQuery.value, token)
+}
+
+function onOpenPicker(query: MentionQueryInfo) {
+  if (props.disabled) {
+    closePickerState()
+    return
+  }
+  const sameQuery = pickerOpen.value && pickerQuery.value === query.query
+  pickerOpen.value = true
+  pickerQuery.value = query.query
+  pickerRange.value = query
+  if (sameQuery) return
+  pickerNotice.value = ''
+  schedulePickerSearch(query.query)
+}
+
+function onClosePicker() {
+  closeMentionPicker()
+}
+
+function onPickerMove(delta: number) {
+  if (!pickerOpen.value || pickerItems.value.length === 0) return
+  const total = pickerItems.value.length
+  pickerActiveIndex.value =
+    (pickerActiveIndex.value + delta + total) % total
+}
+
+function onPickerHover(index: number) {
+  if (!pickerOpen.value) return
+  if (index < 0 || index >= pickerItems.value.length) return
+  pickerActiveIndex.value = index
+}
+
+function applyPickerReplacement(
+  range: MentionQueryInfo,
+  note: ChatMentionDraft,
+): MentionInsertResult {
+  if (typeof editorRef.value?.replaceMentionQuery === 'function') {
+    return editorRef.value.replaceMentionQuery(range, note)
+  }
+  const replacement = replaceMentionQueryWithToken(
+    { content: props.modelValue, mentions: mentions.value },
+    range,
+    note,
+  )
+  if (replacement.status === 'inserted' && replacement.caretOffset !== null) {
+    emit('update:modelValue', replacement.serialized.content)
+    emit('update:mentions', replacement.serialized.mentions)
+    void nextTick(() => editorRef.value?.focusAtEnd())
+  }
+  return replacement.status
+}
+
+function handlePickerInsertResult(status: MentionInsertResult) {
+  if (status === 'inserted') {
+    pickerNotice.value = ''
+    closeMentionPicker()
+    return
+  }
+  if (status === 'duplicate') {
+    pickerNotice.value = MENTION_PICKER_DUPLICATE_TEXT
+    closeMentionPicker()
+    return
+  }
+  if (status === 'limit') {
+    pickerNotice.value = MENTION_PICKER_LIMIT_TEXT
+    return
+  }
+  closeMentionPicker()
+}
+
+function selectPickerItem(item: MentionPickerItem) {
+  const range = pickerRange.value
+  if (!pickerOpen.value || !range) return
+  const status = applyPickerReplacement(range, {
+    noteId: item.noteId,
+    title: item.title,
   })
+  handlePickerInsertResult(status)
+}
+
+function onPickerConfirm() {
+  if (!pickerOpen.value || pickerLoading.value || pickerError.value) return
+  const item = pickerItems.value[pickerActiveIndex.value]
+  if (item) selectPickerItem(item)
+}
+
+const activePickerOptionId = computed(() => {
+  if (
+    !pickerOpen.value ||
+    pickerLoading.value ||
+    pickerError.value ||
+    pickerItems.value.length === 0
+  ) {
+    return undefined
+  }
+  const index = Math.min(
+    Math.max(pickerActiveIndex.value, 0),
+    pickerItems.value.length - 1,
+  )
+  return `${PICKER_OPTION_ID_PREFIX}${index}`
+})
+
+function onDocumentPointerDown(event: MouseEvent) {
+  if (!pickerOpen.value) return
+  const root = rootRef.value
+  if (!root || typeof root.contains !== 'function') return
+  if (!root.contains(event.target as Node)) closeMentionPicker()
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mousedown', onDocumentPointerDown)
+  }
+})
+
+onBeforeUnmount(() => {
+  cancelPickerTimer()
+  pickerRequestToken += 1
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('mousedown', onDocumentPointerDown)
+  }
+})
+
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) closeMentionPicker()
+  },
+)
+
+function applyQuickPrompt(prompt: string) {
+  closeMentionPicker()
+  pickerNotice.value = ''
+  if (editorRef.value) {
+    editorRef.value.applyQuickPrompt(prompt)
+    return
+  }
+  const next = buildQuickPromptSerialization(props.modelValue, mentions.value, prompt)
+  emit('update:modelValue', next.content)
+  emit('update:mentions', next.mentions)
+  void nextTick(() => editorRef.value?.focusAtEnd())
 }
 
 function focus() {
-  textareaRef.value?.focus()
+  editorRef.value?.focus()
 }
 
-function setDraft(text: string) {
+function focusAtEnd() {
+  editorRef.value?.focusAtEnd()
+}
+
+function setDraft(text: string, nextMentions: ChatMentionInput[] = []) {
+  closeMentionPicker()
+  pickerNotice.value = ''
+  if (editorRef.value) {
+    editorRef.value.setDraft(text, nextMentions)
+    return
+  }
   emit('update:modelValue', text)
-  void nextTick(() => {
-    resizeTextarea()
-    textareaRef.value?.focus()
-  })
+  emit('update:mentions', [...nextMentions])
+  void nextTick(() => editorRef.value?.focusAtEnd())
 }
 
-defineExpose({ focus, setDraft })
+function insertMention(note: ChatMentionDraft) {
+  return editorRef.value?.insertMention(note) ?? 'invalid'
+}
+
+function clear() {
+  closeMentionPicker()
+  pickerNotice.value = ''
+  if (editorRef.value) {
+    editorRef.value.clear()
+    return
+  }
+  emit('update:modelValue', '')
+  emit('update:mentions', [])
+}
+
+defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, clear })
 </script>
 
 <template>
-  <div class="composer">
+  <div ref="rootRef" class="composer">
     <div v-if="props.mode === 'agent'" class="composer__chips" aria-label="整理快捷指令">
       <span class="composer__chips-label">快捷整理</span>
       <button
@@ -141,22 +395,71 @@ defineExpose({ focus, setDraft })
     </div>
 
     <div class="composer__box" :class="{ 'is-over-limit': overLimit }">
-      <textarea
-        ref="textareaRef"
-        class="composer__input"
-        rows="1"
-        :value="props.modelValue"
-        :placeholder="placeholder"
-        :aria-invalid="overLimit"
-        aria-label="输入消息"
-        @input="onInput"
-        @keydown="onKeydown"
-        @compositionstart="onCompositionStart"
-        @compositionend="onCompositionEnd"
+      <div v-if="pickerOpen" class="composer__picker">
+        <AssistantNoteMentionPicker
+          :items="pickerItems"
+          :query="pickerQuery"
+          :active-index="pickerActiveIndex"
+          :loading="pickerLoading"
+          :error="pickerError"
+          :mode="props.mode"
+          :listbox-id="MENTION_PICKER_LISTBOX_ID"
+          :option-id-prefix="PICKER_OPTION_ID_PREFIX"
+          @select="selectPickerItem"
+          @hover="onPickerHover"
+          @retry="retryPickerSearch"
+        />
+      </div>
+
+      <AssistantMentionEditor
+        ref="editorRef"
+        :model-value="props.modelValue"
+        :mentions="props.mentions"
+        :mode="props.mode"
+        :disabled="props.disabled"
+        :invalid="overLimit"
+        described-by="assistant-composer-meta"
+        :picker-open="pickerOpen"
+        :aria-expanded="pickerOpen"
+        :aria-controls="pickerOpen ? MENTION_PICKER_LISTBOX_ID : undefined"
+        :aria-activedescendant="activePickerOptionId"
+        @update:model-value="onEditorUpdateModel"
+        @update:mentions="onEditorUpdateMentions"
+        @send="onEditorSend"
+        @open-picker="onOpenPicker"
+        @close-picker="onClosePicker"
+        @picker-move="onPickerMove"
+        @picker-confirm="onPickerConfirm"
+        @picker-close="onClosePicker"
       />
 
       <div class="composer__footer">
-        <div class="composer__footer-left">
+        <div id="assistant-composer-meta" class="composer__meta">
+          <span v-if="pickerNotice" class="composer__notice" role="status" aria-live="polite">
+            {{ pickerNotice }}
+          </span>
+          <span
+            v-else-if="props.disabled && props.disabledReason"
+            class="composer__blocked"
+          >
+            {{ props.disabledReason }}
+          </span>
+          <span
+            v-else-if="needsTargetMention"
+            class="composer__hint composer__hint--warning"
+            aria-live="polite"
+          >
+            {{ AGENT_ORGANIZE_TARGET_HINT }}
+          </span>
+          <span v-else-if="pickerOpen && !activePickerOptionId" class="composer__hint">
+            Esc 关闭
+          </span>
+          <span v-else-if="pickerOpen" class="composer__hint">
+            ↑↓ 切换 · Enter 选择<span class="composer__extra"> · Esc 关闭</span>
+          </span>
+          <span v-else class="composer__hint">
+            <span class="composer__extra">Enter 发送 · Shift+Enter 换行 · </span>@ 选择笔记
+          </span>
           <span
             class="composer__count"
             :class="{ 'is-over': overLimit }"
@@ -164,10 +467,6 @@ defineExpose({ focus, setDraft })
           >
             {{ charCount }} / {{ MAX_ASSISTANT_MESSAGE_CHARS }}
           </span>
-          <span v-if="props.disabled && props.disabledReason" class="composer__blocked">
-            {{ props.disabledReason }}
-          </span>
-          <span v-else class="composer__hint">Enter 发送 · Shift+Enter 换行</span>
         </div>
 
         <button
@@ -188,7 +487,7 @@ defineExpose({ focus, setDraft })
           type="button"
           :disabled="!canSend"
           :title="sendTitle"
-          @click="emit('send')"
+          @click="onEditorSend"
         >
           <span v-if="props.sending" class="spinner composer__spinner" aria-hidden="true" />
           <AppIcon v-else name="arrow-right" :size="15" />
@@ -204,10 +503,9 @@ defineExpose({ focus, setDraft })
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px 14px;
+  gap: 10px;
+  padding: 10px 16px 16px;
   background: var(--color-surface);
-  border-top: 1px solid var(--color-border);
 }
 
 .composer__chips {
@@ -220,43 +518,52 @@ defineExpose({ focus, setDraft })
 .composer__chips-label {
   margin-right: 2px;
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .composer__chip {
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
-  color: var(--color-accent);
+  color: var(--color-text-secondary);
   font-size: 12px;
   cursor: pointer;
-  background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 999px;
+  background: var(--color-surface-soft);
+  border: 0;
+  border-radius: var(--radius-lg);
   transition:
     background-color var(--transition-fast),
-    border-color var(--transition-fast);
+    color var(--transition-fast);
 }
 
-.composer__chip:hover {
-  background: var(--color-surface-hover);
-  border-color: var(--color-accent);
+.composer__chip:is(:hover, :focus-visible) {
+  color: var(--color-accent-strong);
+  background: var(--color-accent-soft);
 }
 
 .composer__box {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 10px 8px;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  gap: 10px;
+  padding: 12px;
+  background: var(--color-editor);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-xl);
   transition:
     border-color var(--transition-fast),
     box-shadow var(--transition-fast);
 }
 
+.composer__picker {
+  position: absolute;
+  width: min(460px, 100%);
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 20;
+}
+
 .composer__box:focus-within {
-  border-color: var(--color-accent-border);
+  border-color: var(--color-accent);
   box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
 
@@ -264,45 +571,29 @@ defineExpose({ focus, setDraft })
   border-color: var(--color-danger);
 }
 
-.composer__input {
-  width: 100%;
-  max-height: 180px;
-  min-height: 22px;
-  padding: 2px 2px 0;
-  overflow-y: hidden;
-  color: var(--color-text);
-  font: inherit;
-  font-size: 14px;
-  line-height: 1.6;
-  resize: none;
-  background: transparent;
-  border: 0;
-  outline: none;
-}
-
-.composer__input::placeholder {
-  color: var(--color-text-muted);
-}
-
 .composer__footer {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
-  justify-content: space-between;
+  padding-left: 2px;
 }
 
-.composer__footer-left {
+.composer__meta {
   display: flex;
+  flex: 1;
   flex-wrap: wrap;
   gap: 4px 10px;
   align-items: center;
   min-width: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .composer__count {
   flex: 0 0 auto;
-  color: var(--color-text-muted);
-  font-size: 12px;
+  margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
 
@@ -311,28 +602,20 @@ defineExpose({ focus, setDraft })
   font-weight: 600;
 }
 
-.composer__hint,
-.composer__blocked {
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.composer__hint {
-  color: var(--color-text-muted);
-}
-
-.composer__blocked {
+.composer__hint--warning,
+.composer__blocked,
+.composer__notice {
   color: var(--color-warning);
-  overflow-wrap: anywhere;
 }
 
 .composer__action {
   flex: 0 0 auto;
   gap: 6px;
-  min-width: 74px;
-  height: 32px;
-  padding: 0 13px;
-  font-size: 12px;
+  min-width: 80px;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+  border-radius: var(--radius-lg);
 }
 
 .composer__action:disabled {
@@ -349,7 +632,6 @@ defineExpose({ focus, setDraft })
   cursor: pointer;
   background: var(--color-danger-soft);
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
   transition:
     border-color var(--transition-fast),
     opacity var(--transition-fast);
@@ -371,12 +653,31 @@ defineExpose({ focus, setDraft })
   border-radius: 2px;
 }
 
-@container chat (max-width: 620px) {
+@container chat (max-width: 520px) {
   .composer {
-    padding: 10px 12px 12px;
+    padding: 8px 10px 10px;
   }
 
-  .composer__hint {
+  .composer__box {
+    padding: 10px;
+  }
+
+  .composer__footer {
+    gap: 8px;
+  }
+
+  .composer__extra {
+    display: none;
+  }
+}
+
+@container chat (max-width: 360px) {
+  .composer__action {
+    min-width: 0;
+    padding: 0 10px;
+  }
+
+  .composer__chips-label {
     display: none;
   }
 }

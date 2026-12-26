@@ -1,0 +1,82 @@
+/* 每套配色只定义基础色。窗口同步直接读取 --color-bg，保留十六进制值。 */
+:root {
+  --palette-blue: #315e9f;
+  --palette-sand: #945326;
+  --palette-purple: #71549f;
+}
+
+:root[data-theme='dark'] {
+  --palette-blue: #99c5ff;
+  --palette-sand: #edb782;
+  --palette-purple: #c5a9f4;
+}
+
+:root[data-palette='blue'] {
+  --color-accent: var(--palette-blue);
+  --shell-bg: #eef3fa;
+  --color-bg: #fcfdff;
+  --color-text: #202a38;
+}
+
+:root[data-palette='sand'] {
+  --color-accent: var(--palette-sand);
+  --shell-bg: #f4ebdc;
+  --color-bg: #fffaf0;
+  --color-text: #3e3024;
+}
+
+:root[data-palette='purple'] {
+  --color-accent: var(--palette-purple);
+  --shell-bg: #f3eff9;
+  --color-bg: #fefcff;
+  --color-text: #302938;
+}
+
+:root[data-theme='dark'][data-palette='blue'] {
+  --shell-bg: #141b26;
+  --color-bg: #1b2432;
+  --color-text: #e3edff;
+}
+
+:root[data-theme='dark'][data-palette='sand'] {
+  --shell-bg: #241e18;
+  --color-bg: #2e261f;
+  --color-text: #f7ebdc;
+}
+
+:root[data-theme='dark'][data-palette='purple'] {
+  --shell-bg: #1e1926;
+  --color-bg: #272231;
+  --color-text: #f3ebff;
+}
+
+/* 松绿保留原先的灰阶和对比度，其他配色从各自的纸面、文字和强调色派生。 */
+:root:is([data-palette='blue'], [data-palette='sand'], [data-palette='purple']) {
+  --shell-border: var(--color-border);
+  --shell-selected: color-mix(in srgb, var(--color-accent) 14%, var(--shell-bg));
+  --shell-accent: var(--color-accent-strong);
+  --color-sidebar: var(--shell-bg);
+  --color-editor: var(--color-bg);
+  --color-surface: var(--color-bg);
+  --color-surface-soft: color-mix(in srgb, var(--color-text) 4%, var(--color-bg));
+  --color-surface-hover: color-mix(in srgb, var(--color-text) 8%, var(--color-bg));
+  --color-border: color-mix(in srgb, var(--color-text) 13%, var(--color-bg));
+  --color-border-strong: color-mix(in srgb, var(--color-text) 23%, var(--color-bg));
+  --color-text-secondary: color-mix(in srgb, var(--color-text) 78%, var(--color-bg));
+  --color-text-muted: color-mix(in srgb, var(--color-text) 68%, var(--color-bg));
+  --color-accent-strong: color-mix(in srgb, var(--color-accent) 75%, var(--color-text));
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 11%, transparent);
+  --color-accent-border: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  --color-primary-hover: var(--color-accent-strong);
+  --color-primary-contrast: var(--color-accent-contrast);
+  --color-code-bg: var(--color-surface-soft);
+  --color-code-border: var(--color-border);
+  --color-quote-bg: color-mix(in srgb, var(--color-accent) 7%, var(--color-bg));
+  --color-bg-glow: color-mix(in srgb, var(--color-accent) 8%, transparent);
+}
+
+:root[data-theme='dark']:is([data-palette='blue'], [data-palette='sand'], [data-palette='purple']) {
+  --color-surface-raised: color-mix(in srgb, var(--color-text) 6%, var(--color-bg));
+  --color-accent-contrast: var(--color-bg);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 14%, transparent);
+}

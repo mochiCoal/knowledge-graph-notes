@@ -51,6 +51,12 @@ const RAG_DERIVED_TABLES: &[&str] = &[
     "rag_index_status",
 ];
 
+const MATERIAL_DERIVED_TABLES: &[&str] = &[
+    "material_sections",
+    "material_index_state",
+    "material_ocr_pages",
+];
+
 const CLOUD_LOCAL_TABLES: &[&str] = &[
     "cloud_backup_runs",
     "cloud_backup_snapshots",
@@ -83,6 +89,8 @@ const SOURCE_REQUIRED_TABLES: &[&str] = &[
     "review_logs",
 ];
 
+// 扩展此清单会改变 v2 内容指纹；schema 升到 v8 后首次备份会重新生成一次，
+// 不应误判为数据变更。
 const FINGERPRINT_TABLES: &[&str] = &[
     "courses",
     "knowledge_points",
@@ -100,6 +108,11 @@ const FINGERPRINT_TABLES: &[&str] = &[
     "review_cards",
     "review_states",
     "review_logs",
+    "note_versions",
+    "note_trash",
+    "trash_subtrees",
+    "ai_card_proposals",
+    "materials",
 ];
 
 const DEVICE_ID_SETTING_KEY: &str = "cloud_backup.device_id";
@@ -356,6 +369,13 @@ fn prune_snapshot(conn: &Connection, include_rag_index: bool) -> Result<(), Stri
         .map_err(|e| snapshot_error(format!("清空当前生效嵌入配置失败：{e}")))?;
     }
 
+    tx.execute("DROP VIEW IF EXISTS material_search_sections", [])
+        .map_err(|e| snapshot_error(format!("裁剪资料搜索视图失败：{e}")))?;
+    for table in MATERIAL_DERIVED_TABLES {
+        tx.execute(&format!("DROP TABLE IF EXISTS \"{table}\""), [])
+            .map_err(|e| snapshot_error(format!("裁剪资料全文索引表 {table} 失败：{e}")))?;
+    }
+
     for table in CLOUD_LOCAL_TABLES {
         tx.execute(&format!("DROP TABLE IF EXISTS \"{table}\""), [])
             .map_err(|e| snapshot_error(format!("裁剪云端备份本地表 {table} 失败：{e}")))?;
@@ -539,6 +559,7 @@ fn build_snapshot_file(
         .to_str()
         .ok_or_else(|| snapshot_error("缓存路径包含无法识别的字符"))?;
 
+    let _guard = crate::materials::FILES.lock().map_err(|e|snapshot_error(e.to_string()))?;
     source_conn
         .execute("VACUUM INTO ?1", [snapshot_path_str])
         .map_err(|e| snapshot_error(format!("VACUUM INTO 生成快照副本失败：{e}")))?;
@@ -552,6 +573,7 @@ fn build_snapshot_file(
     validate_required_tables(&copy_conn, SOURCE_REQUIRED_TABLES, "快照副本")?;
 
     prune_snapshot(&copy_conn, request.include_rag_index)?;
+    crate::materials::pack(&copy_conn, db_path, true).map_err(snapshot_error)?;
     let counts_before_vacuum = business_counts(&copy_conn)?;
 
     copy_conn
@@ -569,6 +591,11 @@ fn build_snapshot_file(
             "裁剪后的快照不应包含 RAG 索引表",
         )?;
     }
+    validate_absent_tables(
+        &copy_conn,
+        MATERIAL_DERIVED_TABLES,
+        "裁剪后的快照不应包含资料全文索引表",
+    )?;
     validate_absent_tables(
         &copy_conn,
         CLOUD_LOCAL_TABLES,
@@ -958,6 +985,35 @@ mod tests {
     }
 
     #[test]
+    fn materials_are_opt_in_and_only_real_changes_affect_snapshots() {
+        let fixture = Fixture::new();
+        seed_all(&fixture.conn);
+        let baseline = fingerprint_for(&fixture, false);
+        let base = fixture.db_path.with_file_name("materials");
+        fs::create_dir_all(base.join("originals")).unwrap();
+        let key = format!("{:x}", Sha256::digest(b"p0"));
+        fs::write(base.join("originals").join(&key), b"p0").unwrap();
+        fixture.conn.execute(
+            "INSERT INTO materials (id,course_id,name,original,kind,size,digest,created_at,updated_at)
+             VALUES('m1','c1','t.txt','t.txt','txt',2,?1,'t','t')", [&key],
+        ).unwrap();
+        assert_eq!(baseline, fingerprint_for(&fixture, false));
+        fs::write(base.join("cloud-opt-in"), b"yes").unwrap();
+        let enabled = fingerprint_for(&fixture, false);
+        assert_ne!(baseline, enabled);
+        fs::create_dir_all(base.join("previews")).unwrap();
+        fs::write(base.join("previews/page"), b"cache").unwrap();
+        assert_eq!(enabled, fingerprint_for(&fixture, false));
+        fixture.conn.execute("UPDATE materials SET name='renamed.txt'", []).unwrap();
+        let draft = ready_snapshot(&fixture, &fixture.request(false));
+        assert_ne!(enabled, draft.content_fingerprint);
+        let restored = fixture.root.join("other").join("new.db");
+        fs::create_dir_all(restored.parent().unwrap()).unwrap();
+        crate::backup::replace_database(draft.path(), &restored).unwrap();
+        assert_eq!(fs::read(restored.with_file_name("materials").join("originals").join(key)).unwrap(), b"p0");
+    }
+
+    #[test]
     fn default_snapshot_prunes_rag_and_local_state_and_matches_business_counts() {
         let fixture = Fixture::new();
         seed_all(&fixture.conn);
@@ -1006,6 +1062,12 @@ mod tests {
             assert!(
                 !fixture.table_exists(&snapshot_conn, table),
                 "默认快照不应包含 RAG 表 {table}"
+            );
+        }
+        for table in MATERIAL_DERIVED_TABLES {
+            assert!(
+                !fixture.table_exists(&snapshot_conn, table),
+                "快照不应包含可重建的资料全文索引表 {table}"
             );
         }
         for table in CLOUD_LOCAL_TABLES {
@@ -1502,5 +1564,271 @@ mod tests {
         .expect("超过阈值应返回体积提示");
         assert!(warning.contains("100.0 MB"), "{warning}");
         assert_eq!(EMPTY_DATABASE_NOTICE, "当前没有业务数据");
+    }
+
+    #[test]
+    fn snapshot_retains_history_trash_subtree_and_ai_proposal_data() {
+        let fixture = Fixture::new();
+        seed_all(&fixture.conn);
+        fixture
+            .conn
+            .execute_batch(
+                "
+                INSERT INTO note_versions
+                    (id, note_id, title, content, content_hash, source, label, created_at)
+                VALUES
+                    ('v-n1', 'n1', '链表笔记旧稿', '插入 O(1)', 'hash-a',
+                     'manual', '重要', '2026-01-01T00:00:00Z'),
+                    ('v-n2', 'n2', '双向链表笔记旧稿', '前后指针', 'hash-b',
+                     'auto', NULL, '2026-01-01T00:00:00Z');
+                INSERT INTO note_trash (note_id, deleted_at, expire_at)
+                VALUES ('n2', '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z');
+                INSERT INTO trash_subtrees
+                    (id, entity_type, root_id, course_id, parent_id, root_title,
+                     deleted_at, expire_at, format_version, snapshot_json, created_at)
+                VALUES ('batch-c1', 'knowledge_point', 'kp2', 'c1', 'kp1', '双向链表',
+                        '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z', 1, '{}',
+                        '2026-01-02T00:00:00Z');
+                INSERT INTO ai_card_proposals
+                    (id, note_id, knowledge_point_id, selection_start, selection_end,
+                     selected_text, card_kind, requested_count, base_content_hash,
+                     base_updated_at, candidates_json, status, created_at, updated_at)
+                VALUES ('prop-n1', 'n1', 'kp1', 0, 2, '链表', 'basic', 1, 'hash-a',
+                        '2026-01-01T00:00:00Z', '[]', 'pending',
+                        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO chat_conversations
+                    (id, title, provider_id, created_at, updated_at)
+                VALUES ('conv-snap', '整理：链表笔记快照', 'p-ollama',
+                        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO chat_messages
+                    (id, conversation_id, role, mode, content, status,
+                     provider_id, model, retrieval_status, sources_json,
+                     error_code, error_message, created_at, updated_at)
+                VALUES ('msg-snap', 'conv-snap', 'user', 'agent',
+                        '@链表笔记 整理当前笔记', 'complete', NULL, NULL,
+                        'skipped', NULL, NULL, NULL,
+                        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO chat_message_mentions
+                    (id, message_id, conversation_id, note_id, note_title, role,
+                     start_offset, end_offset, created_at)
+                VALUES ('mention-snap', 'msg-snap', 'conv-snap', 'n1',
+                        '链表笔记快照', 'target', 0, 5, '2026-01-01T00:00:00Z');
+                ",
+            )
+            .expect("写入 P1 业务数据失败");
+        let trash_retention = fixture
+            .setting(&fixture.conn, "trash.retention_days")
+            .expect("应存在默认保留期限设置");
+        assert_eq!(trash_retention, "30");
+
+        assert!(!CORE_REQUIRED_TABLES.contains(&"note_versions"));
+        assert!(!CORE_REQUIRED_TABLES.contains(&"note_trash"));
+        assert!(!CORE_REQUIRED_TABLES.contains(&"trash_subtrees"));
+        assert!(!CORE_REQUIRED_TABLES.contains(&"ai_card_proposals"));
+        assert!(!SOURCE_REQUIRED_TABLES.contains(&"note_versions"));
+        assert!(!SOURCE_REQUIRED_TABLES.contains(&"note_trash"));
+        assert!(!SOURCE_REQUIRED_TABLES.contains(&"trash_subtrees"));
+        assert!(!SOURCE_REQUIRED_TABLES.contains(&"ai_card_proposals"));
+
+        let draft = ready_snapshot(&fixture, &fixture.request(false));
+        let snapshot_conn = open_connection(draft.path()).expect("打开快照失败");
+        for (table, expected) in [
+            ("note_versions", 2_i64),
+            ("note_trash", 1),
+            ("trash_subtrees", 1),
+            ("ai_card_proposals", 1),
+            ("chat_message_mentions", 1),
+        ] {
+            assert!(fixture.table_exists(&snapshot_conn, table), "快照应包含表 {table}");
+            assert_eq!(fixture.count(&snapshot_conn, table), expected, "{table}");
+        }
+        let snapshot_sources: Vec<String> = {
+            let mut stmt = snapshot_conn
+                .prepare("SELECT source FROM note_versions ORDER BY note_id ASC")
+                .expect("准备查询失败");
+            let rows = stmt
+                .query_map([], |row| row.get(0))
+                .expect("查询版本失败")
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .expect("读取版本失败");
+            rows
+        };
+        assert_eq!(snapshot_sources, vec!["manual".to_string(), "auto".to_string()]);
+        let mention_title: String = snapshot_conn
+            .query_row(
+                "SELECT note_title FROM chat_message_mentions WHERE id = 'mention-snap'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("读取快照提及失败");
+        assert_eq!(mention_title, "链表笔记快照");
+        assert_eq!(
+            fixture.setting(&snapshot_conn, "trash.retention_days").as_deref(),
+            Some("30")
+        );
+        assert_eq!(
+            fixture.setting(&snapshot_conn, "cloud_backup.device_id"),
+            None,
+            "快照裁剪应移除设备身份，但保持历史/回收站数据完整"
+        );
+        drop(snapshot_conn);
+        drop(draft);
+    }
+
+    #[test]
+    fn fingerprint_tracks_new_p1_tables_and_changes_once_after_upgrade() {
+        let fixture = Fixture::new();
+        seed_all(&fixture.conn);
+        let base = compute_content_fingerprint(&fixture.conn).expect("计算基线指纹失败");
+        assert_eq!(base.len(), 64);
+
+        fixture
+            .conn
+            .execute(
+                "INSERT INTO note_versions
+                    (id, note_id, title, content, content_hash, source, label, created_at)
+                 VALUES ('v1', 'n1', '旧稿', '插入 O(1)', 'hash-a', 'auto', NULL,
+                         '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("写入历史版本失败");
+        let with_version =
+            compute_content_fingerprint(&fixture.conn).expect("计算版本指纹失败");
+        assert_ne!(with_version, base, "历史版本变化应改变内容指纹");
+        fixture
+            .conn
+            .execute("DELETE FROM note_versions", [])
+            .expect("清理历史版本失败");
+        assert_eq!(
+            compute_content_fingerprint(&fixture.conn).expect("恢复基线失败"),
+            base
+        );
+
+        fixture
+            .conn
+            .execute(
+                "INSERT INTO note_trash (note_id, deleted_at, expire_at)
+                 VALUES ('n2', '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z')",
+                [],
+            )
+            .expect("写入回收站失败");
+        let with_trash = compute_content_fingerprint(&fixture.conn).expect("计算回收站指纹失败");
+        assert_ne!(with_trash, base, "回收站标记变化应改变内容指纹");
+        fixture
+            .conn
+            .execute("DELETE FROM note_trash", [])
+            .expect("清理回收站失败");
+
+        fixture
+            .conn
+            .execute(
+                "INSERT INTO trash_subtrees
+                    (id, entity_type, root_id, course_id, parent_id, root_title,
+                     deleted_at, expire_at, format_version, snapshot_json, created_at)
+                 VALUES ('batch-1', 'knowledge_point', 'kp2', 'c1', 'kp1', '双向链表',
+                         '2026-01-02T00:00:00Z', '2026-02-01T00:00:00Z', 1, '{}',
+                         '2026-01-02T00:00:00Z')",
+                [],
+            )
+            .expect("写入子树回收站失败");
+        let with_subtree =
+            compute_content_fingerprint(&fixture.conn).expect("计算子树指纹失败");
+        assert_ne!(with_subtree, base, "子树快照变化应改变内容指纹");
+        fixture
+            .conn
+            .execute("DELETE FROM trash_subtrees", [])
+            .expect("清理子树快照失败");
+
+        fixture
+            .conn
+            .execute(
+                "INSERT INTO ai_card_proposals
+                    (id, note_id, knowledge_point_id, selection_start, selection_end,
+                     selected_text, card_kind, requested_count, base_content_hash,
+                     base_updated_at, candidates_json, status, created_at, updated_at)
+                 VALUES ('p1', 'n1', 'kp1', 0, 2, '链表', 'basic', 1, 'hash-a',
+                         '2026-01-01T00:00:00Z', '[]', 'pending',
+                         '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("写入提案失败");
+        let with_proposal =
+            compute_content_fingerprint(&fixture.conn).expect("计算提案指纹失败");
+        assert_ne!(with_proposal, base, "AI 制卡提案变化应改变内容指纹");
+        fixture
+            .conn
+            .execute("DELETE FROM ai_card_proposals", [])
+            .expect("清理提案失败");
+        assert_eq!(
+            compute_content_fingerprint(&fixture.conn).expect("再次恢复基线失败"),
+            base
+        );
+    }
+
+    #[test]
+    fn snapshot_prunes_material_fulltext_index_but_keeps_reading_data() {
+        let fixture = Fixture::new();
+        seed_business(&fixture.conn);
+        fixture
+            .conn
+            .execute_batch(
+                "
+                INSERT INTO materials
+                    (id, course_id, name, original, kind, size, digest, created_at, updated_at)
+                VALUES ('m-read', 'c1', '讲义.pdf', '讲义.pdf', 'pdf', 100,
+                        'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO material_sections
+                    (material_id, seq, locator, title, content, parse_version, updated_at)
+                VALUES ('m-read', 0, 'page:1', '标题', '正文关键内容', 1, '2026-01-01T00:00:00Z');
+                INSERT INTO material_index_state
+                    (material_id, parse_version, section_count, updated_at)
+                VALUES ('m-read', 1, 1, '2026-01-01T00:00:00Z');
+                INSERT INTO material_reading_progress (material_id, locator, zoom, updated_at)
+                VALUES ('m-read', 'page:2', 1.25, '2026-01-01T00:00:00Z');
+                INSERT INTO material_bookmarks (id, material_id, title, locator, created_at)
+                VALUES ('bm-1', 'm-read', '重点', 'page:2', '2026-01-01T00:00:00Z');
+                INSERT INTO material_note_drafts (material_id, content, updated_at)
+                VALUES ('m-read', '# 分屏草稿', '2026-01-01T00:00:00Z');
+                ",
+            )
+            .expect("写入资料阅读数据失败");
+        let base = fixture.db_path.with_file_name("materials");
+        fs::create_dir_all(base.join("originals")).unwrap();
+        let key = format!("{:x}", Sha256::digest(b"legacy-pdf"));
+        fs::write(base.join("originals").join(&key), b"legacy-pdf").unwrap();
+        fs::write(base.join("cloud-opt-in"), b"yes").unwrap();
+        fixture
+            .conn
+            .execute("UPDATE materials SET digest=?1, size=10 WHERE id='m-read'", [&key])
+            .unwrap();
+
+        let draft = ready_snapshot(&fixture, &fixture.request(false));
+        let snapshot_conn = open_connection(draft.path()).expect("打开快照失败");
+        for table in MATERIAL_DERIVED_TABLES {
+            assert!(!fixture.table_exists(&snapshot_conn, table), "{table}");
+        }
+        assert_eq!(fixture.count(&snapshot_conn, "material_reading_progress"), 1);
+        assert_eq!(fixture.count(&snapshot_conn, "material_bookmarks"), 1);
+        assert_eq!(fixture.count(&snapshot_conn, "material_note_drafts"), 1);
+        drop(snapshot_conn);
+        let restored = fixture.root.join("restored").join("restored.db");
+        fs::create_dir_all(restored.parent().unwrap()).unwrap();
+        crate::backup::replace_database(draft.path(), &restored).unwrap();
+        crate::db::initialize_database_at(&restored).expect("恢复后重放迁移失败");
+        let restored_conn = open_connection(&restored).expect("打开恢复库失败");
+        for table in MATERIAL_DERIVED_TABLES {
+            assert!(fixture.table_exists(&restored_conn, table), "恢复后应重建 {table}");
+        }
+        assert_eq!(fixture.count(&restored_conn, "material_sections"), 0);
+        assert_eq!(fixture.count(&restored_conn, "material_reading_progress"), 1);
+        let draft_content: String = restored_conn
+            .query_row(
+                "SELECT content FROM material_note_drafts WHERE material_id = 'm-read'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("读取恢复后的草稿失败");
+        assert_eq!(draft_content, "# 分屏草稿");
     }
 }

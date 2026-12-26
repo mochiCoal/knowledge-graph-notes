@@ -625,7 +625,8 @@ pub fn preview_cloud_scope(
             .prepare(
                 "SELECT n.id, n.knowledge_point_id, kp.course_id, n.title, n.content
                  FROM notes n
-                 JOIN knowledge_points kp ON kp.id = n.knowledge_point_id",
+                 JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
+                 WHERE NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
             )
             .map_err(|e| format!("读取笔记失败：{e}"))?;
         let rows = stmt

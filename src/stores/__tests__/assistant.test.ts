@@ -220,6 +220,7 @@ function makeMessage(
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
     actions: [],
+    mentions: [],
     ...overrides,
   }
 }
@@ -550,6 +551,9 @@ describe('发送、停止与重试', () => {
       content: '你好',
       options: { mode: 'qa', providerId: 'p-ollama', useRetrieval: true },
     })
+    const firstOptions = (apiMock.startRun.mock.calls[0]?.[0] as { options: Record<string, unknown> })
+      .options
+    expect(firstOptions).not.toHaveProperty('mentions')
     expect(store.currentConversationId).toBe('c-new')
     expect(store.activeRun).toMatchObject({ runId: 'r1', status: 'streaming' })
     expect(store.currentDetail!.messages.map((item) => item.id)).toEqual(['u1', 'a1'])
@@ -705,6 +709,217 @@ describe('发送、停止与重试', () => {
     })
     expect(store.currentDetail!.messages.map((item) => item.id)).toEqual(['u1', 'a1', 'u2', 'a2'])
     expect(store.activeRun).toMatchObject({ runId: 'r2', status: 'streaming' })
+    const retryOptions = (
+      apiMock.startRun.mock.calls[1]?.[0] as { options: Record<string, unknown> }
+    ).options
+    expect(retryOptions).not.toHaveProperty('mentions')
+  })
+
+  it('agent 整理快捷指令缺少提及时本地拒绝发送', async () => {
+    setupDefaultProviders()
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.setMode('agent')).toBe(true)
+
+    const sent = await store.sendMessage('整理当前笔记')
+    expect(sent).toBe(false)
+    expect(apiMock.startRun).not.toHaveBeenCalled()
+    expect(store.actionError).toEqual({
+      code: 'CHAT_MENTION_REQUIRED',
+      message: '请先输入 @ 选择要整理的笔记',
+    })
+  })
+
+  it('sendMessage 携带 mentions 发起运行', async () => {
+    setupDefaultProviders()
+    apiMock.listConversations.mockResolvedValue([])
+    const mentions = [{ noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 }]
+    const detail = makeDetail(
+      'c-new',
+      [
+        makeMessage('u1', 'user', {
+          conversation_id: 'c-new',
+          mode: 'agent',
+          content: '@链表笔记 整理当前笔记',
+        }),
+        makeMessage('a1', 'assistant', {
+          conversation_id: 'c-new',
+          mode: 'agent',
+          content: '',
+          status: 'streaming',
+          sources: null,
+        }),
+      ],
+      '整理会话',
+    )
+    apiMock.getConversation.mockImplementation(async () => clone(detail))
+    apiMock.startRun.mockResolvedValueOnce({
+      run_id: 'r1',
+      conversation_id: 'c-new',
+      user_message_id: 'u1',
+      assistant_message_id: 'a1',
+    })
+
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.setMode('agent')).toBe(true)
+    await expect(store.sendMessage('@链表笔记 整理当前笔记', mentions)).resolves.toBe(true)
+    expect(apiMock.startRun).toHaveBeenCalledTimes(1)
+    expect(apiMock.startRun.mock.calls[0]?.[0]).toMatchObject({
+      content: '@链表笔记 整理当前笔记',
+      options: { mode: 'agent', mentions },
+    })
+  })
+
+  it('后端返回失效提及错误时保留中文错误码与提示', async () => {
+    setupDefaultProviders()
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.setMode('agent')).toBe(true)
+    apiMock.startRun.mockRejectedValueOnce(
+      'CHAT_MENTION_INVALID: 所选笔记已失效或提及格式不正确，请移除后重新选择',
+    )
+    const mentions = [{ noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 }]
+
+    await expect(store.sendMessage('@链表笔记 整理当前笔记', mentions)).resolves.toBe(false)
+    expect(store.actionError).toEqual({
+      code: 'CHAT_MENTION_INVALID',
+      message: '所选笔记已失效或提及格式不正确，请移除后重新选择',
+    })
+    expect(store.sending).toBe(false)
+  })
+
+  it('retryMessage 将历史提及转换为发送入参并携带', async () => {
+    setupDefaultProviders()
+    apiMock.listConversations.mockResolvedValue([makeSummary('c1', { title: '整理失败' })])
+    const userMentions = [
+      {
+        id: 'm1',
+        message_id: 'u1',
+        note_id: 'note-a',
+        note_title: '链表笔记',
+        role: 'target' as const,
+        start_offset: 0,
+        end_offset: 5,
+        note_status: 'available' as const,
+      },
+    ]
+    const failedDetail = makeDetail(
+      'c1',
+      [
+        makeMessage('u1', 'user', {
+          content: '@链表笔记 整理当前笔记',
+          mode: 'agent',
+          mentions: userMentions,
+        }),
+        makeMessage('a1', 'assistant', {
+          mode: 'agent',
+          content: '',
+          status: 'error',
+          error_code: 'CHAT_TIMEOUT',
+          error_message: 'CHAT_TIMEOUT: 请求超时',
+          sources: [],
+        }),
+      ],
+      '整理失败',
+    )
+    apiMock.getConversation.mockImplementation(async () => clone(failedDetail))
+
+    const store = useAssistantStore()
+    await store.initialize()
+    expect(store.currentConversationId).toBe('c1')
+
+    const retryDetail = makeDetail(
+      'c1',
+      [
+        ...failedDetail.messages,
+        makeMessage('u2', 'user', {
+          conversation_id: 'c1',
+          content: '@链表笔记 整理当前笔记',
+          mode: 'agent',
+          mentions: userMentions,
+        }),
+        makeMessage('a2', 'assistant', {
+          conversation_id: 'c1',
+          mode: 'agent',
+          content: '',
+          status: 'streaming',
+          sources: null,
+        }),
+      ],
+      '整理失败',
+    )
+    apiMock.getConversation.mockImplementation(async () => clone(retryDetail))
+    apiMock.startRun.mockResolvedValueOnce({
+      run_id: 'r2',
+      conversation_id: 'c1',
+      user_message_id: 'u2',
+      assistant_message_id: 'a2',
+    })
+
+    await expect(store.retryMessage('a1')).resolves.toBe(true)
+    expect(apiMock.startRun.mock.calls[0]?.[0]).toMatchObject({
+      conversationId: 'c1',
+      content: '@链表笔记 整理当前笔记',
+      options: {
+        mode: 'agent',
+        mentions: [{ noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 }],
+      },
+    })
+  })
+
+  it('重试携带已失效笔记时展示后端 CHAT_MENTION_INVALID 提示', async () => {
+    setupDefaultProviders()
+    apiMock.listConversations.mockResolvedValue([makeSummary('c1', { title: '整理失败' })])
+    const trashedMention = {
+      id: 'm1',
+      message_id: 'u1',
+      note_id: 'note-a',
+      note_title: '链表笔记',
+      role: 'target' as const,
+      start_offset: 0,
+      end_offset: 5,
+      note_status: 'trashed' as const,
+    }
+    const failedDetail = makeDetail(
+      'c1',
+      [
+        makeMessage('u1', 'user', {
+          content: '@链表笔记 整理当前笔记',
+          mode: 'agent',
+          mentions: [trashedMention],
+        }),
+        makeMessage('a1', 'assistant', {
+          mode: 'agent',
+          content: '',
+          status: 'error',
+          error_code: 'CHAT_TIMEOUT',
+          error_message: 'CHAT_TIMEOUT: 请求超时',
+          sources: [],
+        }),
+      ],
+      '整理失败',
+    )
+    apiMock.getConversation.mockImplementation(async () => clone(failedDetail))
+    apiMock.startRun.mockRejectedValueOnce(
+      'CHAT_MENTION_INVALID: 所选笔记已失效或提及格式不正确，请移除后重新选择',
+    )
+
+    const store = useAssistantStore()
+    await store.initialize()
+    await expect(store.retryMessage('a1')).resolves.toBe(false)
+    expect(apiMock.startRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: '@链表笔记 整理当前笔记',
+        options: expect.objectContaining({
+          mentions: [{ noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 }],
+        }),
+      }),
+    )
+    expect(store.actionError).toEqual({
+      code: 'CHAT_MENTION_INVALID',
+      message: '所选笔记已失效或提及格式不正确，请移除后重新选择',
+    })
   })
 })
 

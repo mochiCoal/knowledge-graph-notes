@@ -12,6 +12,7 @@ const POINT_LIMIT: i64 = 12;
 const NOTE_LIMIT: i64 = 12;
 const TAG_LIMIT: i64 = 8;
 const RELATION_LIMIT: i64 = 8;
+const MATERIAL_LIMIT: i64 = 12;
 
 /// 搜索结果片段的最大字符数
 const SNIPPET_MAX: usize = 120;
@@ -33,6 +34,7 @@ fn map_course(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
         excerpt: excerpt(&description, DESCRIPTION_MAX),
         course_id: Some(id),
         knowledge_point_id: None,
+        locator: None,
         updated_at: Some(row.get(3)?),
     })
 }
@@ -49,7 +51,8 @@ fn search_courses(
                     (SELECT COUNT(*) FROM knowledge_points kp WHERE kp.course_id = c.id),
                     (SELECT COUNT(*) FROM notes n
                        INNER JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
-                      WHERE kp.course_id = c.id)
+                      WHERE kp.course_id = c.id
+                        AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id))
              FROM courses c
              WHERE c.name LIKE ?1 ESCAPE '\\' OR c.description LIKE ?1 ESCAPE '\\'
              ORDER BY CASE
@@ -120,6 +123,7 @@ fn search_points(
                 excerpt: excerpt(&description, DESCRIPTION_MAX),
                 course_id: Some(row.get(4)?),
                 knowledge_point_id: None,
+                locator: None,
                 updated_at: Some(row.get(6)?),
             })
         },
@@ -142,7 +146,8 @@ fn search_notes(
              FROM notes n
              INNER JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
              INNER JOIN courses c ON c.id = kp.course_id
-             WHERE n.title LIKE ?1 ESCAPE '\\' OR n.content LIKE ?1 ESCAPE '\\'
+             WHERE (n.title LIKE ?1 ESCAPE '\\' OR n.content LIKE ?1 ESCAPE '\\')
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
              ORDER BY CASE
                         WHEN n.title = ?2 THEN 0
                         WHEN n.title LIKE ?3 ESCAPE '\\' THEN 1
@@ -168,6 +173,7 @@ fn search_notes(
                 excerpt: match_excerpt(&content, keyword, SNIPPET_MAX),
                 course_id: Some(row.get(5)?),
                 knowledge_point_id: Some(row.get(1)?),
+                locator: None,
                 updated_at: Some(row.get(7)?),
             })
         },
@@ -186,7 +192,10 @@ fn search_tags(
     let mut stmt = conn
         .prepare(
             "SELECT t.id, t.name,
-                    (SELECT COUNT(*) FROM note_tags nt WHERE nt.tag_id = t.id)
+                    (SELECT COUNT(*) FROM note_tags nt
+                     JOIN notes n ON n.id = nt.note_id
+                     WHERE nt.tag_id = t.id
+                       AND NOT EXISTS (SELECT 1 FROM note_trash tr WHERE tr.note_id = n.id))
              FROM tags t
              WHERE t.name LIKE ?1 ESCAPE '\\'
              ORDER BY CASE
@@ -213,6 +222,7 @@ fn search_tags(
                 excerpt: String::new(),
                 course_id: None,
                 knowledge_point_id: None,
+                locator: None,
                 updated_at: None,
             })
         },
@@ -265,12 +275,125 @@ fn search_relations(
             },
             course_id: Some(row.get(6)?),
             knowledge_point_id: Some(row.get(1)?),
+            locator: None,
             updated_at: Some(row.get(4)?),
         })
     })
     .map_err(|e| db_error("搜索知识点关联", e))?
     .collect::<rusqlite::Result<Vec<_>>>()
     .map_err(|e| db_error("搜索知识点关联", e))
+}
+
+fn search_materials(
+    conn: &Connection,
+    keyword: &str,
+    pattern: &str,
+    prefix_pattern: &str,
+) -> Result<Vec<SearchHit>, String> {
+    let mut section_stmt = conn
+        .prepare(
+            "SELECT m.id, m.name, m.kind, c.id, c.name, ms.locator, ms.content, m.updated_at, ms.ocr
+             FROM material_search_sections ms
+             INNER JOIN materials m ON m.id = ms.material_id
+             INNER JOIN courses c ON c.id = m.course_id
+             WHERE ms.content LIKE ?1 ESCAPE '\\' OR ms.title LIKE ?1 ESCAPE '\\'
+             ORDER BY CASE
+                        WHEN m.name = ?2 THEN 0
+                        WHEN m.name LIKE ?3 ESCAPE '\\' THEN 1
+                        WHEN ms.title = ?2 THEN 2
+                        WHEN ms.title LIKE ?3 ESCAPE '\\' THEN 3
+                        ELSE 4
+                      END,
+                      m.updated_at DESC, ms.seq ASC
+             LIMIT ?4",
+        )
+        .map_err(|e| db_error("搜索资料", e))?;
+    let mut hits = section_stmt
+        .query_map(
+            params![pattern, keyword, prefix_pattern, MATERIAL_LIMIT],
+            |row| {
+                let kind: String = row.get(2)?;
+                let course_name: String = row.get(4)?;
+                let locator: String = row.get(5)?;
+                let content: String = row.get(6)?;
+                Ok(SearchHit {
+                    id: row.get(0)?,
+                    kind: "material".into(),
+                    title: row.get(1)?,
+                    subtitle: format!(
+                        "{course_name} · {}{}",
+                        crate::materials::reading::locator_label(&kind, &locator),
+                        if row.get::<_, bool>(8)? { " · OCR 识别" } else { "" }
+                    ),
+                    excerpt: match_excerpt(&content, keyword, SNIPPET_MAX),
+                    course_id: Some(row.get(3)?),
+                    knowledge_point_id: None,
+                    locator: Some(locator),
+                    updated_at: Some(row.get(7)?),
+                })
+            },
+        )
+        .map_err(|e| db_error("搜索资料", e))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| db_error("搜索资料", e))?;
+    let remaining = MATERIAL_LIMIT - hits.len() as i64;
+    if remaining <= 0 {
+        return Ok(hits);
+    }
+    let mut name_stmt = conn
+        .prepare(
+            "SELECT m.id, m.name, m.kind, c.id, c.name, m.updated_at,
+                    (SELECT s.locator FROM material_search_sections s
+                      WHERE s.material_id = m.id ORDER BY s.seq ASC LIMIT 1)
+             FROM materials m
+             INNER JOIN courses c ON c.id = m.course_id
+             WHERE m.name LIKE ?1 ESCAPE '\\'
+               AND NOT EXISTS (
+                 SELECT 1 FROM material_search_sections ms
+                 WHERE ms.material_id = m.id
+                   AND (ms.content LIKE ?1 ESCAPE '\\' OR ms.title LIKE ?1 ESCAPE '\\')
+               )
+             ORDER BY CASE
+                        WHEN m.name = ?2 THEN 0
+                        WHEN m.name LIKE ?3 ESCAPE '\\' THEN 1
+                        ELSE 2
+                      END,
+                      m.updated_at DESC
+             LIMIT ?4",
+        )
+        .map_err(|e| db_error("搜索资料", e))?;
+    let name_hits = name_stmt
+        .query_map(
+            params![pattern, keyword, prefix_pattern, remaining],
+            |row| {
+                let kind: String = row.get(2)?;
+                let course_name: String = row.get(4)?;
+                let locator: Option<String> = row.get(6)?;
+                let subtitle = match locator.as_deref() {
+                    Some(locator) => format!(
+                        "{course_name} · {}",
+                        crate::materials::reading::locator_label(&kind, locator)
+                    ),
+                    None => course_name,
+                };
+                Ok(SearchHit {
+                    id: row.get(0)?,
+                    kind: "material".into(),
+                    title: row.get(1)?,
+                    subtitle,
+                    excerpt: String::new(),
+                    course_id: Some(row.get(3)?),
+                    knowledge_point_id: None,
+                    locator,
+                    updated_at: Some(row.get(5)?),
+                })
+            },
+        )
+        .map_err(|e| db_error("搜索资料", e))?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|e| db_error("搜索资料", e))?;
+    hits.extend(name_hits);
+    Ok(hits)
 }
 
 fn empty_result(keyword: &str) -> GlobalSearchResult {
@@ -282,10 +405,11 @@ fn empty_result(keyword: &str) -> GlobalSearchResult {
         notes: Vec::new(),
         tags: Vec::new(),
         relations: Vec::new(),
+        materials: Vec::new(),
     }
 }
 
-/// 在课程、知识点、笔记、标签与知识点关联中执行全局搜索（空关键字返回空结果）
+/// 在课程、知识点、笔记、标签、知识点关联与资料正文中执行全局搜索（空关键字返回空结果）
 pub(crate) fn search_all(conn: &Connection, keyword: &str) -> Result<GlobalSearchResult, String> {
     let keyword = keyword.trim();
     if keyword.is_empty() {
@@ -300,8 +424,14 @@ pub(crate) fn search_all(conn: &Connection, keyword: &str) -> Result<GlobalSearc
     let notes = search_notes(conn, keyword, &pattern, &prefix_pattern)?;
     let tags = search_tags(conn, keyword, &pattern, &prefix_pattern)?;
     let relations = search_relations(conn, keyword, &pattern)?;
+    let materials = search_materials(conn, keyword, &pattern, &prefix_pattern)?;
 
-    let total = courses.len() + knowledge_points.len() + notes.len() + tags.len() + relations.len();
+    let total = courses.len()
+        + knowledge_points.len()
+        + notes.len()
+        + tags.len()
+        + relations.len()
+        + materials.len();
 
     Ok(GlobalSearchResult {
         query: keyword.to_string(),
@@ -311,6 +441,7 @@ pub(crate) fn search_all(conn: &Connection, keyword: &str) -> Result<GlobalSearc
         notes,
         tags,
         relations,
+        materials,
     })
 }
 
@@ -327,10 +458,7 @@ mod tests {
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
-        conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("初始化数据库失败");
-        conn.execute_batch(include_str!("../../migrations/002_relations.sql"))
-            .expect("执行关联迁移失败");
+        crate::db::run_migrations(&conn).expect("执行数据库迁移失败");
         conn
     }
 
@@ -388,6 +516,7 @@ mod tests {
                 + result.notes.len()
                 + result.tags.len()
                 + result.relations.len()
+                + result.materials.len()
         );
     }
 
@@ -446,5 +575,105 @@ mod tests {
 
         let missing = search_all(&conn, "不存在的关键字").expect("全局搜索失败");
         assert_eq!(missing.total, 0);
+    }
+
+    fn seed_material(conn: &Connection) {
+        conn.execute_batch(
+            "
+            INSERT INTO materials
+                (id, course_id, name, original, kind, size, digest, created_at, updated_at)
+            VALUES
+                ('m1', 'c1', '线性代数讲义', '线性代数讲义.pdf', 'pdf', 2048,
+                 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                 '2026-01-01T00:00:00Z', '2026-01-07T00:00:00Z');
+            INSERT INTO material_sections (material_id, seq, locator, title, content, parse_version, updated_at)
+            VALUES
+                ('m1', 0, 'page:1', '第一章 行列式', '行列式的定义与性质', 1, '2026-01-07T00:00:00Z'),
+                ('m1', 1, 'page:3', '第二章 矩阵', '矩阵乘法与特征值分解', 1, '2026-01-07T00:00:00Z');
+            ",
+        )
+        .expect("写入资料测试数据失败");
+    }
+
+    #[test]
+    fn ocr_search_marks_recognized_pages() {
+        let conn = test_connection();
+        seed(&conn);
+        seed_material(&conn);
+        conn.execute("INSERT INTO material_ocr_pages VALUES('m1',2,'正交变换','t')", []).unwrap();
+        let results = search_all(&conn, "正交变换").unwrap();
+        assert_eq!(results.materials[0].locator.as_deref(), Some("page:2"));
+        assert!(results.materials[0].subtitle.contains("OCR"));
+    }
+
+    #[test]
+    fn search_finds_material_sections_and_respects_recycle_bin() {
+        let conn = test_connection();
+        seed(&conn);
+        seed_material(&conn);
+
+        let content = search_all(&conn, "特征值").expect("全局搜索失败");
+        let hit = content
+            .materials
+            .iter()
+            .find(|hit| hit.id == "m1")
+            .expect("缺少资料正文命中");
+        assert_eq!(hit.kind, "material");
+        assert_eq!(hit.locator.as_deref(), Some("page:3"));
+        assert!(hit.subtitle.contains("数据结构"));
+        assert!(hit.subtitle.contains("第 3 页"));
+        assert!(hit.excerpt.contains("特征值"));
+
+        let by_name = search_all(&conn, "线性代数").expect("全局搜索失败");
+        let name_hit = by_name
+            .materials
+            .iter()
+            .find(|hit| hit.id == "m1")
+            .expect("缺少资料名称命中");
+        assert_eq!(name_hit.locator.as_deref(), Some("page:1"));
+
+        // 移入回收站后全局搜索立即隐藏，恢复后重新可检索。
+        conn.execute(
+            "UPDATE materials SET course_id=NULL, previous_course='c1', previous_name='数据结构',
+             expire_at='2026-02-01T00:00:00Z' WHERE id='m1'",
+            [],
+        )
+        .expect("移入回收站失败");
+        assert!(
+            search_all(&conn, "特征值")
+                .expect("全局搜索失败")
+                .materials
+                .is_empty()
+        );
+        conn.execute(
+            "UPDATE materials SET course_id='c1', previous_course=NULL, previous_name=NULL, expire_at=NULL
+             WHERE id='m1'",
+            [],
+        )
+        .expect("恢复资料失败");
+        assert_eq!(
+            search_all(&conn, "特征值")
+                .expect("全局搜索失败")
+                .materials
+                .len(),
+            1
+        );
+
+        // 清理索引后正文不再命中，资料名称仍可命中。
+        conn.execute("DELETE FROM material_sections WHERE material_id='m1'", [])
+            .expect("清理索引失败");
+        assert!(
+            search_all(&conn, "特征值")
+                .expect("全局搜索失败")
+                .materials
+                .is_empty()
+        );
+        assert_eq!(
+            search_all(&conn, "线性代数")
+                .expect("全局搜索失败")
+                .materials
+                .len(),
+            1
+        );
     }
 }

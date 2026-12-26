@@ -56,6 +56,30 @@ pub struct ChatMessage {
     pub created_at: String,
     pub updated_at: String,
     pub actions: Vec<ChatAction>,
+    pub mentions: Vec<ChatMessageMention>,
+}
+
+/// 消息内的结构化笔记提及（`chat_message_mentions` 行 + 读取时计算的 `note_status`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessageMention {
+    pub id: String,
+    pub message_id: String,
+    pub note_id: String,
+    pub note_title: String,
+    pub role: String,
+    pub start_offset: i64,
+    pub end_offset: i64,
+    pub note_status: String,
+}
+
+/// 发送时的提及入参（`camelCase`，由后端计算角色）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChatMentionInput {
+    pub note_id: String,
+    pub title: String,
+    pub start_offset: i64,
+    pub end_offset: i64,
 }
 
 /// 回答来源（`chat_messages.sources_json` 中的单项，仅展示所需字段）
@@ -105,6 +129,8 @@ pub struct ChatRunOptions {
     pub top_k: Option<i64>,
     #[serde(default)]
     pub context: Option<ChatRunContext>,
+    #[serde(default)]
+    pub mentions: Vec<ChatMentionInput>,
 }
 
 impl Default for ChatRunOptions {
@@ -115,6 +141,7 @@ impl Default for ChatRunOptions {
             use_retrieval: true,
             top_k: None,
             context: None,
+            mentions: Vec::new(),
         }
     }
 }
@@ -253,6 +280,20 @@ mod tests {
             created_at: "2026-12-20T10:00:00Z".to_string(),
             updated_at: "2026-12-20T10:00:05Z".to_string(),
             actions: Vec::new(),
+            mentions: Vec::new(),
+        }
+    }
+
+    fn sample_mention() -> ChatMessageMention {
+        ChatMessageMention {
+            id: "mention-1".to_string(),
+            message_id: "msg-user".to_string(),
+            note_id: "note-1".to_string(),
+            note_title: "链表笔记".to_string(),
+            role: "target".to_string(),
+            start_offset: 0,
+            end_offset: 5,
+            note_status: "available".to_string(),
         }
     }
 
@@ -349,6 +390,7 @@ mod tests {
                 "created_at",
                 "updated_at",
                 "actions",
+                "mentions",
             ],
         );
         assert!(
@@ -389,6 +431,30 @@ mod tests {
         no_sources.sources = None;
         let value = serde_json::to_value(&no_sources).expect("序列化无来源消息失败");
         assert!(value["sources"].is_null());
+
+        let mut with_mention = sample_message();
+        with_mention.mentions = vec![sample_mention()];
+        let value = serde_json::to_value(&with_mention).expect("序列化含提及消息失败");
+        assert_exact_keys(
+            &value["mentions"][0],
+            &[
+                "id",
+                "message_id",
+                "note_id",
+                "note_title",
+                "role",
+                "start_offset",
+                "end_offset",
+                "note_status",
+            ],
+        );
+        assert_eq!(value["mentions"][0]["start_offset"], json!(0));
+        assert_eq!(value["mentions"][0]["end_offset"], json!(5));
+        assert_eq!(value["mentions"][0]["note_status"], json!("available"));
+        assert_eq!(
+            serde_json::from_value::<ChatMessage>(value).expect("反序列化含提及消息失败"),
+            with_mention
+        );
     }
 
     #[test]
@@ -473,13 +539,17 @@ mod tests {
         assert!(options.provider_id.is_none());
         assert!(options.top_k.is_none());
         assert!(options.context.is_none());
+        assert!(options.mentions.is_empty());
 
         let options: ChatRunOptions = serde_json::from_value(json!({
             "mode": "agent",
             "providerId": "p-ollama",
             "useRetrieval": false,
             "topK": 4,
-            "context": { "knowledgePointId": "kp-1" }
+            "context": { "knowledgePointId": "kp-1" },
+            "mentions": [
+                { "noteId": "n1", "title": "链表笔记", "startOffset": 0, "endOffset": 5 }
+            ]
         }))
         .expect("完整 camelCase 选项应可反序列化");
         assert_eq!(options.mode, "agent");
@@ -491,6 +561,39 @@ mod tests {
             Some(ChatRunContext {
                 knowledge_point_id: Some("kp-1".to_string()),
             })
+        );
+        assert_eq!(
+            options.mentions,
+            vec![ChatMentionInput {
+                note_id: "n1".to_string(),
+                title: "链表笔记".to_string(),
+                start_offset: 0,
+                end_offset: 5,
+            }]
+        );
+        assert!(
+            serde_json::from_value::<ChatRunOptions>(json!({
+                "mentions": [
+                    { "note_id": "n1", "title": "链表笔记", "startOffset": 0, "endOffset": 5 }
+                ]
+            }))
+            .is_err(),
+            "mentions 入参字段必须为 camelCase"
+        );
+        assert!(
+            serde_json::from_value::<ChatRunOptions>(json!({
+                "mentions": [
+                    {
+                        "noteId": "n1",
+                        "title": "链表笔记",
+                        "startOffset": 0,
+                        "endOffset": 5,
+                        "role": "target"
+                    }
+                ]
+            }))
+            .is_err(),
+            "mentions 不应接受前端传入 role 或未知字段"
         );
 
         let context: ChatRunContext =
@@ -518,9 +621,19 @@ mod tests {
         let value = serde_json::to_value(&options).expect("序列化选项失败");
         assert_exact_keys(
             &value,
-            &["mode", "providerId", "useRetrieval", "topK", "context"],
+            &[
+                "mode",
+                "providerId",
+                "useRetrieval",
+                "topK",
+                "context",
+                "mentions",
+            ],
         );
         assert_eq!(value["context"]["knowledgePointId"], json!("kp-1"));
+        assert_eq!(value["mentions"][0]["noteId"], json!("n1"));
+        assert_eq!(value["mentions"][0]["startOffset"], json!(0));
+        assert_eq!(value["mentions"][0]["endOffset"], json!(5));
     }
 
     #[test]

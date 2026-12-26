@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import AssistantProviderSelect from '@/components/assistant/AssistantProviderSelect.vue'
-import type { ChatMode } from '@/types/assistant'
+import type { ChatMode, MentionNoteStatus } from '@/types/assistant'
 import type { InferenceProvider } from '@/types/rag'
 
 const props = defineProps<{
@@ -16,7 +17,28 @@ const props = defineProps<{
   savingProvider?: boolean
   topic?: string
   contextKnowledgePointId?: string | null
+  targetNoteTitle?: string
+  targetNoteStatus?: MentionNoteStatus
+  targetNoteRecent?: boolean
 }>()
+
+const targetInvalid = computed(
+  () =>
+    Boolean(props.targetNoteTitle) &&
+    (props.targetNoteStatus ?? 'available') !== 'available',
+)
+const targetLabel = computed(() =>
+  props.targetNoteRecent ? '最近整理目标：' : '整理目标：',
+)
+const targetStatusNote = computed(() => {
+  if (!targetInvalid.value) return ''
+  return props.targetNoteStatus === 'trashed' ? '（已移入回收站）' : '（笔记已删除）'
+})
+const targetTitleAttr = computed(() =>
+  props.targetNoteTitle
+    ? `${targetLabel.value}@${props.targetNoteTitle}${targetStatusNote.value}`
+    : '',
+)
 
 defineEmits<{
   'toggle-conversations': []
@@ -46,6 +68,18 @@ defineEmits<{
         >
           <AppIcon name="link" :size="12" />
           <span>{{ props.topic || '已带入当前知识点' }}</span>
+        </span>
+        <span
+          v-if="props.targetNoteTitle && (props.targetNoteRecent || targetInvalid)"
+          class="assistant-topbar__target"
+          :class="{ 'is-invalid': targetInvalid }"
+          :title="targetTitleAttr"
+        >
+          <AppIcon :name="targetInvalid ? 'alert' : 'sparkles'" :size="12" />
+          <span class="assistant-topbar__target-text">
+            {{ targetLabel }}@{{ props.targetNoteTitle }}
+          </span>
+          <span v-if="targetInvalid" class="assistant-topbar__target-status">已失效</span>
         </span>
       </div>
     </div>
@@ -145,6 +179,36 @@ defineEmits<{
   color: var(--color-accent);
   font-size: 12px;
   white-space: nowrap;
+}
+
+.assistant-topbar__target {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.assistant-topbar__target-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.assistant-topbar__target.is-invalid {
+  color: var(--color-danger);
+}
+
+.assistant-topbar__target-status {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  background: var(--color-danger-soft);
+  border: 1px solid var(--color-danger);
+  border-radius: 4px;
 }
 
 .assistant-topbar__right {

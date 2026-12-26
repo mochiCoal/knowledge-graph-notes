@@ -1,0 +1,36 @@
+@import 'pdfjs-dist/web/pdf_viewer.css' layer(pdfjs);
+
+/* This sheet is mounted inside the scroll container by mountPdfStyles. */
+:scope.pdf-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  background: color-mix(in srgb, var(--color-surface-soft) 52%, var(--color-border));
+  scrollbar-gutter: stable;
+  outline: none;
+  line-height: normal;
+}
+
+:scope .pdfViewer {
+  --page-border: 0;
+  --page-margin: 0 auto 14px;
+  padding: 14px 0 1px;
+  min-width: max-content;
+  color-scheme: light;
+}
+
+:scope .pdfViewer .page {
+  display: block;
+  box-sizing: content-box;
+  box-shadow: 0 1px 4px #101c2029, 0 0 0 1px #101c200a;
+}
+
+:scope .textLayer .highlight {
+  background-color: rgb(255 211 55 / 55%);
+}
+
+:scope .textLayer .highlight.selected {
+  background-color: rgb(255 141 35 / 75%);
+}

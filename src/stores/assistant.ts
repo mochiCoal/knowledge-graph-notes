@@ -15,6 +15,7 @@ import type {
   ChatConversationDetail,
   ChatConversationSummary,
   ChatDeltaEvent,
+  ChatMentionInput,
   ChatMode,
   ChatRetrievalStatus,
   ChatRunFinishedEvent,
@@ -31,6 +32,10 @@ import {
   providerSupportsAgent,
   validateAssistantDraft,
 } from '@/utils/assistant'
+import {
+  fromMessageMentionsForRetry,
+  validateMentionsForSend,
+} from '@/utils/assistantMentions'
 import {
   agentStepKey,
   finalizeAgentSteps,
@@ -675,10 +680,18 @@ export const useAssistantStore = defineStore('assistant', () => {
     actionError.value = null
   }
 
-  async function sendMessage(rawContent: string): Promise<boolean> {
+  async function sendMessage(
+    rawContent: string,
+    mentions: readonly ChatMentionInput[] = [],
+  ): Promise<boolean> {
     const validationError = validateAssistantDraft(rawContent)
     if (validationError) {
       actionError.value = { code: 'VALIDATION_FAILED', message: validationError }
+      return false
+    }
+    const mentionError = validateMentionsForSend(rawContent, mentions, { mode: mode.value })
+    if (mentionError) {
+      actionError.value = mentionError
       return false
     }
     if (sending.value) return false
@@ -712,6 +725,7 @@ export const useAssistantStore = defineStore('assistant', () => {
         context: contextKnowledgePointId.value
           ? { knowledgePointId: contextKnowledgePointId.value }
           : undefined,
+        ...(mentions.length > 0 ? { mentions: [...mentions] } : {}),
       }
       const result = await assistantApi.startRun({
         conversationId: requestedConversationId,
@@ -769,10 +783,12 @@ export const useAssistantStore = defineStore('assistant', () => {
     if (!assistant || assistant.role !== 'assistant' || assistant.status !== 'error') return false
 
     let userContent: string | null = null
+    let userMentions: ChatMentionInput[] = []
     for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
       const candidate = detail.messages[cursor]
       if (candidate?.role === 'user') {
         userContent = candidate.content
+        userMentions = fromMessageMentionsForRetry(candidate.mentions)
         break
       }
     }
@@ -787,7 +803,7 @@ export const useAssistantStore = defineStore('assistant', () => {
       return false
     }
     if (!setMode(targetMode)) return false
-    return sendMessage(userContent)
+    return sendMessage(userContent, userMentions)
   }
 
   async function cancelCurrentRun(): Promise<boolean> {

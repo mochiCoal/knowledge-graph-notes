@@ -16,6 +16,7 @@ use crate::models::review::{
     TodayReviewCounts, UpdateReviewSettingsInput,
 };
 use crate::review::queue::load_review_settings_row;
+use crate::review::retention::ORPHAN_CARDS;
 use crate::review::scheduler::TimeZoneSpec;
 use crate::review::sync::sync_note_cards;
 
@@ -985,6 +986,7 @@ fn review_output_dtos_serialize_as_snake_case() {
             new_available: 1,
         },
         next_due_at: None,
+        scope: None,
     };
     let value = serde_json::to_value(&queue).expect("序列化队列失败");
     let item = &value["items"][0];
@@ -1521,6 +1523,14 @@ fn purge_orphaned_review_cards_handles_retention_zero_and_cascade() {
     .expect("设置过期孤儿时间失败");
     insert_log(&conn, "log-active", "active", "req-active");
     insert_log(&conn, "log-old", "old", "req-old");
+
+    ORPHAN_CARDS.save(&conn, 60, now()).unwrap();
+    let extended =
+        purge_orphaned_review_cards_at(&conn, &PurgeOrphanedReviewCardsInput::default(), now())
+            .expect("自定义期限清理失败");
+    assert_eq!(extended.purged_cards, 0);
+    assert!(card_exists(&conn, "old"));
+    ORPHAN_CARDS.save(&conn, 30, now()).unwrap();
 
     let default_purge =
         purge_orphaned_review_cards_at(&conn, &PurgeOrphanedReviewCardsInput::default(), now())

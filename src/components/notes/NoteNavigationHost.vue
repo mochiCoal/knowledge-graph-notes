@@ -123,7 +123,7 @@ const notice = computed(() => nav.state.notice)
   color: var(--color-danger);
   font-size: 12.5px;
   line-height: 1.55;
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   border: 1px solid var(--color-danger);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-pop);

@@ -3,7 +3,7 @@ import type { CloudRestoreResult } from '@/types/cloudBackup'
 import { formatDate, formatFileSize, formatNumber } from './format'
 
 /** 与后端 `MIGRATIONS.len()` 保持一致的数据库 schema 版本 */
-export const CURRENT_SCHEMA_VERSION = 5
+export const CURRENT_SCHEMA_VERSION = 11
 
 export const DEFAULT_CLOUD_BACKUP_LABEL = '我的云端备份'
 export const DEFAULT_CLOUD_BACKUP_REMOTE_PATH = 'knowledge-graph-notes'

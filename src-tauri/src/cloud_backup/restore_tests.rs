@@ -496,6 +496,65 @@ fn restore_old_schema_snapshot_replays_review_migration_and_backfills_cards() {
 }
 
 #[test]
+fn restore_v6_snapshot_upgrades_to_latest_and_keeps_history_trash_usable() {
+    let env = TestEnv::folder();
+    let device = current_device_id(&env);
+    let plain = env.root.join("old-v6.db");
+    let report = crate::test_support::create_v6_database_at(&plain)
+        .expect("创建 v6 快照数据库失败");
+    assert_eq!(report.schema_version, 6);
+    assert!(!report.note_versions_table_exists);
+    assert!(!report.note_trash_table_exists);
+    assert!(!report.trash_subtrees_table_exists);
+    assert!(!report.ai_card_proposals_table_exists);
+
+    let meta = upload_plain_snapshot(&env, &plain, &device, "旧版设备", 6);
+    let result = env
+        .service
+        .restore_from_cloud_backup(&env.config_id, &meta.id, None, None)
+        .expect("旧 v6 云快照应恢复成功");
+    assert_eq!(result.database.counts.note_count, 4);
+    assert_eq!(crate::db::current_schema_version(), 13);
+    for table in [
+        "note_versions",
+        "note_trash",
+        "trash_subtrees",
+        "ai_card_proposals",
+        "chat_message_mentions",
+    ] {
+        assert!(table_exists(&env.db_path, table), "恢复后应补齐表：{table}");
+    }
+    let conn = env.open_db();
+    let retention: String = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'trash.retention_days'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("恢复后应存在默认保留期限");
+    assert_eq!(retention, "30");
+    let version = crate::review::history::create_manual_version(
+        &conn,
+        crate::test_support::FIXTURE_NOTE_A,
+        Some("旧库恢复后可写"),
+        chrono::Utc::now(),
+    )
+    .expect("恢复后历史版本表应可写");
+    assert_eq!(version.source, "manual");
+    let trash_result = crate::commands::note::delete_note_at_with_hooks(
+        &conn,
+        crate::test_support::FIXTURE_NOTE_TRASH,
+        chrono::Utc::now(),
+        None,
+    );
+    assert!(trash_result.is_ok(), "恢复后回收站表应可写：{trash_result:?}");
+    drop(conn);
+    assert_eq!(safety_backup_count(&env), 1);
+    assert!(env.work_temp_entries().is_empty());
+    assert!(!env.service.is_busy());
+}
+
+#[test]
 fn restore_other_device_snapshot_sets_warning_flag_and_label() {
     let env = TestEnv::folder();
     let plain = env.root.join("other-device.db");

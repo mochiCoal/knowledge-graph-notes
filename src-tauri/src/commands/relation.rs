@@ -952,6 +952,7 @@ fn load_note_texts(
              FROM notes n
              JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
              WHERE kp.course_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
              ORDER BY n.updated_at DESC",
         )
         .map_err(|e| db_error("读取笔记内容", e))?;
@@ -1483,10 +1484,8 @@ mod tests {
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
-        conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("初始化 001 迁移失败");
-        conn.execute_batch(include_str!("../../migrations/002_relations.sql"))
-            .expect("初始化 002 迁移失败");
+        crate::db::run_migrations(&conn).expect("执行迁移失败");
+        
         conn
     }
 

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { materialDeleteSummary } from '@/services/materials'
+
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -27,6 +29,7 @@ function courseMenu(event: MouseEvent, course: Course) {
 const formOpen = ref(useRoute().query.create === '1')
 const editingCourse = ref<Course | null>(null)
 const pendingDelete = ref<Course | null>(null)
+const materialSummary = ref('')
 const deleteReviewCardCount = ref(0)
 let deletePrequeryToken = 0
 const deleting = ref(false)
@@ -42,8 +45,8 @@ const deleteMessage = computed(() => {
   const base =
     `确定删除「${target.name}」吗？该课程下的 ` +
     `${target.knowledge_point_count} 个知识点、${target.note_count} 条笔记，` +
-    '以及相关的标签关联和知识点关联会一并删除，且无法恢复。'
-  return buildCourseDeleteConfirmDescription(base, deleteReviewCardCount.value)
+    '以及相关的标签关联和知识点关联会一并移入回收站，可在保留期限内恢复。'
+  return buildCourseDeleteConfirmDescription(base + materialSummary.value, deleteReviewCardCount.value)
 })
 
 onMounted(() => {
@@ -78,6 +81,10 @@ function clearError(): void {
 async function requestDelete(course: Course): Promise<void> {
   const token = ++deletePrequeryToken
   actionError.value = null
+  materialSummary.value = ''
+  void materialDeleteSummary(course.id).then(summary => {
+    if(token === deletePrequeryToken) materialSummary.value = summary
+  }).catch(() => {})
   deleteReviewCardCount.value = 0
   pendingDelete.value = course
 
@@ -107,6 +114,7 @@ async function confirmDelete(): Promise<void> {
   try {
     await courses.deleteCourse(target.id)
     deletePrequeryToken += 1
+    actionNotice.value = `已将「${target.name}」移入回收站，可在保留期限内恢复`
     pendingDelete.value = null
     deleteReviewCardCount.value = 0
   } catch (error) {
@@ -174,9 +182,10 @@ async function importCourse(): Promise<void> {
   <div class="page">
     <PageHeader title="课程">
       <template #actions>
+        <RouterLink class="ghost-button" to="/materials?import=1">导入资料</RouterLink>
         <button type="button" class="ghost-button" :disabled="importing" @click="importCourse">
           <AppIcon name="upload" :size="15" />
-          {{ importing ? '正在导入…' : '导入课程' }}
+          {{ importing ? '正在导入…' : '导入课程包' }}
         </button>
         <button v-if="courses.items.length || courses.errorMessage" type="button" class="primary-button" @click="openCreate">
           <AppIcon name="plus" :size="16" />

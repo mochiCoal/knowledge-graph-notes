@@ -38,6 +38,7 @@ const GROUP_META: Record<SearchHitKind, GroupDefinition> = {
   note: { label: '笔记', icon: 'notes' },
   tag: { label: '标签', icon: 'tag' },
   relation: { label: '知识关联', icon: 'link' },
+  material: { label: '资料', icon: 'library' },
 }
 
 const groups = computed(() => {
@@ -50,6 +51,7 @@ const groups = computed(() => {
     ['note', data.notes],
     ['tag', data.tags],
     ['relation', data.relations],
+    ['material', data.materials || []],
   ]
 
   return definitions
@@ -194,6 +196,12 @@ function navigateTo(hit: SearchHit): void {
     }
   } else if (hit.kind === 'tag') {
     void router.push({ name: 'note-library', query: { tag: hit.id } })
+  } else if (hit.kind === 'material') {
+    const query: Record<string, string> = { material: hit.id }
+    if (hit.locator) query.locator = hit.locator
+    const word = keyword.value.trim()
+    if (word) query.highlight = word
+    void router.push({ name: 'materials', query })
   } else {
     const query: Record<string, string> = {}
     if (hit.course_id) query.course = hit.course_id
@@ -269,7 +277,7 @@ onBeforeUnmount(() => {
               name="global-search"
               autocomplete="off"
               spellcheck="false"
-              placeholder="搜索课程、知识点、笔记、标签…"
+              placeholder="搜索课程、知识点、笔记、标签与资料正文…"
               aria-label="搜索关键字"
               @input="scheduleSearch"
               @keydown="onKeydown"
@@ -299,7 +307,7 @@ onBeforeUnmount(() => {
                 <AppIcon name="search" :size="22" />
               </span>
               <strong>在整个知识库中查找</strong>
-              <p>输入课程、知识点或笔记的关键字，也可以搜索标签与知识点关联。</p>
+              <p>输入课程、知识点、笔记或资料正文的关键字，也可以搜索标签与知识点关联。</p>
               <div class="search-tips">
                 <span v-for="item in GROUP_META" :key="item.label" class="search-tip">
                   <AppIcon :name="item.icon" :size="13" />
@@ -401,7 +409,7 @@ onBeforeUnmount(() => {
   width: min(700px, 100%);
   max-height: min(74vh, 640px);
   overflow: hidden;
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-pop);
@@ -413,7 +421,6 @@ onBeforeUnmount(() => {
   gap: 11px;
   align-items: center;
   padding: 16px 18px;
-  background: var(--color-surface-soft);
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -586,7 +593,6 @@ onBeforeUnmount(() => {
 
 .result-item.is-active .result-item__icon {
   color: var(--color-accent-strong);
-  background: var(--color-surface-raised);
   border-color: var(--color-accent-border);
 }
 
@@ -666,7 +672,6 @@ onBeforeUnmount(() => {
   padding: 9px 16px;
   color: var(--color-text-muted);
   font-size: 10.5px;
-  background: var(--color-surface-soft);
   border-top: 1px solid var(--color-border);
 }
 

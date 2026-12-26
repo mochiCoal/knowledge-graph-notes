@@ -29,6 +29,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { title: '课程', icon: 'courses', nav: true, group: '知识体系', order: 5 },
   },
   {
+    path: '/materials',
+    name: 'materials',
+    component: () => import('@/views/MaterialLibraryView.vue'),
+    meta: { title: '资料库', icon: 'folder', nav: true, group: '知识体系', order: 5.5 },
+  },
+  {
     path: '/courses/:courseId',
     name: 'course-detail',
     component: () => import('@/views/CourseDetailView.vue'),
@@ -59,6 +65,12 @@ export const routes: RouteRecordRaw[] = [
     meta: { title: '复习', icon: 'review', nav: true, group: '学习', order: 10 },
   },
   {
+    path: '/trash',
+    name: 'trash',
+    component: () => import('@/views/TrashView.vue'),
+    meta: { title: '回收站', icon: 'trash', nav: true, group: '底部', order: 11 },
+  },
+  {
     path: '/note-library',
     name: 'note-library',
     component: () => import('@/views/NoteLibraryView.vue'),
@@ -86,7 +98,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/settings',
     name: 'settings',
     component: () => import('@/views/SettingsView.vue'),
-    meta: { title: '设置', icon: 'settings', nav: true, group: '底部', order: 11 },
+    meta: { title: '设置', icon: 'settings', nav: true, group: '底部', order: 12, immersive: true },
   },
   {
     path: '/:pathMatch(.*)*',

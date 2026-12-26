@@ -84,7 +84,9 @@ fn course_name(conn: &Connection, course_id: &str) -> Result<String, String> {
 /// 统计直接挂在某个知识点上的笔记数量
 fn count_notes(conn: &Connection, point_id: &str) -> Result<i64, String> {
     conn.query_row(
-        "SELECT COUNT(*) FROM notes WHERE knowledge_point_id = ?1",
+        "SELECT COUNT(*) FROM notes
+         WHERE knowledge_point_id = ?1
+           AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = notes.id)",
         [point_id],
         |row| row.get(0),
     )
@@ -302,7 +304,9 @@ fn load_tree(conn: &Connection, course_id: &str) -> Result<Vec<KnowledgePointNod
     let mut stmt = conn
         .prepare(
             "SELECT kp.id,
-                    (SELECT COUNT(*) FROM notes n WHERE n.knowledge_point_id = kp.id)
+                    (SELECT COUNT(*) FROM notes n
+                     WHERE n.knowledge_point_id = kp.id
+                       AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id))
              FROM knowledge_points kp
              WHERE kp.course_id = ?1",
         )
@@ -490,7 +494,7 @@ fn move_point(
 }
 
 /// 迁移知识点所属课程（整棵子树跟随迁移，根节点成为新课程的顶层知识点）
-fn move_point_to_course(
+pub(crate) fn move_point_to_course(
     conn: &Connection,
     point_id: &str,
     course_id: &str,
@@ -528,6 +532,9 @@ fn move_point_to_course(
     )
     .map_err(|e| db_error("迁移知识点所属课程", e))?;
 
+    crate::materials::links::cleanup_point_course_links(&tx, &subtree, course_id)
+        .map_err(|e| db_error("清理跨课程资料关联", e))?;
+
     tx.commit()
         .map_err(|e| db_error("迁移知识点所属课程", e))?;
 
@@ -535,6 +542,7 @@ fn move_point_to_course(
 }
 
 /// 删除知识点及其全部后代，并统计被级联删除的笔记数量
+#[cfg(test)]
 fn delete_point(conn: &Connection, point_id: &str) -> Result<KnowledgePointDeletion, String> {
     let tx = conn
         .unchecked_transaction()
@@ -626,22 +634,6 @@ pub fn get_knowledge_point_detail(
 ) -> Result<KnowledgePointDetail, String> {
     let conn = get_connection(&app)?;
     load_detail(&conn, &knowledge_point_id)
-}
-
-fn note_ids_for_points(conn: &Connection, point_ids: &[String]) -> Vec<String> {
-    let mut notes = Vec::new();
-    for point_id in point_ids {
-        let Ok(mut stmt) = conn.prepare("SELECT id FROM notes WHERE knowledge_point_id = ?1") else {
-            continue;
-        };
-        let Ok(rows) = stmt.query_map([point_id], |row| row.get::<_, String>(0)) else {
-            continue;
-        };
-        for row in rows.flatten() {
-            notes.push(row);
-        }
-    }
-    notes
 }
 
 fn service_from_app(app: &AppHandle) -> Option<IndexService> {
@@ -736,16 +728,18 @@ pub fn delete_knowledge_point(
     knowledge_point_id: String,
 ) -> Result<KnowledgePointDeletion, String> {
     let conn = get_connection(&app)?;
-    let point_ids = collect_subtree_ids(&conn, &knowledge_point_id).unwrap_or_default();
-    let note_ids = note_ids_for_points(&conn, &point_ids);
-    let deletion = delete_point(&conn, &knowledge_point_id)?;
+    let capture = crate::review::subtree_trash::capture_and_delete_point(
+        &conn,
+        &knowledge_point_id,
+        chrono::Utc::now(),
+    )?;
     let service = service_from_app(&app);
     if let Err(error) =
-        hooks::on_points_deleted(&conn, &point_ids, &note_ids, service.as_ref())
+        hooks::on_points_deleted(&conn, &capture.point_ids, &capture.note_ids, service.as_ref())
     {
         eprintln!("索引钩子（删除知识点）失败：{error}");
     }
-    Ok(deletion)
+    Ok(capture.deletion)
 }
 
 #[cfg(test)]
@@ -754,8 +748,7 @@ mod tests {
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
-        conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("初始化数据库失败");
+        crate::db::run_migrations(&conn).expect("执行迁移失败");
         conn
     }
 

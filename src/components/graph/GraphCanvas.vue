@@ -15,6 +15,7 @@ import { Controls } from '@vue-flow/controls'
 import AppIcon from '@/components/common/AppIcon.vue'
 import GraphEdge from './GraphEdge.vue'
 import GraphNode from './GraphNode.vue'
+import { useGraphStore } from '@/stores/graph'
 import type {
   GraphEdgeData,
   GraphLayoutMode,
@@ -22,7 +23,8 @@ import type {
   GraphPoint,
   RelationDetail,
 } from '@/types'
-import { GRAPH_NODE_WIDTH, layoutForce, layoutHierarchy } from '@/utils/graphLayout'
+import type { MasterySummary } from '@/types/mastery'
+import { GRAPH_NODE_HEIGHT, GRAPH_NODE_WIDTH, layoutForce, layoutHierarchy } from '@/utils/graphLayout'
 
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
@@ -36,13 +38,15 @@ const props = defineProps<{
   showEdgeLabels: boolean
   selectedId: string | null
   focusIds: Set<string> | null
+  masteryByPoint?: Record<string, MasterySummary> | null
 }>()
 
 const emit = defineEmits<{
   select: [pointId: string | null]
 }>()
 
-const { fitView } = useVueFlow()
+const { fitView, updateNodeData } = useVueFlow()
+const graph = useGraphStore()
 
 /** Node 类型本身不含 selected，Vue Flow 的运行时节点会补上该字段 */
 type GraphFlowNode = Node<GraphNodeData> & { selected?: boolean }
@@ -135,6 +139,7 @@ function buildNodes(): GraphFlowNode[] {
       relationCount: counts.get(point.id) ?? 0,
       scope: scopes.get(point.id) ?? null,
       pathLabel: paths.get(point.id) ?? point.title,
+      mastery: props.masteryByPoint?.[point.id] ?? null,
     },
     sourcePosition: Position.Right,
     targetPosition: Position.Left,
@@ -142,7 +147,12 @@ function buildNodes(): GraphFlowNode[] {
     connectable: false,
     selectable: true,
     selected: point.id === props.selectedId,
-    style: { width: `${GRAPH_NODE_WIDTH}px` },
+    // 只有实际绘制的节点接收指针事件，留白仍可用于拖动画布。
+    style: {
+      width: `${GRAPH_NODE_WIDTH}px`,
+      height: `${GRAPH_NODE_HEIGHT}px`,
+      pointerEvents: 'none',
+    },
   }))
 }
 
@@ -170,7 +180,7 @@ function buildEdges(): Edge<GraphEdgeData>[] {
           dimmed: focused && !highlighted,
         },
         style: {
-          stroke: highlighted ? 'var(--color-accent)' : 'var(--color-border-strong)',
+          stroke: highlighted ? 'var(--color-accent)' : 'var(--graph-hierarchy-color)',
           strokeWidth: highlighted ? 1.8 : 1.3,
           strokeDasharray: '5 4',
         },
@@ -251,7 +261,7 @@ function scheduleFit(): void {
     void nextTick(() => {
       void fitView({
         nodes: props.focusIds ? [...props.focusIds] : undefined,
-        padding: 0.22, duration: 380, minZoom: 0.08, maxZoom: 1.35,
+        padding: 0.16, duration: 380, minZoom: 0.08, maxZoom: 1.35,
       })
     })
   }, 90)
@@ -296,7 +306,9 @@ watch(
     const counts = relationCounts()
     for (const node of nodes.value) {
       if (node.data) {
-        node.data = { ...node.data, relationCount: counts.get(node.id) ?? 0 }
+        const relationCount = counts.get(node.id) ?? 0
+        node.data = { ...node.data, relationCount }
+        updateNodeData(node.id, { relationCount })
       }
     }
     rebuildEdges()
@@ -306,6 +318,20 @@ watch(
 watch(
   [() => props.showHierarchyEdges, () => props.showEdgeLabels],
   rebuildEdges,
+)
+
+// 知识掌握度图层只更新节点数据（徽标），不触发重新布局，保留节点位置与原有连线颜色
+watch(
+  () => props.masteryByPoint,
+  (map) => {
+    for (const node of nodes.value) {
+      if (node.data) {
+        const mastery = map?.[node.id] ?? null
+        node.data = { ...node.data, mastery }
+        updateNodeData(node.id, { mastery })
+      }
+    }
+  },
 )
 
 watch(() => props.selectedId, rebuildEdges)
@@ -318,7 +344,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="graph-canvas">
+  <div class="graph-canvas" :data-style="graph.styleMode">
     <VueFlow
       :nodes="nodes"
       :edges="edges"
@@ -340,15 +366,16 @@ onBeforeUnmount(() => {
       @pane-click="onPaneClick"
     >
       <Background
+        v-if="graph.styleMode === 'card' || graph.styleMode === 'compact'"
         variant="dots"
-        :gap="22"
-        :size="1.1"
+        :gap="graph.styleMode === 'card' ? 22 : 16"
+        :size="graph.styleMode === 'card' ? 1.1 : 0.8"
         color="var(--color-border-strong)"
       />
       <Controls
         position="bottom-right"
         :show-interactive="false"
-        :fit-view-params="{ padding: 0.22, duration: 300 }"
+        :fit-view-params="{ padding: 0.16, duration: 300 }"
       />
 
       <Panel position="top-right" class="graph-canvas__panel">
@@ -378,6 +405,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .graph-canvas {
+  --graph-hierarchy-color: var(--color-border-strong);
   position: relative;
   width: 100%;
   height: 100%;
@@ -389,6 +417,20 @@ onBeforeUnmount(() => {
 
 .graph-canvas__flow {
   background: transparent;
+}
+
+.graph-canvas[data-style='compact'],
+.graph-canvas[data-style='mindmap'] {
+  background: var(--color-bg);
+}
+
+.graph-canvas[data-style='bubble'] {
+  background: radial-gradient(ellipse at center, var(--color-accent-soft), transparent 75%),
+    var(--color-surface-soft);
+}
+
+.graph-canvas:not([data-style='card']) {
+  --graph-hierarchy-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border-strong));
 }
 
 .graph-canvas__panel {
@@ -444,6 +486,7 @@ onBeforeUnmount(() => {
 }
 
 .graph-legend__line--hierarchy {
+  border-color: var(--graph-hierarchy-color);
   border-top-style: dashed;
 }
 

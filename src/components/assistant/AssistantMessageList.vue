@@ -5,7 +5,10 @@ import AssistantMessageItem from '@/components/assistant/AssistantMessageItem.vu
 import AssistantStepProgress from '@/components/assistant/AssistantStepProgress.vue'
 import type { ActiveChatRun } from '@/stores/assistant'
 import type { ChatMessage, ChatSource } from '@/types/assistant'
-import { ASSISTANT_SAMPLE_QUESTIONS } from '@/utils/assistant'
+import {
+  ASSISTANT_SAMPLE_QUESTIONS,
+  getAssistantScopedMentionCount,
+} from '@/utils/assistant'
 import type { AgentStepEntry, AgentStepSummary } from '@/utils/assistantSteps'
 
 const props = defineProps<{
@@ -159,12 +162,13 @@ function isStopping(message: ChatMessage): boolean {
         </div>
 
         <AssistantMessageItem
-          v-for="message in props.messages"
+          v-for="(message, index) in props.messages"
           :key="message.id"
           :message="message"
           :stopping="isStopping(message)"
           :action-busy-ids="props.actionBusyIds"
           :action-errors="props.actionErrors"
+          :scoped-mention-count="getAssistantScopedMentionCount(props.messages, index)"
           @retry="emit('retry', $event)"
           @navigate-source="emit('navigate-source', $event)"
           @apply-action="emit('apply-action', $event)"

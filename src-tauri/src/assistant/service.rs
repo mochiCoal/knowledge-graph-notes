@@ -18,11 +18,13 @@ use uuid::Uuid;
 
 use crate::assistant::actions::{self, ProposalOutcome};
 use crate::assistant::gate::{ResolvedChatProvider, ToolCallingMode, resolve_chat_provider};
+use crate::assistant::mentions::{ResolvedMention, validate_and_resolve_mentions};
 use crate::assistant::prompt::{
-    HistoryMessage, PromptMessage, PromptToolCall, PromptToolFunction, QA_USER_INPUT_MAX_CHARS,
-    QaContext, build_agent_json_system_prompt_for_input, build_agent_messages,
-    build_agent_system_prompt_for_input, build_qa_context_with_top_k, build_qa_messages,
-    truncate_chars,
+    HistoryMessage, PromptMessage, PromptToolCall, PromptToolFunction, QA_MENTION_SCOPE_NOTE,
+    QA_USER_INPUT_MAX_CHARS, QaContext, RETRIEVAL_STATUS_OK,
+    build_agent_json_system_prompt_for_input_with_mentions,
+    build_agent_system_prompt_for_input_with_mentions, build_agent_messages,
+    build_qa_context_with_top_k, build_qa_messages, truncate_chars,
 };
 use crate::assistant::tools::{
     ToolContext, ToolRegistry, ToolTier, serialize_error_json,
@@ -35,7 +37,7 @@ use crate::models::assistant::{
     ChatDeltaEvent, ChatRunFinishedEvent, ChatRunOptions, ChatRunStartResult,
     ChatRunStartedEvent, ChatStepEvent,
 };
-use crate::models::rag::BackendSettings;
+use crate::models::rag::{BackendSettings, RetrievalFilters};
 use crate::rag::credentials::CredentialStore;
 use crate::rag::embedding::EmbeddingEngineRegistry;
 use crate::rag::settings::get_backend_settings;
@@ -84,12 +86,30 @@ fn default_conversation_title(content: &str) -> String {
     }
 }
 
+/// 新建会话标题：有明确目标 / 提及按 D16 生成，否则沿用首行前 30 字。
+fn conversation_title_with_mentions(
+    content: &str,
+    mode: &str,
+    mentions: &[ResolvedMention],
+) -> String {
+    if mode == "agent" {
+        if let Some(target) = mentions.iter().find(|mention| mention.role == "target") {
+            return truncate_chars(&format!("整理：{}", target.note_title), 30);
+        }
+    } else if mode == "qa" {
+        if let Some(first) = mentions.first() {
+            return truncate_chars(&format!("问答：{}", first.note_title), 30);
+        }
+    }
+    default_conversation_title(content)
+}
+
 fn validate_content(content: &str) -> Result<String, String> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return Err(validation_error("消息内容不能为空"));
     }
-    if content.chars().count() > QA_USER_INPUT_MAX_CHARS {
+    if trimmed.chars().count() > QA_USER_INPUT_MAX_CHARS {
         return Err(validation_error(format!(
             "消息内容不能超过 {QA_USER_INPUT_MAX_CHARS} 字"
         )));
@@ -468,6 +488,8 @@ impl AssistantService {
         validate_options(options)?;
 
         let mut conn = db::open_connection(&self.db_path)?;
+        let resolved_mentions =
+            validate_and_resolve_mentions(&conn, &content, &options.mode, &options.mentions)?;
         let resolved = resolve_chat_provider(
             &conn,
             self.credentials.as_ref(),
@@ -518,6 +540,7 @@ impl AssistantService {
             &user_message_id,
             &assistant_message_id,
             &content,
+            &resolved_mentions,
             options,
             &resolved,
             &model,
@@ -549,6 +572,7 @@ impl AssistantService {
             assistant_message_id: assistant_message_id.clone(),
             content,
             options: options.clone(),
+            mentions: resolved_mentions,
             provider: resolved,
             model,
             cancel,
@@ -654,6 +678,7 @@ struct WorkerContext {
     assistant_message_id: String,
     content: String,
     options: ChatRunOptions,
+    mentions: Vec<ResolvedMention>,
     provider: ResolvedChatProvider,
     model: String,
     cancel: Arc<AtomicBool>,
@@ -724,16 +749,45 @@ fn run_chat_worker(context: WorkerContext) {
     .unwrap_or_default();
 
     let is_agent = context.options.mode == "agent";
+    let qa_mention_note_ids: Vec<String> = if is_agent {
+        Vec::new()
+    } else {
+        let mut seen: HashSet<String> = HashSet::new();
+        context
+            .mentions
+            .iter()
+            .filter_map(|mention| {
+                if seen.insert(mention.note_id.clone()) {
+                    Some(mention.note_id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
     let qa_context = if is_agent {
         QaContext::skipped()
     } else if context.options.use_retrieval {
-        build_qa_context_with_top_k(
+        let filters = if qa_mention_note_ids.is_empty() {
+            None
+        } else {
+            Some(RetrievalFilters {
+                note_ids: qa_mention_note_ids.clone(),
+                ..RetrievalFilters::default()
+            })
+        };
+        let mut qa_context = build_qa_context_with_top_k(
             &conn,
             &context.registry,
             &context.content,
-            None,
+            filters.as_ref(),
             context.options.top_k,
-        )
+        );
+        if !qa_mention_note_ids.is_empty() && qa_context.retrieval_status == RETRIEVAL_STATUS_OK {
+            qa_context.system_prompt.push_str("\n\n");
+            qa_context.system_prompt.push_str(QA_MENTION_SCOPE_NOTE);
+        }
+        qa_context
     } else {
         QaContext::skipped()
     };
@@ -746,14 +800,20 @@ fn run_chat_worker(context: WorkerContext) {
             .and_then(|run_context| run_context.knowledge_point_id.as_deref());
         let system_prompt = if context.provider.tool_calling == ToolCallingMode::Json {
             let tool_schemas = ToolRegistry::new().schemas();
-            build_agent_json_system_prompt_for_input(
+            build_agent_json_system_prompt_for_input_with_mentions(
                 &conn,
                 focus_point_id,
                 &context.content,
+                &context.mentions,
                 &tool_schemas,
             )
         } else {
-            build_agent_system_prompt_for_input(&conn, focus_point_id, &context.content)
+            build_agent_system_prompt_for_input_with_mentions(
+                &conn,
+                focus_point_id,
+                &context.content,
+                &context.mentions,
+            )
         };
         build_agent_messages(&context.content, &history, &system_prompt)
     } else {
@@ -1037,6 +1097,18 @@ fn execute_prepared_agent_tool_call(
     action_ids: &mut Vec<String>,
 ) -> String {
     let tier = tool_registry.get(tool_name).map(|tool| tool.tier);
+    let target_note_id = context
+        .mentions
+        .iter()
+        .find(|mention| mention.role == "target")
+        .map(|mention| mention.note_id.trim())
+        .filter(|id| !id.is_empty());
+    let tool_context = ToolContext {
+        conn,
+        registry: &context.registry,
+        settings,
+        target_note_id,
+    };
     match tier {
         Some(ToolTier::Proposal) => {
             let safe_name = sanitize_step_text(tool_name, MAX_STEP_NAME_CHARS);
@@ -1066,6 +1138,24 @@ fn execute_prepared_agent_tool_call(
                     return content;
                 }
             };
+            if let Err(error) = tool_context.ensure_proposal_target_allowed(tool_name, &arguments) {
+                let code = error.code;
+                let content = json!({
+                    "status": "rejected_by_validation",
+                    "error": { "code": code, "message": error.message }
+                })
+                .to_string();
+                emit_step_event(
+                    context,
+                    step_index,
+                    "proposal",
+                    tool_name,
+                    "failed",
+                    &format!("提案未创建：{code}"),
+                    None,
+                );
+                return content;
+            }
             let Some(action_type) = actions::action_type_for_tool(tool_name) else {
                 emit_step_event(
                     context,
@@ -1167,15 +1257,7 @@ fn execute_prepared_agent_tool_call(
                 &format!("正在调用工具：{safe_name}"),
                 None,
             );
-            let result = tool_registry.execute(
-                tool_name,
-                raw_arguments,
-                &ToolContext {
-                    conn,
-                    registry: &context.registry,
-                    settings,
-                },
-            );
+            let result = tool_registry.execute(tool_name, raw_arguments, &tool_context);
             let error_code = detect_tool_error_code(&result);
             match error_code {
                 Some(code) => emit_step_event(
@@ -1652,6 +1734,7 @@ fn persist_run_start(
     user_message_id: &str,
     assistant_message_id: &str,
     content: &str,
+    mentions: &[ResolvedMention],
     options: &ChatRunOptions,
     resolved: &ResolvedChatProvider,
     model: &str,
@@ -1676,7 +1759,7 @@ fn persist_run_start(
             return Err(validation_error(format!("会话不存在：{conversation_id}")));
         }
     } else {
-        let title = default_conversation_title(content);
+        let title = conversation_title_with_mentions(content, &options.mode, mentions);
         transaction
             .execute(
                 "INSERT INTO chat_conversations
@@ -1708,6 +1791,28 @@ fn persist_run_start(
             ],
         )
         .map_err(|error| format!("写入用户消息失败：{error}"))?;
+
+    for mention in mentions {
+        transaction
+            .execute(
+                "INSERT INTO chat_message_mentions
+                    (id, message_id, conversation_id, note_id, note_title,
+                     role, start_offset, end_offset, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    mention.id,
+                    user_message_id,
+                    conversation_id,
+                    mention.note_id,
+                    mention.note_title,
+                    mention.role,
+                    mention.start_offset,
+                    mention.end_offset,
+                    user_timestamp
+                ],
+            )
+            .map_err(|error| format!("写入消息提及失败：{error}"))?;
+    }
 
     transaction
         .execute(
@@ -1804,13 +1909,13 @@ mod tests {
     use crate::assistant::gate::CHAT_PROVIDER_REQUIRED_NOT_CONFIGURED;
     use crate::assistant::prompt::{
         AGENT_JSON_PROTOCOL_PROMPT, AGENT_PRESET_ORGANIZE_NOTE, AGENT_PRESET_SUGGEST_RELATIONS,
-        AGENT_PRESET_SUPPLEMENT_TAGS, AGENT_SYSTEM_PROMPT, QA_NO_REFERENCE_INSTRUCTION,
-        QA_SYSTEM_PROMPT,
+        AGENT_PRESET_SUPPLEMENT_TAGS, AGENT_SYSTEM_PROMPT, QA_MENTION_SCOPE_NOTE,
+        QA_NO_REFERENCE_INSTRUCTION, QA_SYSTEM_PROMPT,
     };
     use crate::assistant::transport::{
         ScriptedChatTransport, ScriptedResponse, ScriptedStep,
     };
-    use crate::models::assistant::{ChatRunContext, ChatSource};
+    use crate::models::assistant::{ChatMentionInput, ChatRunContext, ChatSource};
     use crate::models::rag::{CreateEmbeddingProfileInput, EmbeddingProfile, UpsertInferenceProviderInput};
     use crate::rag::credentials::{CredentialStore, MemoryCredentialStore};
     use crate::rag::embedding::{
@@ -4166,5 +4271,369 @@ mod tests {
         let assistant = load_message(&check_conn, &result.assistant_message_id);
         assert_eq!(assistant.status, "complete");
         assert_eq!(assistant.content, "已生成 10 项待确认操作");
+    }
+
+    fn seed_newer_other_note(conn: &Connection) {
+        conn.execute_batch(
+            "
+            INSERT INTO notes
+                (id, knowledge_point_id, title, content, created_at, updated_at)
+            VALUES
+                ('n2', 'kp1', '较新笔记B', 'OTHER_B_UNIQUE 正文',
+                 '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z');
+            ",
+        )
+        .expect("写入较新对照笔记失败");
+    }
+
+    fn target_mention_options(target_id: &str, title: &str, end_offset: i64) -> ChatRunOptions {
+        ChatRunOptions {
+            mentions: vec![ChatMentionInput {
+                note_id: target_id.to_string(),
+                title: title.to_string(),
+                start_offset: 0,
+                end_offset,
+            }],
+            ..agent_options(Some("kp1"))
+        }
+    }
+
+    #[test]
+    fn agent_target_guard_rejects_newer_note_proposal_in_native_loop() {
+        let (_dir, db_path, conn) = setup_file_db();
+        seed_note(&conn);
+        seed_newer_other_note(&conn);
+        insert_ollama_provider(&conn);
+        drop(conn);
+        let (service, transport, sink) =
+            create_test_service(&db_path, missing_registry(), memory_credentials());
+
+        let content = "@链表笔记 整理当前笔记";
+        let update_args = json!({
+            "note_id": "n2",
+            "content": "试图改写非目标笔记 B",
+            "reason": "错误目标"
+        })
+        .to_string();
+        transport.push_response(agent_stream_response(
+            &[],
+            &[(0, Some("call_wrong_target"), "propose_update_note", update_args.as_str())],
+        ));
+        transport.push_response(stream_response(&["目标保护已生效，未创建改写 B 的提案。"]));
+
+        let options = target_mention_options("n1", "链表笔记", 5);
+        let result = service
+            .start_chat_run(None, content, &options)
+            .expect("启动整理运行失败");
+        let finished = wait_for_finished(&sink, 1);
+        assert_eq!(finished[0].status, "complete");
+        assert_eq!(finished[0].error_code, None);
+        assert!(finished[0].action_ids.is_empty());
+
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        let system_prompt = &requests[0].messages[0].content;
+        assert!(system_prompt.contains("【明确目标】"));
+        assert!(system_prompt.contains("note_id=n1"));
+        assert!(system_prompt.contains("标题=链表笔记"));
+        assert!(
+            system_prompt.chars().count() <= 2200,
+            "提示词超出预算：{}",
+            system_prompt.chars().count()
+        );
+        assert!(!system_prompt.contains("其笔记：n2"));
+        assert!(!system_prompt.contains("note_id=n2"));
+        assert!(!system_prompt.contains("OTHER_B_UNIQUE"));
+        assert!(
+            requests[1]
+                .messages
+                .iter()
+                .any(|message| message.content.contains("\"status\":\"rejected_by_validation\"")
+                    && message
+                        .content
+                        .contains("当前整理目标为 @链表笔记，只能改写目标笔记")),
+            "工具结果应返回目标保护拒绝：{:?}",
+            requests[1].messages
+        );
+
+        let steps: Vec<ChatStepEvent> = sink
+            .step_events()
+            .into_iter()
+            .filter(|step| step.kind == "proposal")
+            .collect();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].status, "running");
+        assert_eq!(steps[1].status, "failed");
+        assert!(steps[1].summary.contains("VALIDATION_FAILED"));
+        assert!(!steps[1].summary.contains("链表笔记"));
+        assert_eq!(steps[1].action_id, None);
+
+        let check_conn = db::open_connection(&db_path).expect("打开检查连接失败");
+        assert_eq!(count_rows(&check_conn, "chat_actions"), 0);
+        let (note_title, note_content): (String, String) = check_conn
+            .query_row(
+                "SELECT title, content FROM notes WHERE id = 'n2'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("读取 B 笔记失败");
+        assert_eq!(note_title, "较新笔记B");
+        assert_eq!(note_content, "OTHER_B_UNIQUE 正文");
+        let assistant = load_message(&check_conn, &result.assistant_message_id);
+        assert_eq!(assistant.status, "complete");
+    }
+
+    #[test]
+    fn agent_target_guard_rejects_newer_note_proposal_in_json_loop() {
+        let (_dir, db_path, conn) = setup_file_db();
+        seed_note(&conn);
+        seed_newer_other_note(&conn);
+        insert_ollama_provider(&conn);
+        set_ollama_capabilities(&conn, json!({"tool_calling": "json"}));
+        drop(conn);
+        let (service, transport, sink) =
+            create_test_service(&db_path, missing_registry(), memory_credentials());
+
+        let decision = json!({
+            "tool": "propose_update_note",
+            "arguments": {
+                "note_id": "n2",
+                "content": "JSON 试图改写 B",
+                "reason": "错误目标"
+            }
+        })
+        .to_string();
+        transport.push_response(stream_response(&[decision.as_str()]));
+        transport.push_response(stream_response(&[
+            r#"{"final":"目标保护已生效，未创建改写 B 的提案。"}"#,
+        ]));
+
+        let options = target_mention_options("n1", "链表笔记", 5);
+        let result = service
+            .start_chat_run(None, "@链表笔记 整理当前笔记", &options)
+            .expect("启动 JSON 整理运行失败");
+        let finished = wait_for_finished(&sink, 1);
+        assert_eq!(finished[0].status, "complete");
+        assert_eq!(finished[0].error_code, None);
+        assert!(finished[0].action_ids.is_empty());
+
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|request| request.tools.is_none()));
+        let system_prompt = &requests[0].messages[0].content;
+        assert!(system_prompt.contains("【明确目标】"));
+        assert!(system_prompt.contains("note_id=n1"));
+        assert!(!system_prompt.contains("其笔记：n2"));
+        assert!(!system_prompt.contains("note_id=n2"));
+        assert!(requests[1].messages.iter().any(|message| {
+            message.content.contains("\"status\":\"rejected_by_validation\"")
+                && message
+                    .content
+                    .contains("当前整理目标为 @链表笔记，只能改写目标笔记")
+        }));
+
+        let check_conn = db::open_connection(&db_path).expect("打开检查连接失败");
+        assert_eq!(count_rows(&check_conn, "chat_actions"), 0);
+        let assistant = load_message(&check_conn, &result.assistant_message_id);
+        assert_eq!(assistant.status, "complete");
+        assert_eq!(
+            assistant.content,
+            "目标保护已生效，未创建改写 B 的提案。"
+        );
+    }
+
+    #[test]
+    fn agent_target_guard_allows_proposal_to_target_note() {
+        let (_dir, db_path, conn) = setup_file_db();
+        seed_note(&conn);
+        seed_newer_other_note(&conn);
+        insert_ollama_provider(&conn);
+        drop(conn);
+        let (service, transport, sink) =
+            create_test_service(&db_path, missing_registry(), memory_credentials());
+
+        let update_args = json!({
+            "note_id": "n1",
+            "content": "目标笔记整理后的正文",
+            "reason": "整理目标笔记"
+        })
+        .to_string();
+        transport.push_response(agent_stream_response(
+            &[],
+            &[(0, Some("call_target"), "propose_update_note", update_args.as_str())],
+        ));
+        transport.push_response(stream_response(&["已为目标笔记生成待确认提案。"]));
+
+        let options = target_mention_options("n1", "链表笔记", 5);
+        let result = service
+            .start_chat_run(None, "@链表笔记 整理当前笔记", &options)
+            .expect("启动整理运行失败");
+        let finished = wait_for_finished(&sink, 1);
+        assert_eq!(finished[0].status, "complete");
+        assert_eq!(finished[0].error_code, None);
+        assert_eq!(finished[0].action_ids.len(), 1);
+
+        let check_conn = db::open_connection(&db_path).expect("打开检查连接失败");
+        assert_eq!(count_rows(&check_conn, "chat_actions"), 1);
+        let (_conversation_id, _message_id, action_type, title, input_json, status, _preview_json) =
+            load_action_row(&check_conn, &finished[0].action_ids[0]);
+        assert_eq!(action_type, "update_note");
+        assert_eq!(title, "改写笔记：链表笔记");
+        assert_eq!(status, "pending");
+        let stored_input: Value =
+            serde_json::from_str(&input_json).expect("动作 input_json 应为 JSON");
+        assert_eq!(stored_input["note_id"], json!("n1"));
+        let assistant = load_message(&check_conn, &result.assistant_message_id);
+        assert_eq!(assistant.status, "complete");
+    }
+
+    #[test]
+    fn qa_mentions_limit_retrieval_to_selected_notes_before_top_k() {
+        let (_dir, db_path, mut conn) = setup_file_db();
+        seed_note(&conn);
+        seed_newer_other_note(&conn);
+        insert_ollama_provider(&conn);
+        let (profile, registry) = install_index(&mut conn);
+        insert_note_chunk(
+            &conn,
+            &profile.id,
+            "chunk-a",
+            "A_UNIQUE 链表复杂度为 O(n)",
+            &[0.8, 0.6, 0.0, 0.0],
+        );
+        conn.execute(
+            "INSERT INTO rag_chunks
+                (id, profile_id, generation, source_kind, source_id, note_id,
+                 knowledge_point_id, course_id, chunk_index, heading, content,
+                 content_hash, embedding, token_count, updated_at)
+             VALUES ('chunk-b', ?1, 1, 'note', 'n2', 'n2', 'kp1', 'c1', 0,
+                     '第二章', 'B_UNIQUE 不应命中的内容', 'hash-chunk-b', ?2, 1,
+                     '2026-01-02T00:00:00Z')",
+            params![
+                profile.id,
+                encode_embedding_blob(&[1.0, 0.0, 0.0, 0.0])
+            ],
+        )
+        .expect("写入 B 索引块失败");
+        register_recording_engine(&registry, &profile, vec![1.0, 0.0, 0.0, 0.0]);
+        let registry = Arc::new(registry);
+        drop(conn);
+
+        let (service, transport, sink) =
+            create_test_service(&db_path, registry, memory_credentials());
+        transport.push_response(stream_response(&["根据 A 笔记回答 [1]"]));
+
+        let options = ChatRunOptions {
+            mode: "qa".to_string(),
+            top_k: Some(1),
+            mentions: vec![ChatMentionInput {
+                note_id: "n1".to_string(),
+                title: "链表笔记".to_string(),
+                start_offset: 0,
+                end_offset: 5,
+            }],
+            ..ChatRunOptions::default()
+        };
+        let result = service
+            .start_chat_run(None, "@链表笔记 比较链表", &options)
+            .expect("启动问答运行失败");
+        let finished = wait_for_finished(&sink, 1);
+        assert_eq!(finished[0].status, "complete");
+        assert_eq!(finished[0].error_code, None);
+
+        let started = sink.started_events();
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].retrieval_status, "ok");
+        assert_eq!(started[0].sources.len(), 1);
+        assert_eq!(started[0].sources[0].chunk_id, "chunk-a");
+        assert_eq!(started[0].sources[0].note_id.as_deref(), Some("n1"));
+        assert_eq!(
+            started[0].sources[0].snippet,
+            "A_UNIQUE 链表复杂度为 O(n)"
+        );
+        assert!(!started[0].sources[0].snippet.contains("B_UNIQUE"));
+        assert_eq!(finished[0].action_ids.len(), 0);
+
+        let request = transport.last_request().expect("应记录传输请求");
+        let system_prompt = &request.messages[0].content;
+        assert!(system_prompt.contains(QA_SYSTEM_PROMPT));
+        assert!(system_prompt.contains("A_UNIQUE 链表复杂度为 O(n)"));
+        assert!(system_prompt.contains(QA_MENTION_SCOPE_NOTE));
+        assert!(!system_prompt.contains("B_UNIQUE"));
+        assert!(!system_prompt.contains("较新笔记B"));
+
+        let check_conn = db::open_connection(&db_path).expect("打开检查连接失败");
+        let assistant = load_message(&check_conn, &result.assistant_message_id);
+        assert_eq!(assistant.status, "complete");
+        assert_eq!(assistant.retrieval_status.as_deref(), Some("ok"));
+        let sources: Vec<ChatSource> = serde_json::from_str(
+            assistant.sources_json.as_deref().expect("应写入 sources_json"),
+        )
+        .expect("sources_json 应可解析");
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].chunk_id, "chunk-a");
+    }
+
+    #[test]
+    fn qa_mention_scope_empty_does_not_fallback_to_unselected_notes() {
+        let (_dir, db_path, mut conn) = setup_file_db();
+        seed_note(&conn);
+        seed_newer_other_note(&conn);
+        conn.execute(
+            "INSERT INTO notes
+                (id, knowledge_point_id, title, content, created_at, updated_at)
+             VALUES ('n3', 'kp1', '无索引笔记', '未建立索引的正文',
+                     '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z')",
+            [],
+        )
+        .expect("写入无索引笔记失败");
+        insert_ollama_provider(&conn);
+        let (profile, registry) = install_index(&mut conn);
+        insert_note_chunk(
+            &conn,
+            &profile.id,
+            "chunk-a",
+            "A_UNIQUE 不应回退命中的内容",
+            &[1.0, 0.0, 0.0, 0.0],
+        );
+        register_recording_engine(&registry, &profile, vec![1.0, 0.0, 0.0, 0.0]);
+        let registry = Arc::new(registry);
+        drop(conn);
+
+        let (service, transport, sink) =
+            create_test_service(&db_path, registry, memory_credentials());
+        transport.push_response(stream_response(&["笔记中未找到相关内容"]));
+
+        let options = ChatRunOptions {
+            mode: "qa".to_string(),
+            mentions: vec![ChatMentionInput {
+                note_id: "n3".to_string(),
+                title: "无索引笔记".to_string(),
+                start_offset: 0,
+                end_offset: 6,
+            }],
+            ..ChatRunOptions::default()
+        };
+        let result = service
+            .start_chat_run(None, "@无索引笔记 提问", &options)
+            .expect("启动问答运行失败");
+        let finished = wait_for_finished(&sink, 1);
+        assert_eq!(finished[0].status, "complete");
+        assert_eq!(finished[0].error_code, None);
+
+        let started = sink.started_events();
+        assert_eq!(started[0].retrieval_status, "empty");
+        assert!(started[0].sources.is_empty());
+
+        let request = transport.last_request().expect("应记录传输请求");
+        let system_prompt = &request.messages[0].content;
+        assert!(system_prompt.contains(QA_NO_REFERENCE_INSTRUCTION));
+        assert!(!system_prompt.contains("A_UNIQUE"));
+        assert!(!system_prompt.contains(QA_MENTION_SCOPE_NOTE));
+
+        let check_conn = db::open_connection(&db_path).expect("打开检查连接失败");
+        let assistant = load_message(&check_conn, &result.assistant_message_id);
+        assert_eq!(assistant.retrieval_status.as_deref(), Some("empty"));
+        assert_eq!(assistant.sources_json.as_deref(), Some("[]"));
     }
 }

@@ -1715,7 +1715,8 @@ fn plan_one_source(
                 .query_row(
                     "SELECT n.title, n.content, n.knowledge_point_id, k.course_id
                      FROM notes n JOIN knowledge_points k ON k.id = n.knowledge_point_id
-                     WHERE n.id = ?1",
+                     WHERE n.id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
                     [source_id],
                     |row| {
                         Ok((
@@ -1867,7 +1868,8 @@ fn source_allowed_by_matcher(
                 .query_row(
                     "SELECT k.course_id
                      FROM notes n JOIN knowledge_points k ON k.id = n.knowledge_point_id
-                     WHERE n.id = ?1",
+                     WHERE n.id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
                     [source_id],
                     |row| row.get::<_, String>(0),
                 )
@@ -2133,6 +2135,7 @@ fn plan_all(
         .prepare(
             "SELECT n.id, n.title, n.content, n.knowledge_point_id, k.course_id
              FROM notes n JOIN knowledge_points k ON k.id = n.knowledge_point_id
+             WHERE NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
              ORDER BY n.created_at ASC, n.id ASC",
         )
         .map_err(|e| format!("读取笔记列表失败：{e}"))?;
@@ -2354,7 +2357,11 @@ fn write_source(
             .map(|value| value != 0),
         SourceKind::Note => tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1)",
+                "SELECT EXISTS(
+                    SELECT 1 FROM notes n
+                    WHERE n.id = ?1
+                      AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
+                )",
                 [&work.source_id],
                 |row| row.get::<_, i64>(0),
             )
@@ -4004,7 +4011,15 @@ mod tests {
         let note_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM notes WHERE id = 'n1'", [], |row| row.get(0))
             .expect("统计笔记失败");
-        assert_eq!(note_count, 0);
+        assert_eq!(note_count, 1, "移入回收站是软删除，笔记行保留");
+        let trash_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM note_trash WHERE note_id = 'n1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("统计回收站标记失败");
+        assert_eq!(trash_count, 1);
         let status = h.status(&conn);
         assert_eq!(status.status, "ready");
         assert_eq!(status.active_generation, 1);
@@ -4068,6 +4083,9 @@ mod tests {
             }],
             relations: Vec::new(),
             relation_types: Vec::new(),
+            material_links: Vec::new(),
+            material_tags: Vec::new(),
+            material_excerpts: Vec::new(),
         };
 
         let mut conn = h.open();
@@ -4205,6 +4223,16 @@ mod tests {
             .expect("初始化数据库失败");
         conn.execute_batch(include_str!("../../migrations/005_spaced_repetition.sql"))
             .expect("初始化复习表失败");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+        )
+        .expect("初始化设置表失败");
+        conn.execute_batch(include_str!("../../migrations/007_note_history_trash.sql"))
+            .expect("初始化 007 迁移失败");
         conn.execute_batch(
             "
             INSERT INTO courses (id, name, description, created_at, updated_at)
@@ -5211,6 +5239,9 @@ mod tests {
             }],
             relations: Vec::new(),
             relation_types: Vec::new(),
+            material_links: Vec::new(),
+            material_tags: Vec::new(),
+            material_excerpts: Vec::new(),
         };
         let mut conn = h.open();
         import_package_with_hooks(&mut conn, package, Some(&h.service))

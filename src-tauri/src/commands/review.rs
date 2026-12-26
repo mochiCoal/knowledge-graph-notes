@@ -12,6 +12,7 @@ use tauri::AppHandle;
 use uuid::Uuid;
 
 use crate::db::{db_error, get_connection};
+use crate::models::mastery::{CourseMasteryView, PointMasteryDetailView};
 use crate::models::review::{
     CardKind, ListReviewCardsInput, ListReviewCardsResult, NoteReviewSummary, PreviewNoteCard,
     PreviewNoteCardsCounts, PreviewNoteCardsResult, PreviewReviewResult, PreviewRating,
@@ -21,9 +22,16 @@ use crate::models::review::{
     SubmitReviewResult, UndoLastReviewResult, UpdateReviewSettingsInput,
 };
 use crate::review::markdown::parse_note_cards;
-use crate::review::queue::{
-    get_review_queue as query_review_queue, load_review_settings_row, today_review_counts,
+use crate::review::mastery::{
+    get_course_mastery as query_course_mastery,
+    get_point_mastery_detail as query_point_mastery_detail,
 };
+use crate::review::queue::{
+    get_review_queue_scoped as query_review_queue_scoped, load_review_settings_row,
+    today_review_counts,
+};
+#[cfg(test)]
+use crate::review::queue::get_review_queue as query_review_queue;
 use crate::review::scheduler::{
     FsrsEngine, Rating, ReviewCardState, SchedulerError, SchedulerSettings, TimeZoneSpec,
     compute_review_outcome,
@@ -31,7 +39,8 @@ use crate::review::scheduler::{
 use crate::review::stats::{
     get_review_overview as query_review_overview, get_review_stats as query_review_stats,
 };
-use crate::review::sync::{ORPHAN_RETENTION_DAYS, purge_orphaned_cards, resync_all};
+use crate::review::retention::ORPHAN_CARDS;
+use crate::review::sync::{purge_orphaned_cards, resync_all};
 
 const DURATION_MAX_MS: i64 = 600_000;
 const DEFAULT_CARD_LIST_LIMIT: i64 = 50;
@@ -127,7 +136,9 @@ pub fn get_note_review_summary_at(
 ) -> Result<NoteReviewSummary, String> {
     let content: Option<String> = conn
         .query_row(
-            "SELECT content FROM notes WHERE id = ?1",
+            "SELECT content FROM notes n
+             WHERE n.id = ?1
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
             params![note_id],
             |row| row.get(0),
         )
@@ -203,6 +214,7 @@ pub fn get_review_stats_at(
 }
 
 /// 队列核心查询（委托队列内核）
+#[cfg(test)]
 pub fn get_review_queue_at(
     conn: &Connection,
     limit: Option<i64>,
@@ -211,6 +223,58 @@ pub fn get_review_queue_at(
 ) -> Result<ReviewQueueResult, String> {
     let settings = load_review_settings_row(conn)?;
     query_review_queue(conn, &settings, limit, now, timezone)
+}
+
+/// 带知识点作用域的队列核心查询
+pub fn get_review_queue_scoped_at(
+    conn: &Connection,
+    limit: Option<i64>,
+    knowledge_point_id: Option<&str>,
+    include_descendants: bool,
+    now: DateTime<Utc>,
+    timezone: TimeZoneSpec,
+) -> Result<ReviewQueueResult, String> {
+    let settings = load_review_settings_row(conn)?;
+    query_review_queue_scoped(
+        conn,
+        &settings,
+        limit,
+        knowledge_point_id,
+        include_descendants,
+        now,
+        timezone,
+    )
+}
+
+/// 课程掌握度核心查询
+pub fn get_course_mastery_at(
+    conn: &Connection,
+    course_id: &str,
+    include_descendants: bool,
+    now: DateTime<Utc>,
+    timezone: TimeZoneSpec,
+) -> Result<CourseMasteryView, String> {
+    query_course_mastery(conn, course_id, include_descendants, now, timezone)
+}
+
+/// 知识点掌握度详情核心查询
+pub fn get_point_mastery_detail_at(
+    conn: &Connection,
+    point_id: &str,
+    include_descendants: bool,
+    now: DateTime<Utc>,
+    timezone: TimeZoneSpec,
+) -> Result<PointMasteryDetailView, String> {
+    query_point_mastery_detail(conn, point_id, include_descendants, now, timezone)
+}
+
+fn parse_optional_now(now: Option<String>) -> Result<DateTime<Utc>, String> {
+    match now {
+        None => Ok(Utc::now()),
+        Some(raw) => DateTime::parse_from_rfc3339(raw.trim())
+            .map(|value| value.with_timezone(&Utc))
+            .map_err(|_| "MASTERY_QUERY_FAILED: now 参数不是合法的 RFC3339 时间".to_string()),
+    }
 }
 
 /// `preview_review` 核心查询：只允许 active 卡、不写库。
@@ -227,9 +291,10 @@ pub fn preview_review_at(
 
     let card: Option<(String, String, String, String, String)> = conn
         .query_row(
-            "SELECT id, note_id, status, front_md, back_md
-             FROM review_cards
-             WHERE id = ?1",
+            "SELECT rc.id, rc.note_id, rc.status, rc.front_md, rc.back_md
+             FROM review_cards rc
+             WHERE rc.id = ?1
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)",
             params![card_id],
             |row| {
                 Ok((
@@ -378,7 +443,11 @@ pub fn submit_review_at(
 
     let note_exists: bool = transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1)",
+            "SELECT EXISTS(
+                SELECT 1 FROM notes n
+                WHERE n.id = ?1
+                  AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
+            )",
             params![note_id],
             |row| row.get(0),
         )
@@ -595,7 +664,9 @@ pub fn undo_last_review_at(
 
     let card_status: Option<String> = transaction
         .query_row(
-            "SELECT status FROM review_cards WHERE id = ?1",
+            "SELECT rc.status FROM review_cards rc
+             WHERE rc.id = ?1
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)",
             params![card_id],
             |row| row.get(0),
         )
@@ -900,7 +971,9 @@ pub fn list_review_cards_at(
         .clamp(1, MAX_CARD_LIST_LIMIT);
     let offset = input.offset.unwrap_or(0).max(0);
 
-    let mut conditions: Vec<String> = Vec::new();
+    let mut conditions: Vec<String> = vec![
+        "NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)".to_string(),
+    ];
     let mut values: Vec<Value> = Vec::new();
 
     if let Some(status) = status {
@@ -942,11 +1015,7 @@ pub fn list_review_cards_at(
         values.push(Value::Text(pattern));
     }
 
-    let where_clause = if conditions.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", conditions.join(" AND "))
-    };
+    let where_clause = format!(" WHERE {}", conditions.join(" AND "));
 
     let from_clause = "FROM review_cards rc
         JOIN review_states rs ON rs.card_id = rc.id
@@ -1029,13 +1098,16 @@ pub fn resync_review_cards_at(
     Ok(ResyncReviewCardsResult::from_summary(note_id, summary))
 }
 
-/// `purge_orphaned_review_cards` 核心：默认保留 30 天，`olderThanDays = 0` 清理全部孤儿。
+/// 未指定天数时使用保存的期限，显式传入 0 时清理全部孤儿卡片。
 pub fn purge_orphaned_review_cards_at(
     conn: &Connection,
     input: &PurgeOrphanedReviewCardsInput,
     now: DateTime<Utc>,
 ) -> Result<PurgeOrphanedReviewCardsResult, String> {
-    let older_than_days = input.older_than_days.unwrap_or(ORPHAN_RETENTION_DAYS);
+    let older_than_days = match input.older_than_days {
+        Some(days) => days,
+        None => ORPHAN_CARDS.read(conn)?,
+    };
     if older_than_days < 0 {
         return Err(review_error(
             "REVIEW_REQUEST_INVALID",
@@ -1073,9 +1145,54 @@ pub fn get_review_overview(app: AppHandle) -> Result<ReviewOverview, String> {
 pub fn get_review_queue(
     app: AppHandle,
     limit: Option<i64>,
+    knowledge_point_id: Option<String>,
+    include_descendants: Option<bool>,
 ) -> Result<ReviewQueueResult, String> {
     let conn = get_connection(&app)?;
-    get_review_queue_at(&conn, limit, Utc::now(), TimeZoneSpec::System)
+    get_review_queue_scoped_at(
+        &conn,
+        limit,
+        knowledge_point_id.as_deref(),
+        include_descendants.unwrap_or(false),
+        Utc::now(),
+        TimeZoneSpec::System,
+    )
+}
+
+#[tauri::command]
+pub fn get_course_mastery(
+    app: AppHandle,
+    course_id: String,
+    include_descendants: Option<bool>,
+    now: Option<String>,
+) -> Result<CourseMasteryView, String> {
+    let conn = get_connection(&app)?;
+    let now = parse_optional_now(now)?;
+    get_course_mastery_at(
+        &conn,
+        &course_id,
+        include_descendants.unwrap_or(false),
+        now,
+        TimeZoneSpec::System,
+    )
+}
+
+#[tauri::command]
+pub fn get_point_mastery_detail(
+    app: AppHandle,
+    point_id: String,
+    include_descendants: Option<bool>,
+    now: Option<String>,
+) -> Result<PointMasteryDetailView, String> {
+    let conn = get_connection(&app)?;
+    let now = parse_optional_now(now)?;
+    get_point_mastery_detail_at(
+        &conn,
+        &point_id,
+        include_descendants.unwrap_or(false),
+        now,
+        TimeZoneSpec::System,
+    )
 }
 
 #[tauri::command]
@@ -1166,6 +1283,16 @@ pub fn resync_review_cards(
     let conn = get_connection(&app)?;
     let input = ResyncReviewCardsInput { note_id };
     resync_review_cards_at(&conn, &input, Utc::now())
+}
+
+#[tauri::command]
+pub fn get_orphan_retention_days(app: AppHandle) -> Result<i64, String> {
+    ORPHAN_CARDS.read(&get_connection(&app)?)
+}
+
+#[tauri::command]
+pub fn update_orphan_retention_days(app: AppHandle, retention_days: i64) -> Result<i64, String> {
+    ORPHAN_CARDS.save(&get_connection(&app)?, retention_days, Utc::now())
 }
 
 #[tauri::command]

@@ -410,6 +410,8 @@ pub struct RetrievalFilters {
     #[serde(default)]
     pub tag_ids: Vec<String>,
     #[serde(default)]
+    pub note_ids: Vec<String>,
+    #[serde(default)]
     pub min_similarity: Option<f32>,
 }
 

@@ -15,7 +15,7 @@ use crate::assistant::service::AssistantService;
 use crate::db::{db_error, get_connection};
 use crate::models::assistant::{
     ChatAction, ChatConversation, ChatConversationDetail, ChatConversationSummary, ChatMessage,
-    ChatRunOptions, ChatRunStartResult, ChatSource,
+    ChatMessageMention, ChatRunOptions, ChatRunStartResult, ChatSource,
 };
 use crate::rag::indexer::IndexService;
 
@@ -101,6 +101,7 @@ fn load_messages(conn: &Connection, conversation_id: &str) -> Result<Vec<ChatMes
                 created_at: row.get(12)?,
                 updated_at: row.get(13)?,
                 actions: Vec::new(),
+                mentions: Vec::new(),
             })
         })
         .map_err(|error| db_error("读取会话消息", error))?;
@@ -108,7 +109,58 @@ fn load_messages(conn: &Connection, conversation_id: &str) -> Result<Vec<ChatMes
     for row in rows {
         messages.push(row.map_err(|error| db_error("读取会话消息", error))?);
     }
+    let mut mentions_by_message = load_mentions_by_message(conn, conversation_id)?;
+    for message in &mut messages {
+        if let Some(mentions) = mentions_by_message.remove(&message.id) {
+            message.mentions = mentions;
+        }
+    }
     Ok(messages)
+}
+
+fn load_mentions_by_message(
+    conn: &Connection,
+    conversation_id: &str,
+) -> Result<HashMap<String, Vec<ChatMessageMention>>, String> {
+    let mut statement = conn
+        .prepare(
+            "SELECT m.id, m.message_id, m.note_id, m.note_title, m.role,
+                    m.start_offset, m.end_offset,
+                    CASE
+                        WHEN n.id IS NULL THEN 'missing'
+                        WHEN nt.note_id IS NOT NULL THEN 'trashed'
+                        ELSE 'available'
+                    END
+             FROM chat_message_mentions m
+             LEFT JOIN notes n ON n.id = m.note_id
+             LEFT JOIN note_trash nt ON nt.note_id = m.note_id
+             WHERE m.conversation_id = ?1
+             ORDER BY m.message_id ASC, m.start_offset ASC, m.id ASC",
+        )
+        .map_err(|error| db_error("读取消息提及", error))?;
+    let rows = statement
+        .query_map(params![conversation_id], |row| {
+            Ok(ChatMessageMention {
+                id: row.get(0)?,
+                message_id: row.get(1)?,
+                note_id: row.get(2)?,
+                note_title: row.get(3)?,
+                role: row.get(4)?,
+                start_offset: row.get(5)?,
+                end_offset: row.get(6)?,
+                note_status: row.get(7)?,
+            })
+        })
+        .map_err(|error| db_error("读取消息提及", error))?;
+    let mut grouped: HashMap<String, Vec<ChatMessageMention>> = HashMap::new();
+    for row in rows {
+        let mention = row.map_err(|error| db_error("读取消息提及", error))?;
+        grouped
+            .entry(mention.message_id.clone())
+            .or_default()
+            .push(mention);
+    }
+    Ok(grouped)
 }
 
 fn load_actions(conn: &Connection, conversation_id: &str) -> Result<Vec<ChatAction>, String> {

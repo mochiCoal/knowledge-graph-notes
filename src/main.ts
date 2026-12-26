@@ -1,4 +1,5 @@
 import '@/styles/index.css'
+import '@/styles/palettes.css'
 
 import { createApp } from 'vue'
 import App from './App.vue'

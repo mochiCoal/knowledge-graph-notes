@@ -17,6 +17,10 @@ import {
 const review = useReviewStore()
 const router = useRouter()
 
+const emit = defineEmits<{
+  'clear-scope': []
+}>()
+
 const now = ref(Date.now())
 let clockTimer: number | null = null
 let lastAutoRefreshKey: string | null = null
@@ -25,6 +29,10 @@ const overview = computed(() => review.overview)
 const today = computed(() => review.overview?.today ?? null)
 const totals = computed(() => review.overview?.totals ?? null)
 const hasQueueItems = computed(() => review.queue.length > 0)
+const isScoped = computed(() => review.queueScope !== null)
+const scopedEmpty = computed(
+  () => isScoped.value && review.queue.length === 0 && !review.isQueueLoading,
+)
 const queueBatch = computed(() =>
   summarizeReviewQueueBatch(review.queue.length, review.queueCounts),
 )
@@ -93,6 +101,10 @@ async function startReview(): Promise<void> {
 function goToNotes(): void {
   void router.push('/notes')
 }
+
+function clearScope(): void {
+  emit('clear-scope')
+}
 </script>
 
 <template>
@@ -127,6 +139,35 @@ function goToNotes(): void {
           <span class="spinner" />
           <span>正在检查待复习队列…</span>
         </div>
+
+        <template v-else-if="scopedEmpty">
+          <div class="overview-empty" role="status" data-reason="scoped_empty">
+            <div class="overview-empty__icon">
+              <AppIcon name="check" :size="18" />
+            </div>
+            <div class="overview-empty__body">
+              <p class="overview-empty__message">当前知识点暂无待学 / 待复习卡片</p>
+              <p class="overview-empty__hint">
+                每日额度仍按全局计算；可以切换到全部队列，或回到笔记继续添加卡片。
+              </p>
+            </div>
+          </div>
+          <div class="overview-queue__actions">
+            <button type="button" class="ghost-button" @click="clearScope">
+              <AppIcon name="review" :size="14" />
+              查看全部队列
+            </button>
+            <button
+              type="button"
+              class="ghost-button"
+              :disabled="isRefreshing"
+              @click="refreshAll"
+            >
+              <AppIcon name="refresh" :size="14" />
+              重新检查
+            </button>
+          </div>
+        </template>
 
         <template v-else-if="emptyReason">
           <div class="overview-empty" role="status" :data-reason="emptyReason.reason">

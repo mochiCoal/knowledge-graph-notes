@@ -124,6 +124,46 @@ pub struct ToolContext<'a> {
     pub conn: &'a Connection,
     pub registry: &'a EmbeddingEngineRegistry,
     pub settings: &'a BackendSettings,
+    pub target_note_id: Option<&'a str>,
+}
+
+impl ToolContext<'_> {
+    /// 提案目标保护：存在显式整理目标时，`propose_update_note` 只能提交该目标笔记。
+    pub fn ensure_proposal_target_allowed(
+        &self,
+        tool_name: &str,
+        arguments: &ToolArguments,
+    ) -> Result<(), ToolError> {
+        if tool_name != "propose_update_note" {
+            return Ok(());
+        }
+        let Some(target_id) = self
+            .target_note_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return Ok(());
+        };
+        let proposed_id = arguments.string("note_id").unwrap_or("").trim();
+        if proposed_id == target_id {
+            return Ok(());
+        }
+        let raw_title = lookup_note_title(self.conn, Some(target_id))
+            .unwrap_or_else(|| "目标笔记".to_string());
+        let single_line = raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let title = truncate_chars(&single_line, 80);
+        let display_title = if title.is_empty() {
+            "目标笔记".to_string()
+        } else {
+            title
+        };
+        Err(ToolError {
+            code: "VALIDATION_FAILED",
+            message: bound_message(format!(
+                "当前整理目标为 @{display_title}，只能改写目标笔记"
+            )),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -813,7 +853,7 @@ fn run_retrieve_notes(
 
 fn run_get_note(ctx: &ToolContext<'_>, args: &ToolArguments) -> Result<String, ToolError> {
     let note_id = args.string("note_id").unwrap_or_default();
-    let note = note::find_note(ctx.conn, note_id)
+    let note = note::find_active_note(ctx.conn, note_id)
         .map_err(|_| ToolError::internal())?
         .ok_or_else(|| ToolError::not_found("笔记", note_id))?;
     ok_json(build_note_value(ctx.conn, &note)?)
@@ -1297,6 +1337,7 @@ mod tests {
             conn: &harness.conn,
             registry: &harness.registry,
             settings: &harness.settings,
+            target_note_id: None,
         };
         harness.tools.execute(name, arguments, &ctx)
     }
@@ -1313,6 +1354,7 @@ mod tests {
             conn,
             registry,
             settings,
+            target_note_id: None,
         };
         tools.execute(name, arguments, &ctx)
     }

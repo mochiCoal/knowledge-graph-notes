@@ -27,11 +27,41 @@ const routerMock = vi.hoisted(() => ({
   push: vi.fn(),
 }))
 
+const notesMock = vi.hoisted(() => ({
+  getNote: vi.fn(),
+  listNotes: vi.fn(),
+}))
+
+const composerStub = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+  emit: null as ((event: string, ...args: unknown[]) => void) | null,
+}))
+
+const topBarStub = vi.hoisted(() => ({
+  props: null as Record<string, unknown> | null,
+}))
+
+const conversationListStub = vi.hoisted(() => ({
+  emit: null as ((event: string, ...args: unknown[]) => void) | null,
+}))
+
+const messageListStub = vi.hoisted(() => ({
+  emit: null as ((event: string, ...args: unknown[]) => void) | null,
+}))
+
 const focusMock = vi.hoisted(() => vi.fn())
+const focusAtEndMock = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-router', () => ({
   useRoute: () => routerMock.route,
   useRouter: () => ({ replace: routerMock.replace, push: routerMock.push }),
+}))
+
+vi.mock('@/services/notes', () => ({
+  notesApi: {
+    getNote: (...args: unknown[]) => notesMock.getNote(...args),
+    listNotes: (...args: unknown[]) => notesMock.listNotes(...args),
+  },
 }))
 
 vi.mock('@/services/assistant', async (importOriginal) => {
@@ -57,7 +87,8 @@ vi.mock('@/components/assistant/AssistantConversationList.vue', async () => {
     default: defineComponent({
       name: 'AssistantConversationListStub',
       inheritAttrs: false,
-      setup() {
+      setup(_props, { emit }) {
+        conversationListStub.emit = emit as (event: string, ...args: unknown[]) => void
         return () => h('div', { class: 'stub-conversation-list' })
       },
     }),
@@ -70,7 +101,14 @@ vi.mock('@/components/assistant/AssistantTopBar.vue', async () => {
     default: defineComponent({
       name: 'AssistantTopBarStub',
       inheritAttrs: false,
-      setup() {
+      props: {
+        mode: { type: String, default: 'qa' },
+        targetNoteTitle: { type: String, default: undefined },
+        targetNoteStatus: { type: String, default: undefined },
+        targetNoteRecent: { type: Boolean, default: undefined },
+      },
+      setup(props) {
+        topBarStub.props = props as unknown as Record<string, unknown>
         return () => h('div', { class: 'stub-top-bar' })
       },
     }),
@@ -83,7 +121,8 @@ vi.mock('@/components/assistant/AssistantMessageList.vue', async () => {
     default: defineComponent({
       name: 'AssistantMessageListStub',
       inheritAttrs: false,
-      setup() {
+      setup(_props, { emit }) {
+        messageListStub.emit = emit as (event: string, ...args: unknown[]) => void
         return () => h('div', { class: 'stub-message-list' })
       },
     }),
@@ -98,11 +137,14 @@ vi.mock('@/components/assistant/AssistantComposer.vue', async () => {
       inheritAttrs: false,
       props: {
         modelValue: { type: String, default: '' },
+        mentions: { type: Array, default: () => [] },
         mode: { type: String, default: 'qa' },
       },
-      emits: ['update:modelValue', 'send', 'stop'],
-      setup(props, { expose }) {
-        expose({ focus: focusMock })
+      emits: ['update:modelValue', 'update:mentions', 'send', 'stop'],
+      setup(props, { emit, expose }) {
+        composerStub.props = props as unknown as Record<string, unknown>
+        composerStub.emit = emit as (event: string, ...args: unknown[]) => void
+        expose({ focus: focusMock, focusAtEnd: focusAtEndMock })
         return () => h('div', { class: 'stub-composer' }, props.modelValue)
       },
     }),
@@ -292,6 +334,14 @@ describe('AssistantView 路由 query 入口', () => {
     routerMock.replace.mockReset().mockResolvedValue(undefined)
     routerMock.push.mockReset().mockResolvedValue(undefined)
     focusMock.mockReset()
+    focusAtEndMock.mockReset()
+    notesMock.getNote.mockReset()
+    notesMock.listNotes.mockReset().mockResolvedValue([])
+    composerStub.props = null
+    composerStub.emit = null
+    topBarStub.props = null
+    conversationListStub.emit = null
+    messageListStub.emit = null
     apiMock.listConversations.mockReset().mockResolvedValue([])
     apiMock.getConversation.mockReset()
     apiMock.renameConversation.mockReset()
@@ -401,5 +451,371 @@ describe('AssistantView 路由 query 入口', () => {
     )
     expect(composer).toBeDefined()
     expect(textOf(composer!)).toBe('')
+  })
+
+  it('消费 note 查询目标笔记，生成内联提及草稿、聚焦末尾并展示顶栏目标', async () => {
+    routerMock.route.query = {
+      mode: 'agent',
+      kp: ' kp-1 ',
+      note: ' note-a ',
+      draft: ' 整理当前笔记 ',
+    }
+    notesMock.getNote.mockResolvedValue({
+      id: 'note-a',
+      knowledge_point_id: 'kp-1',
+      title: ' 链表笔记 ',
+      content: '正文',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    })
+    const store = useAssistantStore()
+    store.currentConversationId = 'conv-old'
+    const createSpy = vi.spyOn(store, 'createConversation')
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(store.currentConversationId).toBeNull()
+    expect(notesMock.getNote).toHaveBeenCalledWith('kp-1', 'note-a')
+    expect(store.mode).toBe('agent')
+    expect(store.contextKnowledgePointId).toBe('kp-1')
+    expect(composerStub.props?.modelValue).toBe('@链表笔记 整理当前笔记')
+    expect(composerStub.props?.mentions).toEqual([
+      { noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 },
+    ])
+    expect(focusAtEndMock).toHaveBeenCalled()
+    expect(routerMock.replace).toHaveBeenCalledTimes(1)
+    expect(routerMock.replace).toHaveBeenCalledWith({ path: '/assistant' })
+    expect(topBarStub.props).toMatchObject({
+      targetNoteTitle: '链表笔记',
+      targetNoteStatus: 'available',
+      targetNoteRecent: false,
+    })
+  })
+
+  it('note 查询失败时不生成假目标，保留草稿文本并提示重新选择', async () => {
+    routerMock.route.query = {
+      mode: 'agent',
+      kp: 'kp-1',
+      note: 'note-deleted',
+      draft: '整理当前笔记',
+    }
+    notesMock.getNote.mockRejectedValue(new Error('NOTE_NOT_FOUND'))
+    const store = useAssistantStore()
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+
+    expect(notesMock.getNote).toHaveBeenCalledWith('kp-1', 'note-deleted')
+    expect(store.mode).toBe('agent')
+    expect(composerStub.props?.modelValue).toBe('整理当前笔记')
+    expect(composerStub.props?.mentions).toEqual([])
+    expect(textOf(root)).toContain('目标笔记已删除或不可用，请重新选择')
+    expect(topBarStub.props?.targetNoteTitle).toBeUndefined()
+    expect(routerMock.replace).toHaveBeenCalledWith({ path: '/assistant' })
+  })
+
+  it('note 缺少 kp 时通过 listNotes 校验有效笔记并默认补全整理草稿', async () => {
+    routerMock.route.query = { mode: 'agent', note: 'note-b' }
+    notesMock.listNotes.mockResolvedValue([
+      {
+        id: 'note-b',
+        knowledge_point_id: 'kp-2',
+        title: '数组笔记',
+        excerpt: '正文',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+        knowledge_point_title: '线性表',
+        course_id: 'course-1',
+        course_name: '数据结构',
+        character_count: 2,
+        tag_names: [],
+      },
+    ])
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+
+    expect(notesMock.getNote).not.toHaveBeenCalled()
+    expect(notesMock.listNotes).toHaveBeenCalled()
+    expect(composerStub.props?.modelValue).toBe('@数组笔记 整理当前笔记')
+    expect(composerStub.props?.mentions).toEqual([
+      { noteId: 'note-b', title: '数组笔记', startOffset: 0, endOffset: 5 },
+    ])
+    expect(routerMock.replace).toHaveBeenCalledWith({ path: '/assistant' })
+  })
+
+  it('发送时携带 mentions，成功后清空草稿与提及并回到无目标状态', async () => {
+    routerMock.route.query = {
+      mode: 'agent',
+      kp: 'kp-1',
+      note: 'note-a',
+      draft: '整理当前笔记',
+    }
+    notesMock.getNote.mockResolvedValue({
+      id: 'note-a',
+      knowledge_point_id: 'kp-1',
+      title: '链表笔记',
+      content: '正文',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    })
+    apiMock.startRun.mockResolvedValue({
+      run_id: 'run-1',
+      conversation_id: 'conv-1',
+      user_message_id: 'user-1',
+      assistant_message_id: 'assistant-1',
+    })
+    apiMock.getConversation.mockResolvedValue({
+      conversation: {
+        id: 'conv-1',
+        title: '整理：链表笔记',
+        provider_id: 'p-ollama',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+      messages: [],
+      actions: [],
+    })
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+
+    composerStub.emit?.('send')
+    await flush()
+
+    expect(apiMock.startRun).toHaveBeenCalledTimes(1)
+    expect(apiMock.startRun).toHaveBeenCalledWith({
+      conversationId: null,
+      content: '@链表笔记 整理当前笔记',
+      options: expect.objectContaining({
+        mode: 'agent',
+        providerId: 'p-ollama',
+        mentions: [
+          { noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 },
+        ],
+      }),
+    })
+    expect(composerStub.props?.modelValue).toBe('')
+    expect(composerStub.props?.mentions).toEqual([])
+    expect(focusMock).toHaveBeenCalled()
+  })
+
+  it('发送失败时保留草稿与 mentions', async () => {
+    routerMock.route.query = {
+      mode: 'agent',
+      kp: 'kp-1',
+      note: 'note-a',
+      draft: '整理当前笔记',
+    }
+    notesMock.getNote.mockResolvedValue({
+      id: 'note-a',
+      knowledge_point_id: 'kp-1',
+      title: '链表笔记',
+      content: '正文',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    })
+    apiMock.startRun.mockRejectedValue(new Error('服务暂不可用'))
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+    focusMock.mockClear()
+
+    composerStub.emit?.('send')
+    await flush()
+
+    expect(apiMock.startRun).toHaveBeenCalledTimes(1)
+    expect(composerStub.props?.modelValue).toBe('@链表笔记 整理当前笔记')
+    expect(composerStub.props?.mentions).toEqual([
+      { noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 },
+    ])
+    expect(focusMock).not.toHaveBeenCalled()
+  })
+
+  it('新建会话清空草稿、mentions 与顶栏目标上下文', async () => {
+    routerMock.route.query = {
+      mode: 'agent',
+      kp: 'kp-1',
+      note: 'note-a',
+      draft: '整理当前笔记',
+    }
+    notesMock.getNote.mockResolvedValue({
+      id: 'note-a',
+      knowledge_point_id: 'kp-1',
+      title: '链表笔记',
+      content: '正文',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+    })
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+    expect(topBarStub.props?.targetNoteTitle).toBe('链表笔记')
+
+    conversationListStub.emit?.('create')
+    await flush()
+
+    expect(composerStub.props?.modelValue).toBe('')
+    expect(composerStub.props?.mentions).toEqual([])
+    expect(topBarStub.props?.targetNoteTitle).toBeUndefined()
+    expect(focusMock).toHaveBeenCalled()
+  })
+
+  function makeHistoryDetail(noteStatus: 'available' | 'trashed' = 'available') {
+    return {
+      conversation: {
+        id: 'conv-1',
+        title: '历史整理',
+        provider_id: 'p-ollama',
+        created_at: '2026-01-01T00:00:00Z',
+        updated_at: '2026-01-01T00:00:00Z',
+      },
+      messages: [
+        {
+          id: 'u-hist',
+          conversation_id: 'conv-1',
+          role: 'user',
+          mode: 'agent',
+          content: '@链表笔记 整理当前笔记',
+          status: 'complete',
+          provider_id: null,
+          model: null,
+          retrieval_status: 'skipped',
+          sources: [],
+          error_code: null,
+          error_message: null,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          actions: [],
+          mentions: [
+            {
+              id: 'mention-hist',
+              message_id: 'u-hist',
+              note_id: 'note-a',
+              note_title: '链表笔记',
+              role: 'target',
+              start_offset: 0,
+              end_offset: 5,
+              note_status: noteStatus,
+            },
+          ],
+        },
+        {
+          id: 'a-hist',
+          conversation_id: 'conv-1',
+          role: 'assistant',
+          mode: 'agent',
+          content: '',
+          status: 'error',
+          provider_id: 'p-ollama',
+          model: 'qwen2.5:7b',
+          retrieval_status: 'unavailable',
+          sources: [],
+          error_code: 'CHAT_TIMEOUT',
+          error_message: 'CHAT_TIMEOUT: 请求超时，请稍后重试',
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          actions: [],
+          mentions: [],
+        },
+      ],
+      actions: [],
+    }
+  }
+
+  it('历史会话无草稿时以最近目标提及作为顶栏最近整理目标并保留失效状态', async () => {
+    apiMock.getConversation.mockResolvedValue(makeHistoryDetail('trashed'))
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+
+    const store = useAssistantStore()
+    expect(store.setMode('agent')).toBe(true)
+    conversationListStub.emit?.('select', 'conv-1')
+    await flush()
+
+    expect(apiMock.getConversation).toHaveBeenCalledWith('conv-1')
+    expect(topBarStub.props).toMatchObject({
+      targetNoteTitle: '链表笔记',
+      targetNoteStatus: 'trashed',
+      targetNoteRecent: true,
+    })
+  })
+
+  it('草稿非空时不回退历史整理目标', async () => {
+    routerMock.route.query = {
+      mode: 'agent',
+      kp: 'kp-1',
+      draft: '整理新的问题',
+    }
+    apiMock.getConversation.mockResolvedValue(makeHistoryDetail('available'))
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+
+    conversationListStub.emit?.('select', 'conv-1')
+    await flush()
+
+    expect(apiMock.getConversation).toHaveBeenCalledWith('conv-1')
+    expect(topBarStub.props?.targetNoteTitle).toBeUndefined()
+  })
+
+  it('重试错误助手消息时携带原用户 mention 发起新运行', async () => {
+    apiMock.getConversation.mockResolvedValue(makeHistoryDetail('available'))
+    apiMock.startRun.mockResolvedValue({
+      run_id: 'run-retry',
+      conversation_id: 'conv-1',
+      user_message_id: 'u-retry',
+      assistant_message_id: 'a-retry',
+    })
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+
+    const store = useAssistantStore()
+    expect(store.setMode('agent')).toBe(true)
+    conversationListStub.emit?.('select', 'conv-1')
+    await flush()
+    expect(topBarStub.props).toMatchObject({
+      targetNoteTitle: '链表笔记',
+      targetNoteStatus: 'available',
+      targetNoteRecent: true,
+    })
+
+    messageListStub.emit?.('retry', 'a-hist')
+    await flush()
+
+    expect(apiMock.startRun).toHaveBeenCalledTimes(1)
+    expect(apiMock.startRun).toHaveBeenCalledWith({
+      conversationId: 'conv-1',
+      content: '@链表笔记 整理当前笔记',
+      options: expect.objectContaining({
+        mode: 'agent',
+        providerId: 'p-ollama',
+        mentions: [
+          { noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 },
+        ],
+      }),
+    })
   })
 })

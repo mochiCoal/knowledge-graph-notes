@@ -11,6 +11,7 @@
 
 #[allow(dead_code)] // 助手模型在 A2–A6 逐步接入
 pub mod assistant;
+pub mod ai_cards;
 pub mod backup;
 #[allow(dead_code)] // 云端备份模型在 T3–T11 逐步接入
 pub mod cloud_backup;
@@ -18,7 +19,11 @@ pub mod course;
 pub mod course_transfer;
 pub mod dashboard;
 pub mod knowledge_point;
+#[allow(dead_code)]
+pub mod mastery;
 pub mod note;
+#[allow(dead_code)]
+pub mod notes;
 pub mod rag;
 pub mod relation;
 #[allow(dead_code)] // 间隔重复模型在 T2–T12 逐步接入

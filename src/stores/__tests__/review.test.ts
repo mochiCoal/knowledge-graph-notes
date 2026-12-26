@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useReviewStore, REVIEW_UNDO_WINDOW_MS } from '@/stores/review'
+import { useMasteryStore } from '@/stores/mastery'
 import type {
   PreviewReviewResult,
   ReviewOverview,
@@ -739,5 +740,68 @@ describe('review store 重置与竞态', () => {
     expect(store.lastSubmission).toBeNull()
     expect(store.isUndoing).toBe(false)
     expect(apiMock.getReviewOverview).toHaveBeenCalledTimes(overviewCalls)
+  })
+})
+
+describe('review store 队列作用域与掌握度刷新', () => {
+  it('作用域队列透传 scope 并回显 queueScope，清除作用域后回到全局队列', async () => {
+    const store = useReviewStore()
+    const scoped = {
+      ...makeQueue([makeQueueItem('card-1')], '2026-12-28T02:00:00Z'),
+      counts: { due_learning: 0, due_review: 1, new_available: 1 },
+      scope: { knowledge_point_id: 'fx-kp-linked', include_descendants: true },
+    }
+    apiMock.getReviewQueue.mockResolvedValueOnce(scoped)
+
+    await store.loadQueue(20, { knowledgePointId: ' fx-kp-linked ', includeDescendants: true })
+    expect(apiMock.getReviewQueue).toHaveBeenLastCalledWith(20, {
+      knowledgePointId: 'fx-kp-linked',
+      includeDescendants: true,
+    })
+    expect(store.queueScope).toEqual({
+      knowledge_point_id: 'fx-kp-linked',
+      include_descendants: true,
+    })
+
+    // 未显式传 scope 时沿用上次作用域
+    apiMock.getReviewOverview.mockResolvedValueOnce(makeOverview())
+    apiMock.getReviewQueue.mockResolvedValueOnce(scoped)
+    await store.refreshAfterMutation()
+    expect(apiMock.getReviewQueue).toHaveBeenLastCalledWith(undefined, {
+      knowledgePointId: 'fx-kp-linked',
+      includeDescendants: true,
+    })
+    expect(store.queueScope?.knowledge_point_id).toBe('fx-kp-linked')
+
+    // 显式 null 清除作用域
+    apiMock.getReviewQueue.mockResolvedValueOnce(makeQueue([makeQueueItem('card-1')]))
+    await store.loadQueue(10, null)
+    expect(apiMock.getReviewQueue).toHaveBeenLastCalledWith(10)
+    expect(store.queueScope).toBeNull()
+  })
+
+  it('作用域响应缺少 scope 字段时按请求作用域回显', async () => {
+    const store = useReviewStore()
+    apiMock.getReviewQueue.mockResolvedValueOnce(makeQueue([makeQueueItem('card-1')]))
+    await store.loadQueue(5, { knowledgePointId: 'fx-kp-array' })
+    expect(store.queueScope).toEqual({
+      knowledge_point_id: 'fx-kp-array',
+      include_descendants: false,
+    })
+  })
+
+  it('评分成功与撤销成功各触发一次掌握度失效', async () => {
+    const store = useReviewStore()
+    const mastery = useMasteryStore()
+    await store.loadOverview()
+    await store.startSession()
+    await store.revealCurrent()
+    const beforeSubmit = mastery.revision
+    await store.submitRating(3)
+    expect(mastery.revision).toBe(beforeSubmit + 1)
+
+    const beforeUndo = mastery.revision
+    await store.undoLast()
+    expect(mastery.revision).toBe(beforeUndo + 1)
   })
 })

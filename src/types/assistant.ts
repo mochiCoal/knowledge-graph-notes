@@ -24,6 +24,34 @@ export type ChatActionType =
   | 'create_relation'
   | 'attach_tag'
 export type ChatActionStatus = 'pending' | 'applied' | 'rejected' | 'failed' | 'undone'
+export type MentionRole = 'target' | 'reference'
+export type MentionNoteStatus = 'available' | 'trashed' | 'missing'
+
+/** 发送给后端的提及（camelCase） */
+export interface ChatMentionInput {
+  noteId: string
+  title: string
+  startOffset: number
+  endOffset: number
+}
+
+/** 历史消息持久化的提及（snake_case） */
+export interface ChatMessageMention {
+  id: string
+  message_id: string
+  note_id: string
+  note_title: string
+  role: MentionRole
+  start_offset: number
+  end_offset: number
+  note_status: MentionNoteStatus
+}
+
+/** 编辑器内选中的笔记（尚未计算偏移） */
+export interface ChatMentionDraft {
+  noteId: string
+  title: string
+}
 
 export interface ChatConversation {
   id: string
@@ -84,6 +112,7 @@ export interface ChatMessage {
   created_at: string
   updated_at: string
   actions: ChatAction[]
+  mentions: ChatMessageMention[]
 }
 
 export interface ChatConversationDetail {
@@ -104,6 +133,7 @@ export interface ChatRunOptions {
   useRetrieval?: boolean
   topK?: number | null
   context?: ChatRunContext | null
+  mentions?: ChatMentionInput[]
 }
 
 export interface StartChatRunInput {

@@ -139,7 +139,6 @@ function isActive(path: string): boolean {
 .nav-item.is-active,
 .sidebar__settings.is-active {
   color: var(--shell-accent);
-  font-weight: 600;
   background: var(--shell-selected);
 }
 

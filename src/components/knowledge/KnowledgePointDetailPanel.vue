@@ -1,12 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { useKnowledgePointsStore } from '@/stores/knowledgePoints'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { notesApi } from '@/services/notes'
+import {
+  materials,
+  message,
+  type PointMaterialLink,
+  type PointMoveImpact,
+} from '@/services/materials'
 import { relationsApi } from '@/services/relations'
 import type { Course, RelationDetail } from '@/types'
 import { formatDate } from '@/utils/format'
+import { materialRangeLabel } from '@/utils/materialReading'
 
 const props = withDefaults(
   defineProps<{
@@ -27,6 +35,7 @@ const emit = defineEmits<{
   addChild: []
   openNote: [pointId: string, noteId?: string]
   openRelations: [pointId: string]
+  openMaterial: [materialId: string, locator?: string]
   indent: []
   outdent: []
   moveCourse: [courseId: string]
@@ -37,13 +46,18 @@ const store = useKnowledgePointsStore()
 
 const targetCourseId = ref('')
 const confirming = ref(false)
-const sections = ['概览', '笔记', '关联'] as const
+const sections = ['概览', '笔记', '资料', '关联'] as const
 const section = ref<typeof sections[number]>('概览')
 const articles = ref<[string, string][]>([])
 const relations = ref<RelationDetail[]>([])
+const pointMaterials = ref<PointMaterialLink[]>([])
+const moveImpact = ref<PointMoveImpact | null>(null)
+const impactLoading = ref(false)
+const impactError = ref('')
 const loading = ref(false)
 const error = ref('')
 let request = 0
+let impactToken = 0
 
 const detail = computed(() => store.detail)
 const point = computed(() => detail.value?.point ?? null)
@@ -73,25 +87,50 @@ const otherCourses = computed<Course[]>(() =>
   store.courses.filter((course) => course.id !== point.value?.course_id),
 )
 
+const targetCourse = computed(() =>
+  otherCourses.value.find((course) => course.id === targetCourseId.value),
+)
+
 const canMoveCourse = computed(
-  () => targetCourseId.value !== '' && !props.courseBusy && point.value !== null,
+  () =>
+    targetCourseId.value !== '' &&
+    !props.courseBusy &&
+    point.value !== null &&
+    !impactLoading.value &&
+    !impactError.value &&
+    moveImpact.value !== null,
 )
 
 const transferMessage = computed(() => {
-  const target = otherCourses.value.find(course => course.id === targetCourseId.value)
   const path = detail.value?.path.map(item => item.title).join(' / ')
-  return [
+  const lines = [
     '来源：' + detail.value?.course_name + ' / ' + path,
-    '目标：' + target?.name + ' / ' + point.value?.title,
+    '目标：' + targetCourse.value?.name + ' / ' + point.value?.title,
     '所有子知识点和笔记将一起迁移。',
-  ].join('\n')
+  ]
+  if (impactLoading.value) lines.push('正在检查跨课程资料关联…')
+  else if (impactError.value) lines.push('无法检查跨课程资料关联：' + impactError.value)
+  else if (moveImpact.value?.links.length) {
+    lines.push('迁移后将解除以下跨课程资料关联：')
+    for (const link of moveImpact.value.links) {
+      lines.push(`· ${link.material_name}（${linkRange(link)}）`)
+    }
+  } else if (moveImpact.value) {
+    lines.push('不会解除任何跨课程资料关联。')
+  }
+  return lines.join('\n')
 })
+
+function linkRange(link: PointMaterialLink): string {
+  return materialRangeLabel(link.kind, link.locator, link.end_locator) || '全文'
+}
 
 async function loadContent() {
   const current = ++request
   const id = point.value?.id
   articles.value = []
   relations.value = []
+  pointMaterials.value = []
   error.value = ''
   if (!id) return
   loading.value = true
@@ -99,6 +138,9 @@ async function loadContent() {
     if (section.value === '关联') {
       const result = await relationsApi.listForPoint(id)
       if (current === request) relations.value = result
+    } else if (section.value === '资料') {
+      const result = await materials.pointMaterials(id)
+      if (current === request) pointMaterials.value = result
     } else {
       const result = await notesApi.listPointNotes(id)
       if (current === request) articles.value = result
@@ -120,6 +162,32 @@ watch(
 )
 
 watch([point, section], loadContent, { immediate: true })
+
+watch(
+  () => [point.value?.id, targetCourseId.value] as const,
+  ([pointId, courseId]) => {
+    const token = ++impactToken
+    moveImpact.value = null
+    impactError.value = ''
+    if (!pointId || !courseId) {
+      impactLoading.value = false
+      return
+    }
+    impactLoading.value = true
+    void materials
+      .pointMoveImpact(pointId, courseId)
+      .then((result) => {
+        if (token === impactToken) moveImpact.value = result
+      })
+      .catch((e) => {
+        if (token === impactToken) impactError.value = message(e)
+      })
+      .finally(() => {
+        if (token === impactToken) impactLoading.value = false
+      })
+  },
+  { immediate: true },
+)
 
 function submitMoveCourse(): void {
   if (!canMoveCourse.value) return
@@ -219,14 +287,33 @@ function submitMoveCourse(): void {
       <p v-else-if="error" role="alert">
         {{ error }} <button class="ghost-button" @click="loadContent">重试</button>
       </p>
-      <section v-else-if="section !== '关联'" class="detail-section">
+      <section v-else-if="section === '笔记'" class="detail-section">
         <h4>直属笔记 · {{ articles.length }}</h4>
         <button v-for="[id, title] in articles" :key="id" class="item" @click="emit('openNote', point.id, id)">
           <AppIcon name="notes" :size="15" />{{ title }}
         </button>
         <button v-if="!articles.length" class="ghost-button" @click="emit('openNote', point.id)">写笔记</button>
       </section>
-      <section v-else class="detail-section">
+      <section v-else-if="section === '资料'" class="detail-section">
+        <h4>关联资料 · {{ pointMaterials.length }}</h4>
+        <p v-if="!pointMaterials.length" class="detail-hint">
+          暂无关联资料，可在资料阅读器中点击「关联与标签」添加。
+        </p>
+        <button
+          v-for="link in pointMaterials"
+          :key="link.material_id"
+          type="button"
+          class="item material-link"
+          @click="emit('openMaterial', link.material_id, link.locator || undefined)"
+        >
+          <AppIcon name="library" :size="15" />
+          <span>
+            {{ link.material_name }}
+            <small>{{ linkRange(link) }}</small>
+          </span>
+        </button>
+      </section>
+      <section v-else-if="section === '关联'" class="detail-section">
         <h4>{{ detail.outgoing_relation_count }} 条出边 · {{ detail.incoming_relation_count }} 条入边</h4>
         <p v-for="rel in relations" :key="rel.id" class="detail-description">
           {{ rel.source_title }} {{ rel.directed ? '→' : '↔' }} {{ rel.target_title }} · {{ rel.relation_label }}
@@ -292,21 +379,33 @@ function submitMoveCourse(): void {
             <span v-if="detail.child_count > 0">（含 {{ detail.child_count }} 个子项）</span>
           </p>
           <div class="move-row">
-            <select v-model="targetCourseId" aria-label="迁移目标课程" class="select" :disabled="courseBusy">
+            <FilterSelect
+              v-model="targetCourseId"
+              class="filter-select--course"
+              aria-label="迁移目标课程"
+              :title="targetCourse?.name"
+              :disabled="courseBusy"
+            >
               <option value="">选择目标课程</option>
               <option v-for="course in otherCourses" :key="course.id" :value="course.id">
                 {{ course.name }}
               </option>
-            </select>
+            </FilterSelect>
             <button
               type="button"
               class="ghost-button"
               :disabled="!canMoveCourse"
               @click="confirming = true"
             >
-              {{ courseBusy ? '迁移中…' : '迁移' }}
+              {{ courseBusy ? '迁移中…' : impactLoading ? '检查关联中…' : '迁移' }}
             </button>
           </div>
+          <p v-if="targetCourseId && impactLoading" class="detail-hint" role="status">
+            正在检查跨课程资料关联…
+          </p>
+          <p v-else-if="targetCourseId && impactError" class="detail-hint" role="alert">
+            {{ impactError }}
+          </p>
         </section>
 
         <button class="danger-button" @click="emit('delete')">删除知识点</button>
@@ -317,6 +416,7 @@ function submitMoveCourse(): void {
         :message="transferMessage"
         confirm-text="确认迁移"
         confirm-tone="primary"
+        :busy="courseBusy || impactLoading"
         @cancel="confirming = false"
         @confirm="submitMoveCourse"
       />
@@ -404,6 +504,19 @@ function submitMoveCourse(): void {
   text-align: left;
 }
 .item :deep(svg) { flex-shrink: 0; }
+.item.material-link {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.item.material-link span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.item.material-link small {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
 .tabs { border-bottom: 1px solid var(--color-border); }
 .item:hover { background: var(--color-surface-soft); }
 .tabs button[aria-pressed=true] {
@@ -539,9 +652,13 @@ details > * { margin-bottom: 12px; }
   gap: 8px;
 }
 
-.move-row .select {
+.move-row .filter-select {
   flex: 1;
-  min-width: 0;
+  height: 36px;
+}
+
+.move-row .filter-select::picker(select) {
+  min-width: min(100vw - 16px, anchor-size(width));
 }
 
 .detail-meta {

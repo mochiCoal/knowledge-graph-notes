@@ -1,8 +1,9 @@
 import type { GraphPoint, RelationDetail } from '@/types'
+import { GRAPH_STYLES } from './graphStyle'
 
-/** 图谱节点的固定绘制尺寸，布局计算与边锚点都依赖它 */
-export const GRAPH_NODE_WIDTH = 200
-export const GRAPH_NODE_HEIGHT = 66
+/** 给最大样式留足空间，各样式围绕同一中心点绘制，切换时无需重排。 */
+export const GRAPH_NODE_WIDTH = Math.max(...Object.values(GRAPH_STYLES).map((style) => style.width))
+export const GRAPH_NODE_HEIGHT = Math.max(...Object.values(GRAPH_STYLES).map((style) => style.height))
 
 /** 节点左上角坐标 */
 export interface GraphPosition {
@@ -301,7 +302,7 @@ export function layoutForce(
       source: index.get(point.parent_id)!,
       target: index.get(point.id)!,
       weight: 0.6,
-      rest: GRAPH_NODE_WIDTH + 90,
+      rest: GRAPH_NODE_WIDTH + 55,
     })
   }
 
@@ -316,12 +317,12 @@ export function layoutForce(
       source: index.get(relation.source_id)!,
       target: index.get(relation.target_id)!,
       weight: 0.9,
-      rest: GRAPH_NODE_WIDTH + 130,
+      rest: GRAPH_NODE_WIDTH + 65,
     })
   }
 
   const iterations = count > 160 ? 140 : count > 80 ? 200 : 260
-  const idealDistance = 250
+  const idealDistance = 170
   const halfW = GRAPH_NODE_WIDTH / 2 + COLLISION_MARGIN
   const halfH = GRAPH_NODE_HEIGHT / 2 + COLLISION_MARGIN
   const dispX = new Float64Array(count)
@@ -388,10 +389,10 @@ export function layoutForce(
       dispY[edge.target] -= uy
     }
 
-    // 向心力，避免孤立节点飘走
+    // 横向画布保留更多左右空间，收紧纵向跨度，避免适配全图后标题过小。
     for (let i = 0; i < count; i += 1) {
-      dispX[i] -= nodes[i].x * 0.015
-      dispY[i] -= nodes[i].y * 0.015
+      dispX[i] -= nodes[i].x * 0.023
+      dispY[i] -= nodes[i].y * 0.056
     }
 
     const temperature = Math.max(1, 30 * (1 - iteration / iterations))

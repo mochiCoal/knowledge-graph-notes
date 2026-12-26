@@ -1,4 +1,5 @@
 import { invokeCommand } from './tauri'
+import type { PointMoveImpact } from './materials'
 import type {
   KnowledgePoint,
   KnowledgePointDeletion,
@@ -61,6 +62,13 @@ export const knowledgePointsApi = {
     invokeCommand<KnowledgePoint>('move_knowledge_point_to_course', {
       knowledgePointId,
       courseId,
+    }),
+
+  /** 迁移到另一门课程前，预估将解除的跨课程资料关联 */
+  moveImpact: (knowledgePointId: string, courseId: string) =>
+    invokeCommand<PointMoveImpact>('get_knowledge_point_move_impact', {
+      knowledgePointId,
+      targetCourseId: courseId,
     }),
 
   /** 删除知识点及其全部后代 */

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-palette="green">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/app-icon.svg" />
@@ -11,6 +11,10 @@
       ;(function () {
         try {
           var mode = localStorage.getItem('kgn:theme-mode') || 'auto'
+          var palette = localStorage.getItem('kgn:palette')
+          if (['blue', 'sand', 'purple'].includes(palette)) {
+            document.documentElement.setAttribute('data-palette', palette)
+          }
           var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
           var theme = mode === 'dark' || (mode === 'auto' && prefersDark) ? 'dark' : 'light'
           document.documentElement.setAttribute('data-theme', theme)

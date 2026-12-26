@@ -13,7 +13,8 @@ SELECT c.id, c.name, c.description, c.created_at, c.updated_at,
        (SELECT COUNT(*) FROM knowledge_points kp WHERE kp.course_id = c.id),
        (SELECT COUNT(*) FROM notes n
           JOIN knowledge_points kp ON n.knowledge_point_id = kp.id
-         WHERE kp.course_id = c.id)
+         WHERE kp.course_id = c.id
+           AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id))
 FROM courses c
 ";
 
@@ -51,7 +52,7 @@ pub(crate) fn list_all_courses(conn: &Connection) -> Result<Vec<Course>, String>
 }
 
 /// 校验并规范化课程输入（名称必填且不超过 60 字，描述不超过 500 字）。
-fn validate_course_input(name: &str, description: &str) -> Result<(String, String), String> {
+pub(crate) fn validate_course_input(name: &str, description: &str) -> Result<(String, String), String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("课程名称不能为空".into());
@@ -69,7 +70,7 @@ fn validate_course_input(name: &str, description: &str) -> Result<(String, Strin
 }
 
 /// 同名课程校验：忽略 ASCII 大小写，`exclude_id` 用于编辑时排除自身。
-fn ensure_name_available(
+pub(crate) fn ensure_name_available(
     conn: &Connection,
     name: &str,
     exclude_id: Option<&str>,
@@ -108,30 +109,6 @@ pub fn get_course(app: AppHandle, course_id: String) -> Result<Course, String> {
 fn service_from_app(app: &AppHandle) -> Option<IndexService> {
     app.try_state::<IndexService>()
         .map(|state| state.inner().clone())
-}
-
-fn course_child_ids(conn: &Connection, course_id: &str) -> (Vec<String>, Vec<String>) {
-    let mut point_ids = Vec::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT id FROM knowledge_points WHERE course_id = ?1") {
-        if let Ok(rows) = stmt.query_map([course_id], |row| row.get::<_, String>(0)) {
-            for row in rows.flatten() {
-                point_ids.push(row);
-            }
-        }
-    }
-    let mut note_ids = Vec::new();
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT n.id FROM notes n
-         JOIN knowledge_points k ON k.id = n.knowledge_point_id
-         WHERE k.course_id = ?1",
-    ) {
-        if let Ok(rows) = stmt.query_map([course_id], |row| row.get::<_, String>(0)) {
-            for row in rows.flatten() {
-                note_ids.push(row);
-            }
-        }
-    }
-    (point_ids, note_ids)
 }
 
 /// 新增课程
@@ -222,19 +199,20 @@ pub fn update_course(
 #[tauri::command]
 pub fn delete_course(app: AppHandle, course_id: String) -> Result<(), String> {
     let conn = get_connection(&app)?;
-    let (point_ids, note_ids) = course_child_ids(&conn, &course_id);
-    let changed = conn
-        .execute("DELETE FROM courses WHERE id = ?1", [&course_id])
-        .map_err(|e| db_error("删除课程", e))?;
-
-    if changed == 0 {
-        return Err("课程不存在或已被删除，请刷新后重试".into());
-    }
+    let capture = crate::review::subtree_trash::capture_and_delete_course(
+        &conn,
+        &course_id,
+        chrono::Utc::now(),
+    )?;
 
     let service = service_from_app(&app);
-    if let Err(error) =
-        hooks::on_course_deleted(&conn, &course_id, &point_ids, &note_ids, service.as_ref())
-    {
+    if let Err(error) = hooks::on_course_deleted(
+        &conn,
+        &course_id,
+        &capture.point_ids,
+        &capture.note_ids,
+        service.as_ref(),
+    ) {
         eprintln!("索引钩子（删除课程）失败：{error}");
     }
 
@@ -247,8 +225,7 @@ mod tests {
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
-        conn.execute_batch(include_str!("../../migrations/001_initial.sql"))
-            .expect("初始化数据库失败");
+        crate::db::run_migrations(&conn).expect("执行迁移失败");
         conn
     }
 

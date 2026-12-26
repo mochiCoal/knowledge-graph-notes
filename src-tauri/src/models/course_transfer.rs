@@ -25,6 +25,49 @@ pub struct CoursePackage {
     /// 课程关联实际用到的关联类型定义（内置类型通常已存在，自定义类型随包补齐）
     #[serde(default)]
     pub relation_types: Vec<PackageRelationType>,
+    /// 资料与知识点的关联（仅完整课程包携带资料时有效）
+    #[serde(default)]
+    pub material_links: Vec<PackageMaterialLink>,
+    /// 资料标签（按名称保存，导入时复用或创建）
+    #[serde(default)]
+    pub material_tags: Vec<PackageMaterialTag>,
+    /// 资料摘录
+    #[serde(default)]
+    pub material_excerpts: Vec<PackageMaterialExcerpt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct PackageMaterialLink {
+    pub material_id: String,
+    pub knowledge_point_id: String,
+    pub locator: Option<String>,
+    pub end_locator: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct PackageMaterialTag {
+    pub material_id: String,
+    pub tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct PackageMaterialExcerpt {
+    pub id: String,
+    pub material_id: String,
+    pub knowledge_point_id: Option<String>,
+    pub locator: String,
+    pub end_locator: Option<String>,
+    #[serde(default)]
+    pub chapter: String,
+    pub quote: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

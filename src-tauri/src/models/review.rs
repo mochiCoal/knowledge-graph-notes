@@ -307,12 +307,20 @@ pub struct ReviewQueueCounts {
     pub new_available: i64,
 }
 
+/// 队列知识点作用域（`get_review_queue` 可选参数）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewQueueScope {
+    pub knowledge_point_id: String,
+    pub include_descendants: bool,
+}
+
 /// `get_review_queue` 返回结果
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewQueueResult {
     pub items: Vec<ReviewQueueItem>,
     pub counts: ReviewQueueCounts,
     pub next_due_at: Option<String>,
+    pub scope: Option<ReviewQueueScope>,
 }
 
 /// `get_review_queue` 入参
@@ -321,6 +329,10 @@ pub struct ReviewQueueResult {
 pub struct GetReviewQueueInput {
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub knowledge_point_id: Option<String>,
+    #[serde(default)]
+    pub include_descendants: Option<bool>,
 }
 
 /// `preview_review` 入参

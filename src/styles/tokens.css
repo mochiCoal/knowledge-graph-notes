@@ -1,7 +1,7 @@
 /**
  * 设计令牌：颜色、字体、尺寸、阴影与动效
  *
- * 主题由 <html data-theme="light | dark"> 控制：
+ * data-theme 控制明暗，data-palette 在 palettes.css 中覆盖默认松绿配色：
  * - 主题状态由 src/stores/theme.ts 统一管理；
  * - auto 模式在 JS 中解析为 light / dark 后再写入 data-theme；
  * - 所有页面与组件只引用变量，不写死颜色，保证整体主题一致。
@@ -55,18 +55,24 @@
   --color-text-secondary: #505650;
   --color-text-muted: #686e68;
 
-  /* 松绿色只用于链接、焦点与关键状态 */
-  --color-accent: #356859;
+  /* 默认配色与外观设置中的色块共用色值 */
+  --palette-green: #356859;
+  --color-accent: var(--palette-green);
   --color-accent-strong: #215244;
   --color-accent-soft: rgba(53, 104, 89, 0.1);
   --color-accent-border: rgba(53, 104, 89, 0.24);
   --color-accent-contrast: #ffffff;
-  --color-primary: #356859;
+  --color-primary: var(--color-accent);
   --color-primary-hover: #285648;
   --color-primary-contrast: #ffffff;
-  --gradient-brand: #356859;
+  --gradient-brand: var(--color-accent);
 
   /* 状态色 */
+  --color-mastery-neutral: #686e68;
+  --color-mastery-neutral-soft: #f6f7f4;
+  --color-mastery-insufficient: #215244;
+  --color-mastery-insufficient-soft: rgba(53, 104, 89, 0.1);
+  --color-mastery-insufficient-border: rgba(53, 104, 89, 0.24);
   --color-success: #207448;
   --color-success-soft: rgba(47, 143, 91, 0.12);
   --color-warning: #9a6a12;
@@ -130,16 +136,22 @@
   --color-text-secondary: #c4cbc3;
   --color-text-muted: #a4ada6;
 
-  --color-accent: #8bceb6;
+  --palette-green: #8bceb6;
+  --color-accent: var(--palette-green);
   --color-accent-strong: #a9dec9;
   --color-accent-soft: rgba(139, 206, 182, 0.14);
   --color-accent-border: rgba(139, 206, 182, 0.28);
   --color-accent-contrast: #1e211f;
-  --color-primary: #8bceb6;
+  --color-primary: var(--color-accent);
   --color-primary-hover: #a9dec9;
   --color-primary-contrast: #1e211f;
-  --gradient-brand: #eef0ea;
+  --gradient-brand: var(--color-text);
 
+  --color-mastery-neutral: #a4ada6;
+  --color-mastery-neutral-soft: #262a27;
+  --color-mastery-insufficient: #a9dec9;
+  --color-mastery-insufficient-soft: rgba(139, 206, 182, 0.14);
+  --color-mastery-insufficient-border: rgba(139, 206, 182, 0.28);
   --color-success: #56c08d;
   --color-success-soft: rgba(86, 192, 141, 0.15);
   --color-warning: #e0b45c;

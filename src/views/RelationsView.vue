@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import RelationFormDialog from '@/components/relations/RelationFormDialog.vue'
 import RelationTypeDialog from '@/components/relations/RelationTypeDialog.vue'
@@ -93,13 +94,9 @@ function clearFeedback(): void {
 }
 
 function selectCourse(courseId: string): void {
+  if (!courseId) return
   clearFeedback()
   void store.selectCourse(courseId)
-}
-
-function onCourseChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
-  if (value) selectCourse(value)
 }
 
 function selectPoint(pointId: string): void {
@@ -123,10 +120,6 @@ async function openPoint(pointId: string): Promise<void> {
 function refresh(): void {
   clearFeedback()
   void store.refresh()
-}
-
-function onTypeFilterChange(event: Event): void {
-  store.setTypeFilter((event.target as HTMLSelectElement).value)
 }
 
 function openCreate(): void {
@@ -312,16 +305,17 @@ function scorePercent(score: number): number {
         </header>
 
         <div class="pane__body pane__body--points">
-          <select
-            class="select course-select"
-            :value="store.selectedCourseId ?? ''"
+          <FilterSelect
+            class="course-select filter-select--course"
+            :model-value="store.selectedCourseId ?? ''"
+            :title="store.selectedCourse?.name"
             aria-label="选择课程"
-            @change="onCourseChange"
+            @update:model-value="selectCourse"
           >
             <option v-for="course in store.courses" :key="course.id" :value="course.id">
               {{ course.name }}
             </option>
-          </select>
+          </FilterSelect>
 
           <div class="search-field">
             <AppIcon name="search" :size="15" class="search-field__icon" />
@@ -376,17 +370,18 @@ function scorePercent(score: number): number {
           <span class="count-badge">{{ store.selectedPointRelations.length }}</span>
 
           <div class="pane__head-actions">
-            <select
-              class="select type-filter"
-              :value="store.typeFilter"
+            <FilterSelect
+              class="type-filter"
+              :model-value="store.typeFilter"
+              :title="typeFilterLabel || undefined"
               aria-label="按关联类型筛选"
-              @change="onTypeFilterChange"
+              @update:model-value="store.setTypeFilter"
             >
               <option value="">全部类型</option>
               <option v-for="type in store.types" :key="type.id" :value="type.id">
                 {{ type.label }}（{{ type.usage_count }}）
               </option>
-            </select>
+            </FilterSelect>
             <button
               type="button"
               class="ghost-button pane__head-button"
@@ -685,6 +680,7 @@ function scorePercent(score: number): number {
 .pane__head-actions {
   display: flex;
   flex: 0 0 auto;
+  max-width: 100%;
   gap: 6px;
   align-items: center;
   margin-left: auto;
@@ -736,13 +732,15 @@ function scorePercent(score: number): number {
 
 .course-select {
   flex: 0 0 auto;
-  height: 32px;
-  padding: 0 8px;
-  font-size: 12px;
+  width: 100%;
+}
+
+.course-select::picker(select) {
+  min-width: min(100vw - 16px, max(224px, anchor-size(width)));
 }
 
 .type-filter {
-  width: auto;
+  width: 10em;
   max-width: 150px;
   height: 28px;
   padding: 0 6px;
@@ -757,8 +755,8 @@ function scorePercent(score: number): number {
   height: 32px;
   padding: 0 8px 0 10px;
   background: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
   transition:
     border-color var(--transition-fast),
     box-shadow var(--transition-fast);
@@ -1223,6 +1221,14 @@ function scorePercent(score: number): number {
 @container page (max-width: 620px) {
   .relations-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* 单栏时类型筛选可能紧贴窗口底部，允许长选项面板跨过触发框两侧向上展开。 */
+  .relations-layout .filter-select::picker(select) {
+    position-area: block-end span-all;
+    position-try-fallbacks: flip-block;
+    justify-self: anchor-center;
+    margin-inline: 8px;
   }
 
   .pane--suggestions {

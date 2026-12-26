@@ -4,6 +4,7 @@ pub mod credentials;
 pub mod embedding;
 pub mod hooks;
 pub mod indexer;
+pub(crate) mod materials;
 pub mod model_dir;
 pub mod profiles;
 pub mod retrieval;

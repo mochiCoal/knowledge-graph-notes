@@ -40,12 +40,12 @@ fn load_totals(conn: &Connection) -> Result<ReviewTotals, String> {
     let (active_cards, new_cards, orphaned_cards): (i64, i64, i64) = conn
         .query_row(
             "SELECT
-                (SELECT COUNT(*) FROM review_cards WHERE status = 'active'),
+                (SELECT COUNT(*) FROM review_cards rc WHERE rc.status = 'active' AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)),
                 (SELECT COUNT(*)
                  FROM review_cards rc
                  JOIN review_states rs ON rs.card_id = rc.id
-                 WHERE rc.status = 'active' AND rs.phase = 'new'),
-                (SELECT COUNT(*) FROM review_cards WHERE status = 'orphaned')",
+                 WHERE rc.status = 'active' AND rs.phase = 'new' AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)),
+                (SELECT COUNT(*) FROM review_cards rc WHERE rc.status = 'orphaned' AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id))",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -62,7 +62,13 @@ fn load_totals(conn: &Connection) -> Result<ReviewTotals, String> {
 pub fn compute_streak_days(conn: &Connection, today_key: &str) -> Result<i64, String> {
     let today = parse_day_key(today_key)?;
     let mut statement = conn
-        .prepare("SELECT DISTINCT day_key FROM review_logs WHERE day_key <= ?1")
+        .prepare(
+            "SELECT DISTINCT l.day_key
+             FROM review_logs l
+             JOIN review_cards rc ON rc.id = l.card_id
+             WHERE l.day_key <= ?1
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)",
+        )
         .map_err(|e| db_error("统计连续复习天数", e))?;
     let rows = statement
         .query_map(params![today_key], |row| row.get::<_, String>(0))
@@ -140,15 +146,17 @@ fn load_daily(
     let today_key = today.format("%Y-%m-%d").to_string();
     let mut statement = conn
         .prepare(
-            "SELECT day_key,
+            "SELECT l.day_key,
                     COUNT(*),
-                    COALESCE(SUM(CASE WHEN phase_before = 'new' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN phase_before = 'review' THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN phase_before IN ('learning', 'relearning') THEN 1 ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), 0)
-             FROM review_logs
-             WHERE day_key >= ?1 AND day_key <= ?2
-             GROUP BY day_key",
+                    COALESCE(SUM(CASE WHEN l.phase_before = 'new' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN l.phase_before = 'review' THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN l.phase_before IN ('learning', 'relearning') THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN l.rating = 1 THEN 1 ELSE 0 END), 0)
+             FROM review_logs l
+             JOIN review_cards rc ON rc.id = l.card_id
+             WHERE l.day_key >= ?1 AND l.day_key <= ?2
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)
+             GROUP BY l.day_key",
         )
         .map_err(|e| db_error("统计每日复习数据", e))?;
     let rows = statement
@@ -216,6 +224,7 @@ fn load_forecast(
              FROM review_cards rc
              JOIN review_states rs ON rs.card_id = rc.id
              WHERE rc.status = 'active'
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)
                AND rs.phase IN ('learning', 'relearning', 'review')
                AND rs.due_at IS NOT NULL",
         )
@@ -257,6 +266,7 @@ fn load_phase_counts(conn: &Connection) -> Result<ReviewPhaseCounts, String> {
              FROM review_cards rc
              JOIN review_states rs ON rs.card_id = rc.id
              WHERE rc.status = 'active'
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)
              GROUP BY rs.phase",
         )
         .map_err(|e| db_error("统计卡片阶段分布", e))?;
@@ -277,7 +287,7 @@ fn load_phase_counts(conn: &Connection) -> Result<ReviewPhaseCounts, String> {
 
     counts.orphaned = conn
         .query_row(
-            "SELECT COUNT(*) FROM review_cards WHERE status = 'orphaned'",
+            "SELECT COUNT(*) FROM review_cards rc WHERE rc.status = 'orphaned' AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = rc.note_id)",
             [],
             |row| row.get(0),
         )

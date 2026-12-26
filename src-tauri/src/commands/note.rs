@@ -7,6 +7,8 @@ use uuid::Uuid;
 
 use crate::db::{db_error, escape_like, get_connection};
 use crate::models::note::{MarkdownFile, Note, NoteSummary};
+use crate::models::notes::{HistoryPolicy, NoteVersionSource, RestoreNoteVersionResult};
+use crate::models::review::ReviewSyncSummary;
 use crate::rag::hooks;
 use crate::rag::indexer::IndexService;
 use crate::text::{count_characters, excerpt, truncate_chars};
@@ -127,7 +129,8 @@ pub(crate) fn list_summaries(
     let keyword = keyword.map(str::trim).filter(|keyword| !keyword.is_empty());
     let tag_id = tag_id.map(str::trim).filter(|tag_id| !tag_id.is_empty());
 
-    let mut clauses: Vec<String> = Vec::new();
+    let mut clauses: Vec<String> =
+        vec!["NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)".to_string()];
     let mut values: Vec<String> = Vec::new();
 
     if let Some(keyword) = keyword {
@@ -146,11 +149,7 @@ pub(crate) fn list_summaries(
         values.push(tag_id.to_string());
     }
 
-    let where_sql = if clauses.is_empty() {
-        String::new()
-    } else {
-        format!("WHERE {}", clauses.join(" AND "))
-    };
+    let where_sql = format!("WHERE {}", clauses.join(" AND "));
 
     // 标题命中的笔记排在内容命中之前
     let order_sql = if keyword.is_some() {
@@ -186,6 +185,17 @@ pub(crate) fn find_note(conn: &Connection, note_id: &str) -> Result<Option<Note>
         .map_err(|e| db_error("读取笔记", e))
 }
 
+/// 读取未入回收站的笔记；回收站中的笔记视为不存在
+pub(crate) fn find_active_note(conn: &Connection, note_id: &str) -> Result<Option<Note>, String> {
+    let sql = format!(
+        "{NOTE_SELECT} WHERE id = ?1
+         AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = notes.id)"
+    );
+    conn.query_row(&sql, [note_id], map_note)
+        .optional()
+        .map_err(|e| db_error("读取笔记", e))
+}
+
 fn load_note(conn: &Connection, note_id: &str) -> Result<Note, String> {
     find_note(conn, note_id)?
         .ok_or_else(|| "笔记不存在或已被删除，请刷新后重试".to_string())
@@ -198,6 +208,7 @@ pub(crate) fn find_latest_note_by_point(
 ) -> Result<Option<Note>, String> {
     let sql = format!(
         "{NOTE_SELECT} WHERE knowledge_point_id = ?1
+         AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = notes.id)
          ORDER BY updated_at DESC, rowid DESC
          LIMIT 1"
     );
@@ -315,13 +326,13 @@ pub fn get_note(
     resolve_point_note(&conn, &knowledge_point_id, note_id.as_deref())
 }
 
-fn resolve_point_note(
+pub(crate) fn resolve_point_note(
     conn: &Connection,
     knowledge_point_id: &str,
     note_id: Option<&str>,
 ) -> Result<Option<Note>, String> {
     if let Some(id) = note_id {
-        let note = find_note(conn, id)?
+        let note = find_active_note(conn, id)?
             .ok_or_else(|| "来源笔记已失效或已被删除，请刷新后重试".to_string())?;
         if note.knowledge_point_id != knowledge_point_id {
             return Err("笔记与知识点不匹配，请刷新后重试".into());
@@ -341,13 +352,15 @@ pub fn list_point_notes(
     point_note_titles(&conn, &knowledge_point_id)
 }
 
-fn point_note_titles(
+pub(crate) fn point_note_titles(
     conn: &Connection,
     knowledge_point_id: &str,
 ) -> Result<Vec<(String, String)>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT id, title FROM notes WHERE knowledge_point_id = ?1
+            "SELECT id, title FROM notes
+             WHERE knowledge_point_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = notes.id)
              ORDER BY updated_at DESC, rowid DESC",
         )
         .map_err(|e| db_error("读取直属笔记", e))?;
@@ -357,16 +370,37 @@ fn point_note_titles(
         .map_err(|e| db_error("读取直属笔记", e))
 }
 
+/// 保存笔记所需的入参
+pub(crate) struct SaveNotePayload {
+    pub note_id: Option<String>,
+    pub knowledge_point_id: String,
+    pub title: String,
+    pub content: String,
+}
+
+/// 历史策略对应的快照来源
+fn history_source(policy: HistoryPolicy) -> Option<NoteVersionSource> {
+    match policy {
+        HistoryPolicy::Auto => Some(NoteVersionSource::Auto),
+        HistoryPolicy::Forced(source) => Some(source),
+        HistoryPolicy::None => None,
+    }
+}
+
 /// 在调用方已开启的事务中保存笔记并同步复习卡片（不开启 / 提交事务、不触发索引钩子）。
-pub(crate) fn save_note_in_transaction(
+pub(crate) fn save_note_with_summary_in_transaction(
     conn: &Connection,
-    note_id: Option<String>,
-    knowledge_point_id: String,
-    title: String,
-    content: String,
-) -> Result<Note, String> {
-    let now_at = chrono::Utc::now();
-    let now = now_at.to_rfc3339();
+    payload: SaveNotePayload,
+    now: chrono::DateTime<chrono::Utc>,
+    history_policy: HistoryPolicy,
+) -> Result<(Note, ReviewSyncSummary), String> {
+    let SaveNotePayload {
+        note_id,
+        knowledge_point_id,
+        title,
+        content,
+    } = payload;
+    let now_text = crate::review::trash::format_utc(now);
 
     let default_title = point_title(conn, &knowledge_point_id)?;
     let mut note_title = title.trim().to_string();
@@ -377,74 +411,132 @@ pub(crate) fn save_note_in_transaction(
         return Err(format!("笔记标题不能超过 {NOTE_TITLE_MAX} 个字符"));
     }
 
-    let note = if let Some(existing_id) = note_id {
-        let affected = conn
-            .execute(
-                "UPDATE notes
-                 SET title = ?1, content = ?2, updated_at = ?3
-                 WHERE id = ?4",
-                params![note_title, content, now, existing_id],
-            )
-            .map_err(|e| db_error("保存笔记", e))?;
-
-        if affected == 0 {
-            return Err("笔记不存在或已被删除，请刷新后重试".into());
+    let existing: Option<Note> = if let Some(existing_id) = note_id.as_deref() {
+        match crate::review::trash::note_state(conn, existing_id)? {
+            crate::review::trash::NoteState::Missing => {
+                return Err("NOTE_NOT_FOUND: 笔记不存在或已被删除，请刷新后重试".into());
+            }
+            crate::review::trash::NoteState::Trashed => {
+                return Err("NOTE_TRASHED: 笔记已移入回收站，请先恢复后再保存".into());
+            }
+            crate::review::trash::NoteState::Active => find_note(conn, existing_id)?,
         }
-
-        load_note(conn, &existing_id)?
     } else {
-        // 未提供 note_id 时，优先复用该知识点已有的笔记，避免重复创建
+        // 未提供 note_id 时，优先复用该知识点已有的活跃笔记，避免重复创建
         let existing_id: Option<String> = conn
             .query_row(
                 "SELECT id FROM notes
                  WHERE knowledge_point_id = ?1
-                 ORDER BY updated_at DESC
+                   AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = notes.id)
+                 ORDER BY updated_at DESC, rowid DESC
                  LIMIT 1",
                 [&knowledge_point_id],
                 |row| row.get(0),
             )
             .optional()
             .map_err(|e| db_error("读取笔记", e))?;
-
-        if let Some(id) = existing_id {
-            conn.execute(
-                "UPDATE notes SET title = ?1, content = ?2, updated_at = ?3 WHERE id = ?4",
-                params![note_title, content, now, id],
-            )
-            .map_err(|e| db_error("保存笔记", e))?;
-            load_note(conn, &id)?
-        } else {
-            let note = Note {
-                id: Uuid::new_v4().to_string(),
-                knowledge_point_id,
-                title: note_title,
-                content,
-                created_at: now.clone(),
-                updated_at: now,
-            };
-
-            conn.execute(
-                "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    note.id,
-                    note.knowledge_point_id,
-                    note.title,
-                    note.content,
-                    note.created_at,
-                    note.updated_at
-                ],
-            )
-            .map_err(|e| db_error("创建笔记", e))?;
-            note
+        match existing_id {
+            Some(id) => find_note(conn, &id)?,
+            None => None,
         }
     };
 
-    crate::review::sync::sync_note_cards(conn, &note.id, &note.content, now_at)?;
+    if let Some(old_note) = &existing {
+        if let Some(source) = history_source(history_policy) {
+            crate::review::history::write_snapshot(
+                conn,
+                &old_note.id,
+                &old_note.title,
+                &old_note.content,
+                source,
+                None,
+                now,
+            )?;
+        }
+    }
 
-    Ok(note)
+    let note = if let Some(old_note) = existing {
+        conn.execute(
+            "UPDATE notes
+             SET title = ?1, content = ?2, updated_at = ?3
+             WHERE id = ?4",
+            params![note_title, content, now_text, old_note.id],
+        )
+        .map_err(|e| db_error("保存笔记", e))?;
+        load_note(conn, &old_note.id)?
+    } else {
+        let note = Note {
+            id: Uuid::new_v4().to_string(),
+            knowledge_point_id,
+            title: note_title,
+            content,
+            created_at: now_text.clone(),
+            updated_at: now_text,
+        };
+        conn.execute(
+            "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                note.id,
+                note.knowledge_point_id,
+                note.title,
+                note.content,
+                note.created_at,
+                note.updated_at
+            ],
+        )
+        .map_err(|e| db_error("创建笔记", e))?;
+        note
+    };
+
+    let sync = crate::review::sync::sync_note_cards(conn, &note.id, &note.content, now)?;
+    Ok((note, sync))
 }
 
+pub(crate) fn save_note_in_transaction_with_history(
+    conn: &Connection,
+    note_id: Option<String>,
+    knowledge_point_id: String,
+    title: String,
+    content: String,
+    now: chrono::DateTime<chrono::Utc>,
+    history_policy: HistoryPolicy,
+) -> Result<(Note, ReviewSyncSummary), String> {
+    save_note_with_summary_in_transaction(
+        conn,
+        SaveNotePayload {
+            note_id,
+            knowledge_point_id,
+            title,
+            content,
+        },
+        now,
+        history_policy,
+    )
+}
+
+pub(crate) fn save_note_with_history_and_hooks(
+    conn: &Connection,
+    payload: SaveNotePayload,
+    now: chrono::DateTime<chrono::Utc>,
+    history_policy: HistoryPolicy,
+    service: Option<&IndexService>,
+) -> Result<(Note, ReviewSyncSummary), String> {
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始保存笔记事务", e))?;
+    let result = save_note_with_summary_in_transaction(&transaction, payload, now, history_policy)?;
+    transaction
+        .commit()
+        .map_err(|e| db_error("提交保存笔记事务", e))?;
+
+    if let Err(error) = hooks::on_note_saved(conn, &result.0.id, service) {
+        eprintln!("索引钩子（保存笔记）失败：{error}");
+    }
+
+    Ok(result)
+}
+
+#[cfg(test)]
 pub(crate) fn save_note_with_hooks(
     conn: &Connection,
     note_id: Option<String>,
@@ -453,27 +545,32 @@ pub(crate) fn save_note_with_hooks(
     content: String,
     service: Option<&IndexService>,
 ) -> Result<Note, String> {
-    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
-        .map_err(|e| db_error("开始保存笔记事务", e))?;
-    let note = save_note_in_transaction(
-        &transaction,
-        note_id,
-        knowledge_point_id,
-        title,
-        content,
+    let (note, _) = save_note_with_history_and_hooks(
+        conn,
+        SaveNotePayload {
+            note_id,
+            knowledge_point_id,
+            title,
+            content,
+        },
+        chrono::Utc::now(),
+        HistoryPolicy::Auto,
+        service,
     )?;
-    transaction
-        .commit()
-        .map_err(|e| db_error("提交保存笔记事务", e))?;
-
-    if let Err(error) = hooks::on_note_saved(conn, &note.id, service) {
-        eprintln!("索引钩子（保存笔记）失败：{error}");
-    }
-
     Ok(note)
 }
 
-/// 保存笔记：note_id 为空时新建（若该知识点已有笔记则复用最近一条）
+pub(crate) fn history_policy_for_save_reason(
+    save_reason: Option<&str>,
+) -> Result<HistoryPolicy, String> {
+    match save_reason {
+        None | Some("auto") => Ok(HistoryPolicy::Auto),
+        Some("import") => Ok(HistoryPolicy::Forced(NoteVersionSource::ImportOverwrite)),
+        Some(_) => Err("NOTE_SAVE_REASON_INVALID: saveReason 仅支持 auto 或 import".into()),
+    }
+}
+
+/// 保存笔记：note_id 为空时新建（若该知识点已有活跃笔记则复用最近一条）
 #[tauri::command]
 pub fn save_note(
     app: AppHandle,
@@ -481,19 +578,52 @@ pub fn save_note(
     knowledge_point_id: String,
     title: String,
     content: String,
+    save_reason: Option<String>,
 ) -> Result<Note, String> {
     let conn = get_connection(&app)?;
     let service = app
         .try_state::<IndexService>()
         .map(|state| state.inner().clone());
-    save_note_with_hooks(
+    let history_policy = history_policy_for_save_reason(save_reason.as_deref())?;
+    let (note, _) = save_note_with_history_and_hooks(
         &conn,
-        note_id,
-        knowledge_point_id,
-        title,
-        content,
+        SaveNotePayload {
+            note_id,
+            knowledge_point_id,
+            title,
+            content,
+        },
+        chrono::Utc::now(),
+        history_policy,
         service.as_ref(),
+    )?;
+    Ok(note)
+}
+
+/// 在事务内将笔记移入回收站；返回是否新移入（已入回收站幂等返回 false）
+pub(crate) fn trash_note_at_in_transaction(
+    conn: &Connection,
+    note_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<bool, String> {
+    match crate::review::trash::note_state(conn, note_id)? {
+        crate::review::trash::NoteState::Missing => {
+            return Err("NOTE_NOT_FOUND: 笔记不存在或已被删除".into());
+        }
+        crate::review::trash::NoteState::Trashed => return Ok(false),
+        crate::review::trash::NoteState::Active => {}
+    }
+    let retention_days = crate::review::trash::select_retention_days(conn)?;
+    let deleted_at = crate::review::trash::format_utc(now);
+    let expire_at = crate::review::trash::format_utc(
+        crate::review::trash::compute_expire_at(now, retention_days),
+    );
+    conn.execute(
+        "INSERT INTO note_trash (note_id, deleted_at, expire_at) VALUES (?1, ?2, ?3)",
+        params![note_id, deleted_at, expire_at],
     )
+    .map_err(|e| db_error("移入回收站", e))?;
+    Ok(true)
 }
 
 pub(crate) fn delete_note_with_hooks(
@@ -501,15 +631,30 @@ pub(crate) fn delete_note_with_hooks(
     note_id: &str,
     service: Option<&IndexService>,
 ) -> Result<(), String> {
-    conn.execute("DELETE FROM notes WHERE id = ?1", [note_id])
-        .map_err(|e| db_error("删除笔记", e))?;
-    if let Err(error) = hooks::on_note_deleted(conn, note_id, service) {
+    delete_note_at_with_hooks(conn, note_id, chrono::Utc::now(), service)
+}
+
+pub(crate) fn delete_note_at_with_hooks(
+    conn: &Connection,
+    note_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    service: Option<&IndexService>,
+) -> Result<(), String> {
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始移入回收站事务", e))?;
+    let newly_trashed = trash_note_at_in_transaction(&transaction, note_id, now)?;
+    transaction
+        .commit()
+        .map_err(|e| db_error("提交移入回收站事务", e))?;
+    if newly_trashed
+        && let Err(error) = hooks::on_note_deleted(conn, note_id, service)
+    {
         eprintln!("索引钩子（删除笔记）失败：{error}");
     }
     Ok(())
 }
 
-/// 删除笔记
+/// 删除笔记（移入回收站）
 #[tauri::command]
 pub fn delete_note(app: AppHandle, note_id: String) -> Result<(), String> {
     let conn = get_connection(&app)?;
@@ -517,6 +662,114 @@ pub fn delete_note(app: AppHandle, note_id: String) -> Result<(), String> {
         .try_state::<IndexService>()
         .map(|state| state.inner().clone());
     delete_note_with_hooks(&conn, &note_id, service.as_ref())
+}
+
+/// 从回收站恢复笔记（不重新同步卡片）
+pub(crate) fn restore_note_with_hooks(
+    conn: &Connection,
+    note_id: &str,
+    service: Option<&IndexService>,
+) -> Result<Note, String> {
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始恢复笔记事务", e))?;
+    let trashed: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM note_trash WHERE note_id = ?1)",
+            [note_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("检查回收站条目", e))?;
+    if !trashed {
+        return Err("TRASH_ITEM_NOT_FOUND: 回收站条目不存在或已被清理".into());
+    }
+    transaction
+        .execute("DELETE FROM note_trash WHERE note_id = ?1", [note_id])
+        .map_err(|e| db_error("恢复回收站笔记", e))?;
+    let note = load_note(&transaction, note_id)?;
+    transaction
+        .commit()
+        .map_err(|e| db_error("提交恢复笔记事务", e))?;
+    if let Err(error) = hooks::on_note_saved(conn, note_id, service) {
+        eprintln!("索引钩子（恢复笔记）失败：{error}");
+    }
+    Ok(note)
+}
+
+/// 彻底删除回收站中的笔记（物理删除并级联清理）
+pub(crate) fn purge_note_with_hooks(
+    conn: &Connection,
+    note_id: &str,
+    service: Option<&IndexService>,
+) -> Result<(), String> {
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始彻底删除事务", e))?;
+    let trashed: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM note_trash WHERE note_id = ?1)",
+            [note_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("检查回收站条目", e))?;
+    if !trashed {
+        return Err("TRASH_ITEM_NOT_FOUND: 回收站条目不存在或已被清理".into());
+    }
+    transaction
+        .execute("DELETE FROM notes WHERE id = ?1", [note_id])
+        .map_err(|e| db_error("彻底删除笔记", e))?;
+    transaction
+        .commit()
+        .map_err(|e| db_error("提交彻底删除事务", e))?;
+    if let Err(error) = hooks::on_note_deleted(conn, note_id, service) {
+        eprintln!("索引钩子（彻底删除笔记）失败：{error}");
+    }
+    Ok(())
+}
+
+/// 恢复指定笔记版本：先写 `pre_restore` 快照，再走保存核心同步卡片
+pub(crate) fn restore_note_version_with_hooks(
+    conn: &Connection,
+    note_id: &str,
+    version_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+    service: Option<&IndexService>,
+) -> Result<RestoreNoteVersionResult, String> {
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始恢复版本事务", e))?;
+    crate::review::trash::ensure_note_active(&transaction, note_id)?;
+    let detail = crate::review::history::get_version(&transaction, version_id)?;
+    if detail.note_id != note_id {
+        return Err("NOTE_VERSION_NOT_FOUND: 历史版本不存在或不属于当前笔记".into());
+    }
+    let current = load_note(&transaction, note_id)?;
+    let pre_restore_version_id = crate::review::history::write_snapshot(
+        &transaction,
+        note_id,
+        &current.title,
+        &current.content,
+        NoteVersionSource::PreRestore,
+        None,
+        now,
+    )?;
+    let (note, sync) = save_note_in_transaction_with_history(
+        &transaction,
+        Some(note_id.to_string()),
+        current.knowledge_point_id.clone(),
+        detail.title,
+        detail.content,
+        now,
+        HistoryPolicy::None,
+    )?;
+    transaction
+        .commit()
+        .map_err(|e| db_error("提交恢复版本事务", e))?;
+    if let Err(error) = hooks::on_note_saved(conn, &note.id, service) {
+        eprintln!("索引钩子（恢复版本）失败：{error}");
+    }
+    Ok(RestoreNoteVersionResult {
+        note,
+        sync,
+        pre_restore_version_id,
+    })
 }
 
 /// 查询全部笔记（笔记库列表，按更新时间倒序，可按标签筛选）
@@ -537,6 +790,18 @@ pub fn search_notes(
     list_summaries(&conn, Some(&keyword), tag_id.as_deref())
 }
 
+pub(crate) fn ensure_note_exportable(conn: &Connection, note_id: &str) -> Result<(), String> {
+    match crate::review::trash::note_state(conn, note_id)? {
+        crate::review::trash::NoteState::Missing => {
+            Err("NOTE_NOT_FOUND: 笔记不存在或已被删除".into())
+        }
+        crate::review::trash::NoteState::Trashed => {
+            Err("NOTE_TRASHED: 笔记已移入回收站，请恢复后再导出".into())
+        }
+        crate::review::trash::NoteState::Active => Ok(()),
+    }
+}
+
 /// 把笔记导出为 Markdown 文件，返回实际写入的路径
 #[tauri::command]
 pub fn export_note_markdown(
@@ -545,6 +810,7 @@ pub fn export_note_markdown(
     file_path: String,
 ) -> Result<String, String> {
     let conn = get_connection(&app)?;
+    ensure_note_exportable(&conn, &note_id)?;
     let note = load_note(&conn, &note_id)?;
     let path = ensure_markdown_extension(PathBuf::from(&file_path));
 
@@ -1169,28 +1435,50 @@ mod tests {
 
         delete_note_with_hooks(&conn, &note_one.id, None).expect("删除笔记失败");
 
-        assert_eq!(count(&conn, "review_cards"), 1);
-        assert_eq!(count(&conn, "review_states"), 1);
-        assert_eq!(count(&conn, "review_logs"), 0);
+        assert_eq!(count(&conn, "notes"), 2, "软删除不物理删除笔记");
+        assert_eq!(count(&conn, "note_trash"), 1, "应写入回收站标记");
+        assert_eq!(count(&conn, "review_cards"), 2, "软删除保留卡片");
+        assert_eq!(count(&conn, "review_states"), 2, "软删除保留复习状态");
+        assert_eq!(count(&conn, "review_logs"), 1, "软删除保留复习日志");
+        let trashed: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM note_trash WHERE note_id = ?1",
+                [&note_one.id],
+                |row| row.get(0),
+            )
+            .expect("读取回收站标记失败");
+        assert_eq!(trashed, 1);
         let remaining_card: String = conn
-            .query_row("SELECT id FROM review_cards", [], |row| row.get(0))
+            .query_row(
+                "SELECT id FROM review_cards WHERE note_id = 'n2'",
+                [],
+                |row| row.get(0),
+            )
             .expect("读取剩余卡片失败");
         assert_eq!(remaining_card, card_two);
         let remaining_state: String = conn
-            .query_row("SELECT card_id FROM review_states", [], |row| row.get(0))
+            .query_row(
+                "SELECT card_id FROM review_states WHERE card_id = ?1",
+                [&card_two],
+                |row| row.get(0),
+            )
             .expect("读取剩余状态失败");
         assert_eq!(remaining_state, card_two);
-        let deleted_cards: i64 = conn
+        let kept_card: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM review_cards WHERE id = ?1",
                 [&card_one],
                 |row| row.get(0),
             )
-            .expect("统计已删卡片失败");
-        assert_eq!(deleted_cards, 0);
+            .expect("统计保留卡片失败");
+        assert_eq!(kept_card, 1);
         let note_two_exists: i64 = conn
             .query_row("SELECT COUNT(*) FROM notes WHERE id = 'n2'", [], |row| row.get(0))
             .expect("统计笔记二失败");
         assert_eq!(note_two_exists, 1);
+
+        // 重复删除幂等成功
+        delete_note_with_hooks(&conn, &note_one.id, None).expect("重复删除应幂等成功");
+        assert_eq!(count(&conn, "note_trash"), 1);
     }
 }

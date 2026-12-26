@@ -24,7 +24,7 @@ let unlistenClose: (() => void) | null = null
 let disposed = false
 
 watch(
-  () => themeStore.resolvedTheme,
+  [() => themeStore.resolvedTheme, () => themeStore.palette],
   () => {
     if (!appWindow) return
     const color = getComputedStyle(document.documentElement)
@@ -33,7 +33,7 @@ watch(
     if (!color) return
     void appWindow.setBackgroundColor(color).catch(() => {})
   },
-  { immediate: true },
+  { immediate: true, flush: 'post' },
 )
 
 async function syncMaximized(): Promise<void> {
@@ -154,6 +154,11 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
           <RouterLink to="/note-library" role="menuitem" @click="closeMenu">
             <AppIcon name="library" :size="15" />
             笔记库
+          </RouterLink>
+          <div class="title-bar__dropdown-divider" role="separator"></div>
+          <RouterLink to="/trash" role="menuitem" @click="closeMenu">
+            <AppIcon name="trash" :size="15" />
+            回收站
           </RouterLink>
         </div>
       </div>
@@ -345,7 +350,7 @@ const maximizeLabel = computed(() => (isMaximized.value ? '还原' : '最大化'
   left: 0;
   width: 196px;
   padding: 4px;
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);

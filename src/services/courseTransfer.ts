@@ -5,7 +5,7 @@ import type { CourseExportResult, CourseImportResult } from '@/types'
 
 /** 课程包文件过滤器，导入 / 导出共用 */
 const COURSE_PACKAGE_FILTER = {
-  name: '课程包',
+  name: '仅结构及笔记（不含资料原件）',
   extensions: ['json'],
 }
 
@@ -24,15 +24,15 @@ function fileTimestamp(date = new Date()): string {
  * 文件位置由系统保存 / 打开对话框选择，真正的读写与数据校验全部在 Rust 端完成。
  */
 
-/** 导出课程及其下全部内容为单个 JSON 课程包；用户取消时返回 null */
+/** 导出课程及其下全部内容为完整课程包或仅结构 JSON；用户取消时返回 null */
 export async function exportCoursePackage(course: {
   id: string
   name: string
 }): Promise<CourseExportResult | null> {
   const destination = await save({
     title: '导出课程包',
-    defaultPath: `${toFileName(course.name)}-课程包-${fileTimestamp()}.json`,
-    filters: [COURSE_PACKAGE_FILTER],
+    defaultPath: `${toFileName(course.name)}-课程包-${fileTimestamp()}.kgn`,
+    filters: [{ name: '完整课程包（含原件）', extensions: ['kgn'] }, COURSE_PACKAGE_FILTER],
   })
 
   if (!destination) return null
@@ -49,7 +49,7 @@ export async function importCoursePackage(): Promise<CourseImportResult | null> 
     title: '选择要导入的课程包',
     multiple: false,
     directory: false,
-    filters: [COURSE_PACKAGE_FILTER],
+    filters: [{ name: '完整课程包（含原件）', extensions: ['kgn'] }, COURSE_PACKAGE_FILTER],
   })
 
   if (typeof selected !== 'string') return null

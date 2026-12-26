@@ -58,11 +58,11 @@ const deleteMessage = computed(() => {
   }
 
   const body = extras.length
-    ? `其下的 ${extras.join('、')}以及相关知识点关联会一并删除，`
-    : '相关知识点关联会一并删除，'
+    ? `其下的 ${extras.join('、')}以及相关知识点关联会一并移入回收站，`
+    : '相关知识点关联会一并移入回收站，'
 
   return buildKnowledgePointDeleteConfirmDescription(
-    `确定删除「${node.title}」吗？${body}且无法恢复。`,
+    `确定删除「${node.title}」吗？${body}可在保留期限内恢复。`,
     deleteReviewCardCount.value,
   )
 })
@@ -182,8 +182,8 @@ async function confirmDelete(): Promise<void> {
     actionError.value = null
     notice.value =
       result.deleted_points > 1
-        ? `已删除「${target.title}」及其下 ${result.deleted_points - 1} 个后代知识点`
-        : `已删除「${target.title}」`
+        ? `已将「${target.title}」及其下 ${result.deleted_points - 1} 个后代知识点移入回收站，可在保留期限内恢复`
+        : `已将「${target.title}」移入回收站，可在保留期限内恢复`
   } catch (error) {
     actionError.value = errorText(error)
   } finally {
@@ -280,6 +280,13 @@ function openNote(pointId: string, noteId?: string): void {
 
 function openRelations(pointId: string): void {
   void router.push({ name: 'relations', query: { point: pointId } })
+}
+
+function openMaterial(materialId: string, locator?: string): void {
+  void router.push({
+    name: 'materials',
+    query: { material: materialId, ...(locator ? { locator } : {}) },
+  })
 }
 </script>
 
@@ -440,6 +447,7 @@ function openRelations(pointId: string): void {
           @add-child="addChildToSelected"
           @open-note="openNote"
           @open-relations="openRelations"
+          @open-material="openMaterial"
           @indent="indentPoint"
           @outdent="outdentPoint"
           @move-course="moveCourse"

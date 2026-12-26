@@ -766,19 +766,19 @@ describe('删除确认文案拼装', () => {
     expect(buildNoteDeleteReviewWarning(null)).toBeNull()
     expect(buildNoteDeleteReviewWarning({ active_count: 0, orphaned_count: 0 })).toBeNull()
     expect(buildNoteDeleteReviewWarning({ active_count: 2, orphaned_count: 0 })).toBe(
-      '该笔记的 2 张复习卡及学习进度也会被删除，且无法恢复。',
+      '该笔记的 2 张复习卡及学习进度会随笔记保留，恢复后可继续复习。',
     )
     expect(buildNoteDeleteReviewWarning({ active_count: 2, orphaned_count: 3 })).toBe(
-      '该笔记的 5 张复习卡及学习进度也会被删除，且无法恢复。',
+      '该笔记的 5 张复习卡及学习进度会随笔记保留，恢复后可继续复习。',
     )
 
     const summary = { active_count: 2, orphaned_count: 0 }
     expect(buildDeleteNoteConfirmDescription('确定删除该笔记吗？', summary)).toBe(
-      '确定删除该笔记吗？\n该笔记的 2 张复习卡及学习进度也会被删除，且无法恢复。',
+      '确定删除该笔记吗？\n该笔记的 2 张复习卡及学习进度会随笔记保留，恢复后可继续复习。',
     )
     expect(buildDeleteNoteConfirmDescription('确定删除该笔记吗？', null)).toBe('确定删除该笔记吗？')
     expect(buildDeleteNoteConfirmDescription('', summary)).toBe(
-      '该笔记的 2 张复习卡及学习进度也会被删除，且无法恢复。',
+      '该笔记的 2 张复习卡及学习进度会随笔记保留，恢复后可继续复习。',
     )
   })
 })
@@ -1338,20 +1338,20 @@ describe('课程与知识点删除确认文案', () => {
 
   it('按卡片总数生成课程/知识点进度提示并拼接原文案', () => {
     expect(buildCourseDeleteReviewWarning(4)).toBe(
-      '该课程下的 4 张复习卡及学习进度也会一并删除，且无法恢复。',
+      '该课程下的 4 张复习卡及学习进度会随快照保留，恢复后可继续复习。',
     )
     expect(buildCourseDeleteReviewWarning(2.9)).toBe(
-      '该课程下的 2 张复习卡及学习进度也会一并删除，且无法恢复。',
+      '该课程下的 2 张复习卡及学习进度会随快照保留，恢复后可继续复习。',
     )
     expect(buildKnowledgePointDeleteReviewWarning(7)).toBe(
-      '该知识点及其子知识点下的 7 张复习卡及学习进度也会一并删除，且无法恢复。',
+      '该知识点及其子知识点下的 7 张复习卡及学习进度会随快照保留，恢复后可继续复习。',
     )
 
     expect(buildCourseDeleteConfirmDescription('确定删除课程吗？', 4)).toBe(
-      '确定删除课程吗？\n该课程下的 4 张复习卡及学习进度也会一并删除，且无法恢复。',
+      '确定删除课程吗？\n该课程下的 4 张复习卡及学习进度会随快照保留，恢复后可继续复习。',
     )
     expect(buildKnowledgePointDeleteConfirmDescription('确定删除知识点吗？', 7)).toBe(
-      '确定删除知识点吗？\n该知识点及其子知识点下的 7 张复习卡及学习进度也会一并删除，且无法恢复。',
+      '确定删除知识点吗？\n该知识点及其子知识点下的 7 张复习卡及学习进度会随快照保留，恢复后可继续复习。',
     )
     expect(appendReviewDeleteWarning('', '警告')).toBe('警告')
     expect(appendReviewDeleteWarning('原文', null)).toBe('原文')

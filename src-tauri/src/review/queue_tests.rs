@@ -4,11 +4,15 @@ use rusqlite::{Connection, params};
 use crate::db::run_migrations;
 use crate::models::review::ReviewSettingsRow;
 use crate::review::queue::{
-    clamp_queue_limit, get_review_queue, load_review_settings_row, next_due_at,
-    today_review_counts,
+    clamp_queue_limit, get_review_queue, get_review_queue_scoped, load_review_settings_row,
+    next_due_at, today_review_counts,
 };
 use crate::review::scheduler::TimeZoneSpec;
 use crate::review::stats::get_review_overview;
+use crate::test_support::{
+    FIXTURE_CARD_A_DUE, FIXTURE_CARD_B_NEW, FIXTURE_CARD_OS_NEW, FIXTURE_KP_ARRAY,
+    FIXTURE_KP_LINEAR, FIXTURE_KP_LINKED, fixture_now, fixture_timezone, seed_standard_fixture,
+};
 
 fn fixed_tz() -> TimeZoneSpec {
     TimeZoneSpec::Fixed(FixedOffset::east_opt(8 * 3600).expect("构造时区失败"))
@@ -1089,4 +1093,349 @@ fn queue_queries_use_expected_indexes() {
         "到期队列应使用 idx_review_states_phase_due：{:?}",
         due_details
     );
+}
+
+fn fixture_conn() -> Connection {
+    let conn = Connection::open_in_memory().expect("打开内存数据库失败");
+    seed_standard_fixture(&conn).expect("写入标准夹具失败");
+    conn
+}
+
+#[test]
+fn scoped_queue_filters_points_and_preserves_global_queue() {
+    let conn = fixture_conn();
+    let now = fixture_now();
+    let tz = fixture_timezone();
+    let settings = load_review_settings_row(&conn).expect("读取设置失败");
+
+    let global =
+        get_review_queue_scoped(&conn, &settings, Some(50), None, false, now, tz)
+            .expect("全局队列失败");
+    let global_ids: Vec<&str> = global.items.iter().map(|item| item.card_id.as_str()).collect();
+    assert_eq!(
+        global_ids,
+        vec![FIXTURE_CARD_A_DUE, FIXTURE_CARD_OS_NEW, FIXTURE_CARD_B_NEW]
+    );
+    assert_eq!(global.counts.due_learning, 0);
+    assert_eq!(global.counts.due_review, 1);
+    assert_eq!(global.counts.new_available, 2);
+    assert!(global.scope.is_none());
+    assert_eq!(
+        global.next_due_at.as_deref(),
+        Some("2026-12-28T02:00:00Z")
+    );
+    let legacy = get_review_queue(&conn, &settings, Some(50), now, tz).expect("旧队列失败");
+    assert_eq!(legacy, global);
+    let global_json = serde_json::to_value(&global).expect("序列化全局队列失败");
+    assert!(global_json["scope"].is_null());
+
+    let linked = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINKED),
+        false,
+        now,
+        tz,
+    )
+    .expect("直属链表队列失败");
+    let linked_ids: Vec<&str> = linked.items.iter().map(|item| item.card_id.as_str()).collect();
+    assert_eq!(linked_ids, vec![FIXTURE_CARD_A_DUE, FIXTURE_CARD_B_NEW]);
+    assert_eq!(linked.counts.due_learning, 0);
+    assert_eq!(linked.counts.due_review, 1);
+    assert_eq!(linked.counts.new_available, 1);
+    let scope = linked.scope.as_ref().expect("缺少作用域回显");
+    assert_eq!(scope.knowledge_point_id, FIXTURE_KP_LINKED);
+    assert!(!scope.include_descendants);
+    let scoped_json = serde_json::to_value(scope).expect("序列化作用域失败");
+    assert_eq!(
+        scoped_json,
+        serde_json::json!({
+            "knowledge_point_id": FIXTURE_KP_LINKED,
+            "include_descendants": false
+        })
+    );
+    assert_eq!(
+        linked.next_due_at.as_deref(),
+        Some("2026-12-28T02:00:00Z")
+    );
+
+    let array = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_ARRAY),
+        false,
+        now,
+        tz,
+    )
+    .expect("直属数组队列失败");
+    assert!(array.items.is_empty());
+    assert_eq!(array.counts.due_review, 0);
+    assert_eq!(array.counts.new_available, 0);
+    assert_eq!(array.next_due_at, None);
+
+    let linear_direct = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINEAR),
+        false,
+        now,
+        tz,
+    )
+    .expect("直属线性表队列失败");
+    assert!(linear_direct.items.is_empty());
+    assert_eq!(linear_direct.counts.new_available, 0);
+    assert_eq!(linear_direct.next_due_at, None);
+
+    let linear_subtree = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINEAR),
+        true,
+        now,
+        tz,
+    )
+    .expect("子树线性表队列失败");
+    let subtree_ids: Vec<&str> = linear_subtree
+        .items
+        .iter()
+        .map(|item| item.card_id.as_str())
+        .collect();
+    assert_eq!(subtree_ids, vec![FIXTURE_CARD_A_DUE, FIXTURE_CARD_B_NEW]);
+    assert_eq!(linear_subtree.counts.due_review, 1);
+    assert_eq!(linear_subtree.counts.new_available, 1);
+    assert_eq!(
+        linear_subtree.next_due_at.as_deref(),
+        Some("2026-12-28T02:00:00Z")
+    );
+    assert!(linear_subtree.scope.as_ref().expect("缺少子树作用域").include_descendants);
+
+    let linked_subtree = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINKED),
+        true,
+        now,
+        tz,
+    )
+    .expect("子树链表队列失败");
+    let s = linked_subtree.scope.as_ref().expect("缺少子树作用域");
+    assert_eq!(s.knowledge_point_id, FIXTURE_KP_LINKED);
+    assert!(s.include_descendants);
+    assert_eq!(linked_subtree.items, linked.items);
+    assert_eq!(linked_subtree.counts, linked.counts);
+    assert_eq!(linked_subtree.next_due_at, linked.next_due_at);
+}
+
+#[test]
+fn scoped_queue_shares_global_daily_quota_and_counts() {
+    let conn = fixture_conn();
+    let now = fixture_now();
+    let tz = fixture_timezone();
+    let base = load_review_settings_row(&conn).expect("读取设置失败");
+    let settings = ReviewSettingsRow {
+        daily_new_limit: 1,
+        daily_review_limit: 1,
+        ..base
+    };
+    let day_key = "2026-12-21";
+
+    insert_log(
+        &conn,
+        "fx-log-today-review",
+        FIXTURE_CARD_A_DUE,
+        "req-today-review",
+        3,
+        "review",
+        now - Duration::minutes(5),
+        day_key,
+    );
+
+    // 全局已完成 1 次复习，复习额度耗尽：链表作用域内到期卡被额度截断
+    let linked_review_full = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINKED),
+        false,
+        now,
+        tz,
+    )
+    .expect("复习额度耗尽队列失败");
+    assert_eq!(linked_review_full.counts.due_review, 0);
+    assert_eq!(linked_review_full.counts.new_available, 1);
+    let ids: Vec<&str> = linked_review_full
+        .items
+        .iter()
+        .map(|item| item.card_id.as_str())
+        .collect();
+    assert_eq!(ids, vec![FIXTURE_CARD_B_NEW]);
+
+    // 再完成 1 张新卡，全局新额度也耗尽
+    insert_log(
+        &conn,
+        "fx-log-today-new",
+        FIXTURE_CARD_OS_NEW,
+        "req-today-new",
+        3,
+        "new",
+        now - Duration::minutes(4),
+        day_key,
+    );
+    let linked_empty = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINKED),
+        false,
+        now,
+        tz,
+    )
+    .expect("额度全部耗尽队列失败");
+    assert!(linked_empty.items.is_empty());
+    assert_eq!(linked_empty.counts.due_review, 0);
+    assert_eq!(linked_empty.counts.new_available, 0);
+    assert_eq!(
+        linked_empty.next_due_at.as_deref(),
+        Some("2026-12-28T02:00:00Z"),
+        "额度耗尽不影响下次到期时间"
+    );
+
+    let global_empty =
+        get_review_queue(&conn, &settings, Some(50), now, tz).expect("全局队列失败");
+    assert!(global_empty.items.is_empty());
+    assert_eq!(global_empty.counts.due_review, 0);
+    assert_eq!(global_empty.counts.new_available, 0);
+
+    // 作用域外卡片日志同样计入全局今日额度
+    let scope_before = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_ARRAY),
+        false,
+        now,
+        tz,
+    )
+    .expect("数组作用域队列失败");
+    assert!(scope_before.items.is_empty());
+    assert_eq!(scope_before.counts.due_review, 0);
+    assert_eq!(scope_before.counts.new_available, 0);
+}
+
+#[test]
+fn scoped_queue_parent_own_cards_merge_without_duplicates_and_scope_limit() {
+    let conn = fixture_conn();
+    let now = fixture_now();
+    let tz = fixture_timezone();
+    let settings = load_review_settings_row(&conn).expect("读取设置失败");
+
+    conn.execute(
+        "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+         VALUES ('fx-note-linear', ?1, '线性表笔记', '', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+        params![FIXTURE_KP_LINEAR],
+    )
+    .expect("插入父节点笔记失败");
+    conn.execute(
+        "INSERT INTO review_cards
+            (id, note_id, kind, cloze_index, block_index, heading_path,
+             front_md, back_md, content_hash, front_hash, status, orphaned_at,
+             created_at, updated_at)
+         VALUES ('fx-card-linear-new', 'fx-note-linear', 'basic', 0, 0, '',
+                 '父节点新卡', '答案', 'ch-linear', 'fh-linear', 'active', NULL,
+                 '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z')",
+        [],
+    )
+    .expect("插入父节点卡片失败");
+    conn.execute(
+        "INSERT INTO review_states
+            (card_id, phase, due_at, last_reviewed_at, stability, stability_fast,
+             difficulty, interval_days, reps, lapses, model_version, updated_at)
+         VALUES ('fx-card-linear-new', 'new', NULL, NULL, NULL, NULL, NULL, 0.0, 0, 0,
+                 'fsrs-7', '2026-12-02T00:00:00Z')",
+        [],
+    )
+    .expect("插入父节点卡片状态失败");
+
+    let direct = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINEAR),
+        false,
+        now,
+        tz,
+    )
+    .expect("直属线性表队列失败");
+    let direct_ids: Vec<&str> = direct.items.iter().map(|item| item.card_id.as_str()).collect();
+    assert_eq!(direct_ids, vec!["fx-card-linear-new"]);
+    assert_eq!(direct.counts.new_available, 1);
+
+    let subtree = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(50),
+        Some(FIXTURE_KP_LINEAR),
+        true,
+        now,
+        tz,
+    )
+    .expect("子树线性表队列失败");
+    let subtree_ids: Vec<&str> = subtree.items.iter().map(|item| item.card_id.as_str()).collect();
+    assert_eq!(
+        subtree_ids,
+        vec![FIXTURE_CARD_A_DUE, "fx-card-linear-new", FIXTURE_CARD_B_NEW]
+    );
+    assert_eq!(subtree.counts.new_available, 2);
+
+    let limited = get_review_queue_scoped(
+        &conn,
+        &settings,
+        Some(2),
+        Some(FIXTURE_KP_LINEAR),
+        true,
+        now,
+        tz,
+    )
+    .expect("限额子树队列失败");
+    assert_eq!(limited.items.len(), 2);
+    assert_eq!(limited.items[0].card_id, FIXTURE_CARD_A_DUE);
+    assert_eq!(limited.items[1].card_id, "fx-card-linear-new");
+    assert_eq!(limited.counts.new_available, 2);
+}
+
+#[test]
+fn scoped_queue_rejects_invalid_or_missing_scope() {
+    let conn = fixture_conn();
+    let now = fixture_now();
+    let tz = fixture_timezone();
+    let settings = load_review_settings_row(&conn).expect("读取设置失败");
+
+    let invalid_combo =
+        get_review_queue_scoped(&conn, &settings, None, None, true, now, tz)
+            .expect_err("未指定知识点却包含子树应失败");
+    assert_eq!(
+        invalid_combo,
+        "REVIEW_SCOPE_INVALID: 未指定知识点时不能包含子知识点"
+    );
+
+    let blank = get_review_queue_scoped(&conn, &settings, None, Some("   "), false, now, tz)
+        .expect_err("空白知识点应失败");
+    assert_eq!(blank, "REVIEW_SCOPE_INVALID: 知识点作用域参数无效");
+
+    let missing = get_review_queue_scoped(
+        &conn,
+        &settings,
+        None,
+        Some("missing-point"),
+        false,
+        now,
+        tz,
+    )
+    .expect_err("不存在知识点应失败");
+    assert_eq!(missing, "MASTERY_POINT_NOT_FOUND: 知识点不存在或已删除");
 }

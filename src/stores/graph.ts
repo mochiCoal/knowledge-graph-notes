@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { coursesApi } from '@/services/courses'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { relationsApi } from '@/services/relations'
+import { GRAPH_STYLE_STORAGE_KEY, readGraphStyle, type GraphStyle } from '@/utils/graphStyle'
 import type {
   Course,
   GraphLayoutMode,
@@ -60,6 +61,7 @@ export const useGraphStore = defineStore('graph', () => {
   const activeTypeIds = ref<string[]>([])
   const maxDepth = ref<number | null>(null)
   const layout = ref<GraphLayoutMode>('hierarchy')
+  const styleMode = ref<GraphStyle>(readGraphStyle())
   const showHierarchyEdges = ref(true)
   // 默认只显示选中节点的一跳关系标签，避免标签在交叉处堆叠
   const showEdgeLabels = ref(false)
@@ -386,6 +388,15 @@ export const useGraphStore = defineStore('graph', () => {
     layout.value = value
   }
 
+  function setStyleMode(value: GraphStyle): void {
+    styleMode.value = value
+    try {
+      window.localStorage.setItem(GRAPH_STYLE_STORAGE_KEY, value)
+    } catch {
+      // 本地存储不可用时，当前会话仍可切换样式。
+    }
+  }
+
   function toggleType(typeId: string): void {
     typeFilterTouched = true
     activeTypeIds.value = isTypeActive(typeId)
@@ -430,6 +441,7 @@ export const useGraphStore = defineStore('graph', () => {
     maxTreeDepth,
     maxDepth,
     layout,
+    styleMode,
     activeTypeIds,
     showHierarchyEdges,
     showEdgeLabels,
@@ -456,6 +468,7 @@ export const useGraphStore = defineStore('graph', () => {
     revealPoint,
     setMaxDepth,
     setLayout,
+    setStyleMode,
     toggleType,
     selectAllTypes,
     setShowHierarchyEdges,

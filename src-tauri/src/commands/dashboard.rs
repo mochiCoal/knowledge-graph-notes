@@ -37,6 +37,7 @@ fn recent_notes(conn: &Connection, limit: i64) -> Result<Vec<RecentNote>, String
              FROM notes n
              INNER JOIN knowledge_points kp ON kp.id = n.knowledge_point_id
              INNER JOIN courses c ON c.id = kp.course_id
+             WHERE NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)
              ORDER BY n.updated_at DESC, n.created_at DESC
              LIMIT ?1",
         )
@@ -55,7 +56,9 @@ fn recent_points(conn: &Connection, limit: i64) -> Result<Vec<RecentKnowledgePoi
         .prepare(
             "SELECT kp.id, kp.course_id, c.name, kp.title, kp.description,
                     kp.parent_id, kp.created_at,
-                    (SELECT COUNT(*) FROM notes n WHERE n.knowledge_point_id = kp.id)
+                    (SELECT COUNT(*) FROM notes n
+                     WHERE n.knowledge_point_id = kp.id
+                       AND NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id))
              FROM knowledge_points kp
              INNER JOIN courses c ON c.id = kp.course_id
              ORDER BY kp.created_at DESC, kp.id ASC
@@ -112,6 +115,7 @@ mod tests {
             .expect("初始化数据库失败");
         conn.execute_batch(include_str!("../../migrations/002_relations.sql"))
             .expect("执行关联迁移失败");
+        crate::db::run_migrations(&conn).expect("执行完整迁移失败");
         conn
     }
 

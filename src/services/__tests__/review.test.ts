@@ -37,6 +37,21 @@ describe('parseReviewError', () => {
     })
   })
 
+  it('识别掌握度与课程错误前缀供复习页统一展示', () => {
+    expect(parseReviewError('REVIEW_SCOPE_INVALID: 缺少知识点作用域')).toEqual({
+      code: 'REVIEW_SCOPE_INVALID',
+      message: '缺少知识点作用域',
+    })
+    expect(parseReviewError('MASTERY_POINT_NOT_FOUND: 知识点不存在或已删除')).toEqual({
+      code: 'MASTERY_POINT_NOT_FOUND',
+      message: '知识点不存在或已删除',
+    })
+    expect(parseReviewError('COURSE_NOT_FOUND: 课程不存在或已删除')).toEqual({
+      code: 'COURSE_NOT_FOUND',
+      message: '课程不存在或已删除',
+    })
+  })
+
   it('非 REVIEW 前缀错误原样展示', () => {
     expect(parseReviewError('数据库锁定')).toEqual({
       code: null,
@@ -107,6 +122,28 @@ describe('reviewApi 参数映射', () => {
 
     await reviewApi.getReviewQueue(50)
     expect(invokeMock).toHaveBeenLastCalledWith('get_review_queue', { limit: 50 })
+  })
+
+  it('getReviewQueue 携带知识点作用域时映射 camelCase 并修剪 id', async () => {
+    await reviewApi.getReviewQueue(20, { knowledgePointId: ' fx-kp-linked ' })
+    expect(invokeMock).toHaveBeenLastCalledWith('get_review_queue', {
+      limit: 20,
+      knowledgePointId: 'fx-kp-linked',
+      includeDescendants: false,
+    })
+
+    await reviewApi.getReviewQueue(undefined, {
+      knowledgePointId: 'fx-kp-linear',
+      includeDescendants: true,
+    })
+    expect(invokeMock).toHaveBeenLastCalledWith('get_review_queue', {
+      limit: null,
+      knowledgePointId: 'fx-kp-linear',
+      includeDescendants: true,
+    })
+
+    await reviewApi.getReviewQueue(10, { knowledgePointId: '   ' })
+    expect(invokeMock).toHaveBeenLastCalledWith('get_review_queue', { limit: 10 })
   })
 
   it('previewReview 映射 cardId', async () => {
@@ -209,6 +246,14 @@ describe('reviewApi 参数映射', () => {
       limit: 20,
       offset: 40,
     })
+  })
+
+  it('独立读取和保存孤儿卡片保留天数', async () => {
+    invokeMock.mockResolvedValueOnce(30).mockResolvedValueOnce(14)
+    expect(await reviewApi.getOrphanRetentionDays()).toBe(30)
+    expect(invokeMock).toHaveBeenLastCalledWith('get_orphan_retention_days', undefined)
+    expect(await reviewApi.updateOrphanRetentionDays(14)).toBe(14)
+    expect(invokeMock).toHaveBeenLastCalledWith('update_orphan_retention_days', { retentionDays: 14 })
   })
 
   it('purgeOrphanedReviewCards 映射 olderThanDays', async () => {

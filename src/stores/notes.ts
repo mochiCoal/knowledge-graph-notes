@@ -4,6 +4,7 @@ import { coursesApi } from '@/services/courses'
 import { notesApi, type CreateKnowledgePointInput } from '@/services/notes'
 import { relationsApi } from '@/services/relations'
 import { tagsApi } from '@/services/tags'
+import { useMasteryStore } from '@/stores/mastery'
 import type {
   Course,
   KnowledgePoint,
@@ -437,6 +438,7 @@ export const useNotesStore = defineStore('notes', () => {
         errorMessage.value = null
         note.value = saved
         lastSavedAt.value = new Date(saved.updated_at)
+        useMasteryStore().invalidate()
 
         // 保存期间用户又输入了内容时，保持 dirty 状态，等待下一次自动保存
         if (saveStatus.value === 'saving') {
@@ -485,7 +487,34 @@ export const useNotesStore = defineStore('notes', () => {
     return saveStatus.value !== 'error'
   }
 
-  /** 清空当前编辑器状态（选中的知识点被删除时使用） */
+  /** 应用后端已恢复的历史版本：覆盖笔记与草稿，清除脏状态 */
+  function applyRestoredNote(restored: Note): void {
+    if (note.value?.id !== restored.id) return
+    if (saveTimer !== null) {
+      window.clearTimeout(saveTimer)
+      saveTimer = null
+    }
+    note.value = restored
+    draft.title = restored.title
+    draft.content = restored.content
+    saveStatus.value = 'saved'
+    lastSavedAt.value = new Date(restored.updated_at)
+    errorMessage.value = null
+  }
+
+  /** 恢复历史版本：先落盘当前草稿，再调用后端事务恢复并覆盖编辑器 */
+  async function restoreVersion(versionId: string): Promise<Note> {
+    const target = note.value
+    if (!target) throw new Error('当前没有可恢复的笔记')
+    const saved = await flushSave()
+    if (!saved) throw new Error('当前笔记保存失败，请重试保存后再恢复历史版本')
+    const result = await notesApi.restoreNoteVersion(target.id, versionId)
+    if (note.value?.id === target.id) applyRestoredNote(result.note)
+    useMasteryStore().invalidate()
+    return result.note
+  }
+
+  /** 清空当前编辑器状态（选中的知识点被删除时使用） */  /** 清空当前编辑器状态（选中的知识点被删除时使用） */
   function clearSelection(): void {
     noteRequest += 1
     isLoadingNote.value = false
@@ -530,6 +559,7 @@ export const useNotesStore = defineStore('notes', () => {
     saveStatus.value = 'idle'
     lastSavedAt.value = null
     saveTimer = null
+    useMasteryStore().invalidate()
   }
 
   /** 在笔记页新建课程后同步目录（课程表单由课程管理模块统一提供） */
@@ -629,6 +659,8 @@ export const useNotesStore = defineStore('notes', () => {
     relationLabel,
     relationColor,
     deleteCurrentNote,
+    applyRestoredNote,
+    restoreVersion,
     addCourse,
     createKnowledgePoint,
     addTagToNote,

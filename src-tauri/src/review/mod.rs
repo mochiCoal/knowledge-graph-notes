@@ -9,7 +9,17 @@ pub mod scheduler;
 #[allow(dead_code)]
 pub mod sync;
 pub mod queue;
+pub mod retention;
 pub mod stats;
+#[allow(dead_code)]
+pub mod history;
+#[allow(dead_code)]
+pub mod trash;
+#[allow(dead_code)]
+pub mod ai_cards;
+#[allow(dead_code)]
+pub mod subtree_trash;
+pub mod mastery;
 
 #[cfg(test)]
 mod markdown_tests;
@@ -21,3 +31,7 @@ mod sync_tests;
 mod queue_tests;
 #[cfg(test)]
 mod stats_tests;
+#[cfg(test)]
+mod subtree_trash_tests;
+#[cfg(test)]
+mod mastery_tests;

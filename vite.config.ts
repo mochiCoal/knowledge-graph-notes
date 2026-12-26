@@ -1,5 +1,7 @@
 // @ts-expect-error type error without @types/node package
 import { fileURLToPath, URL } from "node:url";
+// @ts-expect-error type error without @types/node package
+import { readdirSync, readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 // @ts-expect-error type error without @types/node package
@@ -8,7 +10,27 @@ const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    {
+      name: "pdfjs-local-resources",
+      apply: "build",
+      generateBundle() {
+        // PDF.js requests these by their original names from its worker.
+        for (const dir of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
+          const root = new URL(`./node_modules/pdfjs-dist/${dir}/`, import.meta.url);
+          for (const file of readdirSync(root)) {
+            if (file.startsWith("quickjs-")) continue;
+            this.emitFile({
+              type: "asset",
+              fileName: `pdfjs/${dir}/${file}`,
+              source: readFileSync(new URL(file, root)),
+            });
+          }
+        }
+      },
+    },
+  ],
 
   resolve: {
     // 统一用 @ 指向 src，避免深层相对路径

@@ -174,7 +174,7 @@ fn normalize_proposal(
         "update_note" => {
             let note_id = arguments.string("note_id").unwrap_or("");
             let content = arguments.string("content").unwrap_or("");
-            let current = note::find_note(conn, note_id)
+            let current = note::find_active_note(conn, note_id)
                 .map_err(|_| ProposalOutcome::Failed)?
                 .ok_or_else(|| rejected("NOT_FOUND", format!("未找到笔记：{note_id}")))?;
             if content == current.content {
@@ -273,7 +273,7 @@ fn normalize_proposal(
         }
         "attach_tag" => {
             let note_id = arguments.string("note_id").unwrap_or("");
-            let note = note::find_note(conn, note_id)
+            let note = note::find_active_note(conn, note_id)
                 .map_err(|_| ProposalOutcome::Failed)?
                 .ok_or_else(|| rejected("NOT_FOUND", format!("未找到笔记：{note_id}")))?;
 
@@ -613,7 +613,7 @@ fn apply_update_note(
     let before_title = required_str(before, "title")?;
     let before_content = required_str(before, "content")?;
 
-    let existing = note::find_note(conn, note_id)
+    let existing = note::find_active_note(conn, note_id)
         .map_err(execution_error)?
         .ok_or_else(|| ApplyFailure::conflict("笔记不存在或已被删除"))?;
     if existing.title != before_title || existing.content != before_content {
@@ -622,12 +622,16 @@ fn apply_update_note(
         ));
     }
 
-    let updated = note::save_note_in_transaction(
+    let (updated, _) = note::save_note_in_transaction_with_history(
         conn,
         Some(note_id.to_string()),
         existing.knowledge_point_id.clone(),
         after_title.to_string(),
         after_content.to_string(),
+        chrono::Utc::now(),
+        crate::models::notes::HistoryPolicy::Forced(
+            crate::models::notes::NoteVersionSource::AiUpdate,
+        ),
     )
     .map_err(execution_error)?;
     hooks::on_note_saved(conn, &updated.id, service).map_err(execution_error)?;
@@ -937,19 +941,23 @@ fn undo_update_note(
     let after_title = required_str(after, "title")?;
     let after_content = required_str(after, "content")?;
 
-    let existing = note::find_note(conn, note_id)
+    let existing = note::find_active_note(conn, note_id)
         .map_err(execution_error)?
         .ok_or_else(|| ApplyFailure::conflict("笔记不存在或已被删除，无法撤销"))?;
     if existing.title != after_title || existing.content != after_content {
         return Err(ApplyFailure::conflict("笔记内容已发生变化，无法撤销"));
     }
 
-    let restored = note::save_note_in_transaction(
+    let (restored, _) = note::save_note_in_transaction_with_history(
         conn,
         Some(note_id.to_string()),
         existing.knowledge_point_id.clone(),
         before_title.to_string(),
         before_content.to_string(),
+        chrono::Utc::now(),
+        crate::models::notes::HistoryPolicy::Forced(
+            crate::models::notes::NoteVersionSource::PreRestore,
+        ),
     )
     .map_err(execution_error)?;
     hooks::on_note_saved(conn, &restored.id, service).map_err(execution_error)?;

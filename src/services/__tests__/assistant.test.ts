@@ -60,6 +60,8 @@ describe('parseAssistantError', () => {
       'CREDENTIAL_NOT_FOUND',
       'TOOL_CALLING_UNSUPPORTED',
       'AGENT_STEP_LIMIT',
+      'CHAT_MENTION_INVALID',
+      'CHAT_MENTION_REQUIRED',
       'ACTION_NOT_FOUND',
       'ACTION_ALREADY_DECIDED',
       'ACTION_CONFLICT',
@@ -140,6 +142,10 @@ describe('assistantApi 参数映射', () => {
 
   it('startRun 默认选项按 camelCase 映射', async () => {
     await assistantApi.startRun({ content: '什么是链表？' })
+    const defaultCall = invokeMock.mock.calls[invokeMock.mock.calls.length - 1]?.[1] as {
+      options: Record<string, unknown>
+    }
+    expect(defaultCall.options).not.toHaveProperty('mentions')
     expect(invokeMock).toHaveBeenLastCalledWith('start_chat_run', {
       conversationId: null,
       content: '什么是链表？',
@@ -150,6 +156,55 @@ describe('assistantApi 参数映射', () => {
         topK: null,
         context: null,
       },
+    })
+  })
+
+  it('startRun 透传 mentions（camelCase），空数组时省略字段', async () => {
+    const mentions = [
+      { noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 },
+      { noteId: 'note-b', title: '🚀 链表 笔记', startOffset: 6, endOffset: 14 },
+    ]
+    await assistantApi.startRun({
+      content: '@链表笔记 @🚀 链表 笔记 整理当前笔记',
+      options: { mode: 'agent', mentions },
+    })
+    expect(invokeMock).toHaveBeenLastCalledWith('start_chat_run', {
+      conversationId: null,
+      content: '@链表笔记 @🚀 链表 笔记 整理当前笔记',
+      options: {
+        mode: 'agent',
+        providerId: null,
+        useRetrieval: true,
+        topK: null,
+        context: null,
+        mentions,
+      },
+    })
+
+    await assistantApi.startRun({
+      content: '普通问题',
+      options: { mentions: [] },
+    })
+    const emptyCall = invokeMock.mock.calls[invokeMock.mock.calls.length - 1]?.[1] as {
+      options: Record<string, unknown>
+    }
+    expect(emptyCall.options).not.toHaveProperty('mentions')
+  })
+
+  it('解析中文提及错误码', () => {
+    expect(
+      parseAssistantError(
+        'CHAT_MENTION_INVALID: 所选笔记已失效或提及格式不正确，请移除后重新选择',
+      ),
+    ).toEqual({
+      code: 'CHAT_MENTION_INVALID',
+      message: '所选笔记已失效或提及格式不正确，请移除后重新选择',
+    })
+    expect(
+      parseAssistantError('CHAT_MENTION_REQUIRED: 请先输入 @ 选择要整理的笔记'),
+    ).toEqual({
+      code: 'CHAT_MENTION_REQUIRED',
+      message: '请先输入 @ 选择要整理的笔记',
     })
   })
 

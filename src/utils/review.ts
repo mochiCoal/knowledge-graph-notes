@@ -1422,7 +1422,7 @@ export function buildNoteDeleteReviewWarning(
   if (!summary) return null
   const total = (summary.active_count ?? 0) + (summary.orphaned_count ?? 0)
   if (total <= 0) return null
-  return `该笔记的 ${total} 张复习卡及学习进度也会被删除，且无法恢复。`
+  return `该笔记的 ${total} 张复习卡及学习进度会随笔记保留，恢复后可继续复习。`
 }
 
 function normalizeReviewCardCount(count: number | null | undefined): number {
@@ -1435,7 +1435,7 @@ export function buildCourseDeleteReviewWarning(
 ): string | null {
   const total = normalizeReviewCardCount(cardCount)
   if (total <= 0) return null
-  return `该课程下的 ${total} 张复习卡及学习进度也会一并删除，且无法恢复。`
+  return `该课程下的 ${total} 张复习卡及学习进度会随快照保留，恢复后可继续复习。`
 }
 
 export function buildKnowledgePointDeleteReviewWarning(
@@ -1443,7 +1443,7 @@ export function buildKnowledgePointDeleteReviewWarning(
 ): string | null {
   const total = normalizeReviewCardCount(cardCount)
   if (total <= 0) return null
-  return `该知识点及其子知识点下的 ${total} 张复习卡及学习进度也会一并删除，且无法恢复。`
+  return `该知识点及其子知识点下的 ${total} 张复习卡及学习进度会随快照保留，恢复后可继续复习。`
 }
 
 export function appendReviewDeleteWarning(

@@ -112,14 +112,22 @@ export interface ReviewQueueCounts {
   new_available: number
 }
 
+export interface ReviewQueueScope {
+  knowledge_point_id: string
+  include_descendants: boolean
+}
+
 export interface ReviewQueueResult {
   items: ReviewQueueItem[]
   counts: ReviewQueueCounts
   next_due_at?: string | null
+  scope?: ReviewQueueScope | null
 }
 
 export interface GetReviewQueueInput {
   limit?: number | null
+  knowledgePointId?: string | null
+  includeDescendants?: boolean | null
 }
 
 /** `preview_review` 入参 */

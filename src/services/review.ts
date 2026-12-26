@@ -24,6 +24,11 @@ export interface ReviewErrorInfo {
   message: string
 }
 
+export interface ReviewQueueScopeInput {
+  knowledgePointId: string
+  includeDescendants?: boolean
+}
+
 export const REVIEW_ERROR_CODES = [
   'REVIEW_NOTE_NOT_FOUND',
   'REVIEW_CARD_NOT_FOUND',
@@ -35,9 +40,11 @@ export const REVIEW_ERROR_CODES = [
   'REVIEW_SETTINGS_INVALID',
   'REVIEW_MODEL_MISMATCH',
   'REVIEW_UNDO_NOT_ALLOWED',
+  'REVIEW_SCOPE_INVALID',
 ] as const
 
-const REVIEW_ERROR_PATTERN = /^(REVIEW_[A-Z0-9_]+):\s*([\s\S]*)$/
+const REVIEW_ERROR_PATTERN =
+  /^(REVIEW_[A-Z0-9_]+|MASTERY_[A-Z0-9_]+|COURSE_NOT_FOUND):\s*([\s\S]*)$/
 
 function rawErrorMessage(error: unknown): string {
   if (typeof error === 'string') return error
@@ -85,9 +92,20 @@ export const reviewApi = {
     return invokeCommand<ReviewOverview>('get_review_overview')
   },
 
-  getReviewQueue(limit?: number | null): Promise<ReviewQueueResult> {
+  getReviewQueue(
+    limit?: number | null,
+    scope?: ReviewQueueScopeInput | null,
+  ): Promise<ReviewQueueResult> {
+    const pointId = scope?.knowledgePointId?.trim()
+    if (!pointId) {
+      return invokeCommand<ReviewQueueResult>('get_review_queue', {
+        limit: limit ?? null,
+      })
+    }
     return invokeCommand<ReviewQueueResult>('get_review_queue', {
       limit: limit ?? null,
+      knowledgePointId: pointId,
+      includeDescendants: Boolean(scope?.includeDescendants),
     })
   },
 
@@ -137,6 +155,14 @@ export const reviewApi = {
       limit: input.limit ?? null,
       offset: input.offset ?? null,
     })
+  },
+
+  getOrphanRetentionDays(): Promise<number> {
+    return invokeCommand<number>('get_orphan_retention_days')
+  },
+
+  updateOrphanRetentionDays(retentionDays: number): Promise<number> {
+    return invokeCommand<number>('update_orphan_retention_days', { retentionDays })
   },
 
   purgeOrphanedReviewCards(olderThanDays?: number | null): Promise<PurgeOrphanedReviewCardsResult> {

@@ -8,7 +8,9 @@ import type {
   RetrievalStatusView,
 } from '@/types/rag'
 import {
+  AGENT_ORGANIZE_TARGET_HINT,
   AI_ORGANIZE_DRAFT,
+  ASSISTANT_SCOPED_RETRIEVAL_EMPTY_TEXT,
   MAX_ASSISTANT_MESSAGE_CHARS,
   buildAssistantOrganizeRoute,
   countAssistantCharacters,
@@ -16,6 +18,7 @@ import {
   getAssistantIndexNotice,
   getAssistantMessageRetrievalHint,
   getAssistantMessageStatus,
+  getAssistantScopedMentionCount,
   getCloudChatGate,
   getProviderToolCallingMode,
   isChatProviderEligible,
@@ -133,6 +136,7 @@ function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
     actions: [],
+    mentions: [],
     ...overrides,
   }
 }
@@ -257,6 +261,44 @@ describe('索引与检索提示', () => {
     expect(
       getAssistantMessageRetrievalHint(makeMessage({ role: 'user', retrieval_status: 'empty' })),
     ).toBeNull()
+    expect(
+      getAssistantMessageRetrievalHint(makeMessage({ retrieval_status: 'empty', mode: 'qa' }), {
+        scopedMentionCount: 1,
+      }),
+    ).toBe(ASSISTANT_SCOPED_RETRIEVAL_EMPTY_TEXT)
+    expect(
+      getAssistantMessageRetrievalHint(makeMessage({ retrieval_status: 'empty', mode: 'agent' }), {
+        scopedMentionCount: 1,
+      }),
+    ).toBe('未检索到相关笔记内容')
+  })
+
+  it('从相邻前一条用户消息统计范围检索提及数量', () => {
+    const userWithMentions = makeMessage({
+      id: 'u1',
+      role: 'user',
+      mentions: [
+        {
+          id: 'mention-1',
+          message_id: 'u1',
+          note_id: 'note-a',
+          note_title: '链表笔记',
+          role: 'reference',
+          start_offset: 0,
+          end_offset: 5,
+          note_status: 'available',
+        },
+      ],
+    })
+    const assistant = makeMessage({ id: 'a1', role: 'assistant' })
+    const legacyUser = makeMessage({ id: 'u0', role: 'user', mentions: [] })
+    const messages = [legacyUser, userWithMentions, assistant]
+    expect(getAssistantScopedMentionCount(messages, 0)).toBe(0)
+    expect(getAssistantScopedMentionCount(messages, 1)).toBe(0)
+    expect(getAssistantScopedMentionCount(messages, 2)).toBe(1)
+    expect(
+      getAssistantScopedMentionCount([userWithMentions, makeMessage({ id: 'a2' })], 1),
+    ).toBe(1)
   })
 })
 
@@ -356,12 +398,18 @@ describe('输入校验与时间格式', () => {
 })
 
 describe('助手路由 query 解析与整理入口', () => {
-  it('解析 mode / kp / draft 并支持数组 query 与裁剪', () => {
+  it('解析 mode / kp / note / draft 并支持数组 query 与裁剪', () => {
     expect(
-      parseAssistantRouteQuery({ mode: 'agent', kp: ' kp-1 ', draft: ' 整理当前笔记 ' }),
+      parseAssistantRouteQuery({
+        mode: 'agent',
+        kp: ' kp-1 ',
+        note: ' note-a ',
+        draft: ' 整理当前笔记 ',
+      }),
     ).toEqual({
       mode: 'agent',
       knowledgePointId: 'kp-1',
+      noteId: 'note-a',
       draft: '整理当前笔记',
       hasAny: true,
     })
@@ -370,11 +418,13 @@ describe('助手路由 query 解析与整理入口', () => {
       parseAssistantRouteQuery({
         mode: ['qa', 'agent'],
         kp: ['kp-2'],
+        note: ['note-b'],
         draft: ['草稿'],
       }),
     ).toEqual({
       mode: 'qa',
       knowledgePointId: 'kp-2',
+      noteId: 'note-b',
       draft: '草稿',
       hasAny: true,
     })
@@ -382,15 +432,24 @@ describe('助手路由 query 解析与整理入口', () => {
     expect(parseAssistantRouteQuery({})).toEqual({
       mode: null,
       knowledgePointId: null,
+      noteId: null,
       draft: null,
       hasAny: false,
     })
   })
 
-  it('非法 mode 置空，空白 kp/draft 置空，超长草稿按字符截断', () => {
-    expect(parseAssistantRouteQuery({ mode: 'other', kp: '   ', draft: '   ' })).toEqual({
+  it('非法 mode 置空，空白 kp/note/draft 置空，超长草稿按字符截断', () => {
+    expect(
+      parseAssistantRouteQuery({
+        mode: 'other',
+        kp: '   ',
+        note: '   ',
+        draft: '   ',
+      }),
+    ).toEqual({
       mode: null,
       knowledgePointId: null,
+      noteId: null,
       draft: null,
       hasAny: true,
     })
@@ -398,9 +457,14 @@ describe('助手路由 query 解析与整理入口', () => {
     const truncated = parseAssistantRouteQuery({ draft: '字'.repeat(MAX_ASSISTANT_MESSAGE_CHARS + 5) })
     expect(truncated.draft).toHaveLength(MAX_ASSISTANT_MESSAGE_CHARS)
     expect(truncated.hasAny).toBe(true)
+
+    const noteOnly = parseAssistantRouteQuery({ note: ' note-a ' })
+    expect(noteOnly.noteId).toBe('note-a')
+    expect(noteOnly.hasAny).toBe(true)
   })
 
-  it('构造 AI 整理入口路由，缺少知识点时返回 null', () => {
+  it('构造 AI 整理入口路由，可按需携带笔记 ID，缺少知识点时返回 null', () => {
+    expect(AGENT_ORGANIZE_TARGET_HINT).toBe('请先输入 @ 选择要整理的笔记')
     expect(buildAssistantOrganizeRoute(' kp-1 ')).toEqual({
       path: '/assistant',
       query: {
@@ -409,7 +473,24 @@ describe('助手路由 query 解析与整理入口', () => {
         draft: AI_ORGANIZE_DRAFT,
       },
     })
-    expect(buildAssistantOrganizeRoute(null)).toBeNull()
-    expect(buildAssistantOrganizeRoute('   ')).toBeNull()
+    expect(buildAssistantOrganizeRoute(' kp-1 ', ' note-a ')).toEqual({
+      path: '/assistant',
+      query: {
+        mode: 'agent',
+        kp: 'kp-1',
+        draft: AI_ORGANIZE_DRAFT,
+        note: 'note-a',
+      },
+    })
+    expect(buildAssistantOrganizeRoute('kp-1', '   ')).toEqual({
+      path: '/assistant',
+      query: {
+        mode: 'agent',
+        kp: 'kp-1',
+        draft: AI_ORGANIZE_DRAFT,
+      },
+    })
+    expect(buildAssistantOrganizeRoute(null, 'note-a')).toBeNull()
+    expect(buildAssistantOrganizeRoute('   ', 'note-a')).toBeNull()
   })
 })

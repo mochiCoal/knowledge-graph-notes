@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import type { IconName } from '@/components/common/icons'
@@ -9,8 +10,14 @@ import ReviewSession from '@/components/review/ReviewSession.vue'
 import ReviewSettingsPanel from '@/components/review/ReviewSettingsPanel.vue'
 import ReviewStatsPanel from '@/components/review/ReviewStatsPanel.vue'
 import { useReviewStore } from '@/stores/review'
+import {
+  buildGlobalReviewRoute,
+  parseReviewRouteQuery,
+  type ParsedReviewRoute,
+  type ReviewTabValue,
+} from '@/utils/reviewRoute'
 
-type ReviewTab = 'today' | 'cards' | 'stats' | 'settings'
+type ReviewTab = ReviewTabValue
 
 interface ReviewTabItem {
   value: ReviewTab
@@ -18,6 +25,8 @@ interface ReviewTabItem {
   icon: IconName
 }
 
+const route = useRoute()
+const router = useRouter()
 const review = useReviewStore()
 
 const tabItems: ReviewTabItem[] = [
@@ -27,18 +36,52 @@ const tabItems: ReviewTabItem[] = [
   { value: 'settings', label: '设置', icon: 'settings' },
 ]
 
-const activeTab = ref<ReviewTab>('today')
+const parsedRoute = computed<ParsedReviewRoute>(() =>
+  parseReviewRouteQuery(route.query as Record<string, unknown>),
+)
 
-onMounted(() => {
+const activeTab = ref<ReviewTab>(parsedRoute.value.tab)
+const scopedPointId = computed(() =>
+  parsedRoute.value.tab === 'today' ? parsedRoute.value.pointId : null,
+)
+const scopeBannerText = computed(() => {
+  if (!scopedPointId.value) return ''
+  return parsedRoute.value.includeDescendants
+    ? '仅显示该知识点（含子知识点）的卡片；每日额度仍按全局计算'
+    : '仅显示该知识点的卡片；每日额度仍按全局计算'
+})
+
+function applyRoute(parsed: ParsedReviewRoute): void {
   if (review.isSessionActive) {
     void review.loadOverview()
-  } else {
-    void review.refreshAfterMutation()
+    return
   }
-})
+  if (parsed.tab === 'today' && parsed.pointId) {
+    void review.refreshAfterMutation({
+      knowledgePointId: parsed.pointId,
+      includeDescendants: parsed.includeDescendants,
+    })
+    return
+  }
+  void review.refreshAfterMutation(null)
+}
+
+watch(
+  parsedRoute,
+  (parsed) => {
+    activeTab.value = parsed.tab
+    applyRoute(parsed)
+  },
+  { immediate: true },
+)
 
 function selectTab(tab: ReviewTab): void {
   activeTab.value = tab
+}
+
+function clearScope(): void {
+  void router.replace(buildGlobalReviewRoute('today'))
+  void review.refreshAfterMutation(null)
 }
 
 function onTabKeydown(event: KeyboardEvent): void {
@@ -99,8 +142,15 @@ async function handleExitSession(): Promise<void> {
       aria-labelledby="review-tab-today"
       class="review-panel"
     >
+      <div v-if="scopedPointId" class="review-scope-banner" role="status">
+        <AppIcon name="folder" :size="14" />
+        <span class="review-scope-banner__text">{{ scopeBannerText }}</span>
+        <button type="button" class="review-scope-banner__clear" @click="clearScope">
+          查看全部队列
+        </button>
+      </div>
       <ReviewSession v-if="review.isSessionActive" @exit="handleExitSession" />
-      <ReviewOverviewPanel v-else />
+      <ReviewOverviewPanel v-else @clear-scope="clearScope" />
     </section>
 
     <section
@@ -110,7 +160,7 @@ async function handleExitSession(): Promise<void> {
       aria-labelledby="review-tab-cards"
       class="review-panel"
     >
-      <ReviewCardBrowser />
+      <ReviewCardBrowser :initial-course-id="parsedRoute.courseId" />
     </section>
 
     <section
@@ -143,6 +193,7 @@ async function handleExitSession(): Promise<void> {
 }
 .review-tab {
   display: inline-flex;
+  font-weight: 500;
   gap: 6px;
   align-items: center;
   padding: 0 4px 10px;
@@ -156,9 +207,33 @@ async function handleExitSession(): Promise<void> {
 .review-tab.is-active {
   color: var(--color-accent-strong);
   border-color: var(--color-accent);
-  font-weight: 600;
 }
 .review-panel { min-width: 0; }
+.review-scope-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  color: var(--color-text-secondary);
+  font-size: 12.5px;
+  background: var(--color-accent-soft);
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-md);
+}
+.review-scope-banner__text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.review-scope-banner__clear {
+  flex: 0 0 auto;
+  padding: 0;
+  color: var(--color-accent-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+  background: none;
+  border: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 @container page (max-width: 480px) {
   .review-tabs { gap: 0; justify-content: space-between; }
 }

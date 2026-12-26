@@ -62,10 +62,19 @@ pub fn table_counts(conn: &Connection) -> Result<TableCounts, String> {
         .map_err(|e| db_error(&format!("统计数据表 {table}"), e))
     };
 
+    let note_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM notes n
+             WHERE NOT EXISTS (SELECT 1 FROM note_trash nt WHERE nt.note_id = n.id)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| db_error("统计数据表 notes", e))?;
+
     Ok(TableCounts {
         course_count: count("courses")?,
         knowledge_point_count: count("knowledge_points")?,
-        note_count: count("notes")?,
+        note_count,
         tag_count: count("tags")?,
         relation_count: count("knowledge_relations")?,
     })
@@ -101,6 +110,31 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "006_assistant",
         include_str!("../../migrations/006_assistant.sql"),
     ),
+    (
+        "007_note_history_trash",
+        include_str!("../../migrations/007_note_history_trash.sql"),
+    ),
+    (
+        "008_ai_cards",
+        include_str!("../../migrations/008_ai_cards.sql"),
+    ),
+    (
+        "009_assistant_mentions",
+        include_str!("../../migrations/009_assistant_mentions.sql"),
+    ),
+    ("010_materials", include_str!("../../migrations/010_materials.sql")),
+    (
+        "011_material_reading",
+        include_str!("../../migrations/011_material_reading.sql"),
+    ),
+    (
+        "012_material_links",
+        include_str!("../../migrations/012_material_links.sql"),
+    ),
+    (
+        "013_material_ocr",
+        include_str!("../../migrations/013_material_ocr.sql"),
+    ),
 ];
 
 /// 按顺序重放全部幂等迁移；供应用初始化与测试共用。
@@ -127,8 +161,11 @@ pub fn initialize_database_at(db_path: &Path) -> Result<(), String> {
 
     run_migrations(&conn)?;
     crate::rag::settings::ensure_defaults(&conn)?;
+    let now_at = chrono::Utc::now();
+    crate::review::trash::purge_expired_trash(&conn, now_at)?;
+    crate::review::ai_cards::expire_stale_pending_proposals(&conn, now_at)?;
     crate::review::sync::backfill_if_needed(&conn)?;
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = now_at.to_rfc3339();
     crate::assistant::recovery::recover_interrupted_messages(&conn, &now)?;
 
     Ok(())
@@ -858,12 +895,166 @@ mod tests {
 
     #[test]
     fn current_schema_version_tracks_migrations() {
-        assert_eq!(MIGRATIONS.len(), 6);
-        assert_eq!(current_schema_version(), 6);
+        assert_eq!(MIGRATIONS.len(), 13);
+        assert_eq!(current_schema_version(), 13);
         assert_eq!(current_schema_version(), MIGRATIONS.len() as i64);
         assert_eq!(MIGRATIONS[3].0, "004_cloud_backup");
         assert_eq!(MIGRATIONS[4].0, "005_spaced_repetition");
         assert_eq!(MIGRATIONS[5].0, "006_assistant");
+        assert_eq!(MIGRATIONS[6].0, "007_note_history_trash");
+        assert_eq!(MIGRATIONS[7].0, "008_ai_cards");
+        assert_eq!(MIGRATIONS[8].0, "009_assistant_mentions");
+        assert_eq!(MIGRATIONS[9].0, "010_materials");
+        assert_eq!(MIGRATIONS[10].0, "011_material_reading");
+        assert_eq!(MIGRATIONS[11].0, "012_material_links");
+        assert_eq!(MIGRATIONS[12].0, "013_material_ocr");
+    }
+
+    #[test]
+    fn v9_upgrade_adds_materials_without_changing_existing_courses() {
+        let conn = Connection::open_in_memory().unwrap();
+        for (_, sql) in &MIGRATIONS[..9] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute("INSERT INTO courses VALUES ('old','旧课程','','t','t')", []).unwrap();
+        assert!(!table_exists(&conn, "materials"));
+        super::run_migrations(&conn).unwrap();
+        super::run_migrations(&conn).unwrap();
+        assert!(table_exists(&conn, "materials"));
+        assert!(table_exists(&conn, "material_gc"));
+        assert_eq!(conn.query_row("SELECT name FROM courses WHERE id='old'", [], |r|r.get::<_,String>(0)).unwrap(), "旧课程");
+    }
+
+    #[test]
+    fn v10_upgrade_adds_material_reading_tables_and_preserves_materials() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (_, sql) in &MIGRATIONS[..10] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO courses VALUES ('c1','课程','','t','t');
+             INSERT INTO materials
+                 (id, course_id, name, original, kind, size, digest, created_at, updated_at)
+             VALUES ('m1','c1','讲义.pdf','讲义.pdf','pdf',10,
+                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','t','t');",
+        )
+        .unwrap();
+        assert!(!table_exists(&conn, "material_sections"));
+        assert!(!table_exists(&conn, "material_reading_progress"));
+        super::run_migrations(&conn).unwrap();
+        super::run_migrations(&conn).unwrap();
+        for table in [
+            "material_sections",
+            "material_index_state",
+            "material_reading_progress",
+            "material_bookmarks",
+            "material_note_drafts",
+        ] {
+            assert!(table_exists(&conn, table), "缺少资料阅读表：{table}");
+        }
+        assert_eq!(table_row_count(&conn, "materials"), 1);
+        // 迁移后的附属表随资料删除级联清理
+        conn.execute(
+            "INSERT INTO material_note_drafts (material_id, content, updated_at) VALUES ('m1','草稿','t')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM materials WHERE id='m1'", []).unwrap();
+        assert_eq!(table_row_count(&conn, "material_note_drafts"), 0);
+    }
+
+    #[test]
+    fn v12_upgrade_preserves_native_and_recognized_sections_on_replay() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (_,sql) in &MIGRATIONS[..12] { conn.execute_batch(sql).unwrap(); }
+        conn.execute_batch("INSERT INTO courses VALUES('c','课程','','t','t');
+            INSERT INTO materials(id,course_id,name,original,kind,size,digest,created_at,updated_at)
+            VALUES('m','c','讲义','a','pdf',1,'hash','t','t');
+            INSERT INTO material_sections VALUES('m',0,'page:1','标题','原文',1,'t');").unwrap();
+        assert!(!table_exists(&conn, "material_ocr_pages"));
+        super::run_migrations(&conn).unwrap();
+        conn.execute("INSERT INTO material_ocr_pages VALUES('m',2,'识别','t')", []).unwrap();
+        super::run_migrations(&conn).unwrap();
+        assert_eq!(table_row_count(&conn, "material_search_sections"), 2);
+        conn.execute("DELETE FROM materials WHERE id='m'", []).unwrap();
+        assert_eq!(table_row_count(&conn, "material_ocr_pages"), 0);
+    }
+
+    #[test]
+    fn v11_upgrade_adds_material_link_tables_and_preserves_reading_state() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        for (_, sql) in &MIGRATIONS[..11] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "INSERT INTO courses VALUES ('c1','课程','','t','t');
+             INSERT INTO knowledge_points VALUES ('k1','c1',NULL,'导数','','t','t');
+             INSERT INTO materials
+                 (id, course_id, name, original, kind, size, digest, created_at, updated_at)
+             VALUES ('m1','c1','讲义.md','讲义.md','md',10,
+                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','t','t');
+             INSERT INTO material_reading_progress (material_id, locator, zoom, updated_at)
+             VALUES ('m1','offset:3',1.25,'t');
+             INSERT INTO material_bookmarks (id, material_id, title, locator, created_at)
+             VALUES ('b1','m1','重点','offset:3','t');",
+        )
+        .unwrap();
+        assert!(!table_exists(&conn, "material_knowledge_points"));
+        assert!(!table_exists(&conn, "material_tags"));
+        assert!(!table_exists(&conn, "material_excerpts"));
+        super::run_migrations(&conn).unwrap();
+        super::run_migrations(&conn).unwrap();
+        for table in ["material_knowledge_points", "material_tags", "material_excerpts"] {
+            assert!(table_exists(&conn, table), "缺少资料关联表：{table}");
+        }
+        assert_eq!(table_row_count(&conn, "material_reading_progress"), 1);
+        assert_eq!(table_row_count(&conn, "material_bookmarks"), 1);
+        conn.execute(
+            "INSERT INTO material_knowledge_points
+                 (material_id, knowledge_point_id, locator, end_locator, created_at)
+             VALUES ('m1','k1','offset:0','offset:3','t')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO material_excerpts
+                 (id, material_id, knowledge_point_id, locator, quote, created_at, updated_at)
+             VALUES ('e1','m1','k1','offset:0','摘录','t','t')",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM knowledge_points WHERE id='k1'", []).unwrap();
+        assert_eq!(table_row_count(&conn, "material_knowledge_points"), 0);
+        assert_eq!(table_row_count(&conn, "material_excerpts"), 1);
+        let kp: Option<String> = conn
+            .query_row("SELECT knowledge_point_id FROM material_excerpts WHERE id='e1'", [], |r| r.get(0))
+            .unwrap();
+        assert!(kp.is_none());
+        conn.execute("DELETE FROM materials WHERE id='m1'", []).unwrap();
+        assert_eq!(table_row_count(&conn, "material_excerpts"), 0);
+    }
+
+    #[test]
+    fn migration_009_creates_mentions_table_idempotently_and_upgrades_v8() {
+        let conn = Connection::open_in_memory().expect("打开内存数据库失败");
+        conn.execute_batch("PRAGMA foreign_keys = ON;")
+            .expect("启用外键失败");
+        for (name, sql) in &MIGRATIONS[..8] {
+            conn.execute_batch(sql)
+                .unwrap_or_else(|e| panic!("执行旧迁移 {name} 失败：{e}"));
+        }
+        assert!(!table_exists(&conn, "chat_message_mentions"));
+
+        run_migrations(&conn);
+        run_migrations(&conn);
+
+        assert!(table_exists(&conn, "chat_message_mentions"));
+        assert!(index_exists(&conn, "idx_chat_message_mentions_message"));
+        assert!(index_exists(&conn, "idx_chat_message_mentions_conversation"));
+        assert_eq!(table_row_count(&conn, "chat_message_mentions"), 0);
     }
 
     #[test]

@@ -164,13 +164,13 @@ pub(crate) fn copy_with_retry(from: &Path, to: &Path) -> std::io::Result<u64> {
     Err(last_error.unwrap_or_else(|| std::io::Error::other("复制文件失败")))
 }
 
-pub(crate) fn remove_file_with_retry(path: &Path) -> std::io::Result<()> {
+/// 暂存文件与目标在同一目录。替换失败时保留原有备份或数据库。
+fn replace_with_retry(source: &Path, path: &Path) -> std::io::Result<()> {
     let mut last_error = None;
 
     for attempt in 0..IO_ATTEMPTS {
-        match fs::remove_file(path) {
+        match fs::rename(source, path) {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => {
                 last_error = Some(error);
                 if attempt + 1 < IO_ATTEMPTS {
@@ -180,7 +180,7 @@ pub(crate) fn remove_file_with_retry(path: &Path) -> std::io::Result<()> {
         }
     }
 
-    Err(last_error.unwrap_or_else(|| std::io::Error::other("删除文件失败")))
+    Err(last_error.unwrap_or_else(|| std::io::Error::other("替换文件失败")))
 }
 
 /// SQLite 的 WAL / SHM 文件路径：在数据库文件名后直接追加后缀
@@ -212,24 +212,21 @@ pub(crate) fn backup_to(conn: &Connection, destination: &Path) -> Result<u64, St
         .to_str()
         .ok_or_else(|| "目标路径包含无法识别的字符，请重新选择".to_string())?;
 
+    let _guard = crate::materials::FILES.lock().map_err(|e| e.to_string())?;
     if let Err(error) = conn.execute("VACUUM INTO ?1", [temp]) {
         let _ = fs::remove_file(&temp_path);
         return Err(format!("生成数据库备份失败：{error}"));
     }
 
-    if let Err(error) = validate_database_file(&temp_path) {
+    if let Err(error) = validate_database_file(&temp_path).and_then(|_| {
+        let copy = open_connection(&temp_path)?;
+        crate::materials::pack(&copy, Path::new(conn.path().unwrap_or("")), false)
+    }) {
         let _ = fs::remove_file(&temp_path);
         return Err(error);
     }
 
-    if destination.exists()
-        && let Err(error) = remove_file_with_retry(destination)
-    {
-        let _ = fs::remove_file(&temp_path);
-        return Err(format!("覆盖已有备份文件失败：{error}"));
-    }
-
-    if let Err(error) = fs::rename(&temp_path, destination) {
+    if let Err(error) = replace_with_retry(&temp_path, destination) {
         let _ = fs::remove_file(&temp_path);
         return Err(format!("保存备份文件失败：{error}"));
     }
@@ -251,7 +248,7 @@ pub(crate) fn create_safety_backup(db_path: &Path) -> Result<PathBuf, String> {
         index += 1;
     }
 
-    copy_with_retry(db_path, &candidate).map_err(|e| format!("创建恢复前备份失败：{e}"))?;
+    backup_to(&open_connection(db_path)?, &candidate)?;
 
     Ok(candidate)
 }
@@ -263,9 +260,13 @@ pub(crate) fn replace_database(source: &Path, db_path: &Path) -> Result<(), Stri
         .ok_or_else(|| "无法确定数据库所在目录".to_string())?;
     let temp_path = parent.join(format!(".kgn-restore-{}.tmp", Uuid::new_v4()));
 
-    copy_with_retry(source, &temp_path).map_err(|e| format!("复制备份文件失败：{e}"))?;
+    if let Err(error) = copy_with_retry(source, &temp_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("复制备份文件失败：{error}"));
+    }
 
-    if let Err(error) = validate_database_file(&temp_path) {
+    let _guard = crate::materials::FILES.lock().map_err(|e| e.to_string())?;
+    if let Err(error) = validate_database_file(&temp_path).and_then(|_| crate::materials::unpack(&temp_path, db_path)) {
         let _ = fs::remove_file(&temp_path);
         return Err(error);
     }
@@ -273,23 +274,10 @@ pub(crate) fn replace_database(source: &Path, db_path: &Path) -> Result<(), Stri
     // 先清理日志文件，再替换主数据库，避免旧 WAL 与新数据库不匹配
     remove_sidecars(db_path);
 
-    if db_path.exists()
-        && let Err(error) = remove_file_with_retry(db_path)
-    {
+    if let Err(error) = replace_with_retry(&temp_path, db_path) {
         let _ = fs::remove_file(&temp_path);
         return Err(format!("替换数据库失败：{error}"));
     }
-
-    if let Err(rename_error) = fs::rename(&temp_path, db_path) {
-        // 某些同步盘 / 杀毒软件会阻止重命名，退化为直接复制
-        let copy_result = copy_with_retry(&temp_path, db_path);
-        let _ = fs::remove_file(&temp_path);
-
-        if let Err(copy_error) = copy_result {
-            return Err(format!("写入数据库失败：{rename_error}；{copy_error}"));
-        }
-    }
-
     Ok(())
 }
 
@@ -305,9 +293,8 @@ pub(crate) fn restore_from(source: &Path, db_path: &Path) -> Result<PathBuf, Str
     let safety_backup = create_safety_backup(db_path)?;
 
     if let Err(error) = replace_database(source, db_path) {
-        let _ = fs::copy(&safety_backup, db_path);
         return Err(format!(
-            "恢复数据库失败：{error}（已尝试回滚到恢复前的数据）"
+            "恢复数据库失败：{error}（已保留原数据库）"
         ));
     }
 
@@ -349,7 +336,7 @@ pub(crate) fn restore_database_file(
         };
 
         if let Err(error) = initialize_database_at(db_path) {
-            let _ = fs::copy(&safety_backup, db_path);
+            let _ = replace_database(&safety_backup, db_path);
             let _ = initialize_database_at(db_path);
             let _ = reconcile_index_at(db_path, index_service);
             return Err(format!(
@@ -358,7 +345,7 @@ pub(crate) fn restore_database_file(
         }
 
         if let Err(error) = reconcile_index_at(db_path, index_service) {
-            let _ = fs::copy(&safety_backup, db_path);
+            let _ = replace_database(&safety_backup, db_path);
             let _ = initialize_database_at(db_path);
             let _ = reconcile_index_at(db_path, index_service);
             return Err(format!(
@@ -618,7 +605,7 @@ mod tests {
     fn database_info_reports_path_size_and_counts() {
         let dir = TempDir::new();
         let db_path = dir.join("knowledge_graph.db");
-        create_database(&db_path, 3);
+        create_migrated_database(&db_path, 3);
 
         let info = collect_database_info(&db_path).expect("读取数据库信息失败");
         assert_eq!(info.counts.course_count, 1);
@@ -783,9 +770,9 @@ mod tests {
 
         restore_database_file(&old_backup_path, &db_path, None).expect("旧备份应恢复成功");
 
-        assert_eq!(crate::db::current_schema_version(), 6);
+        assert_eq!(crate::db::current_schema_version(), 13);
         let conn = open_connection(&db_path).expect("打开恢复后的数据库失败");
-        for table in ["review_settings", "review_cards", "review_states", "review_logs"] {
+        for table in ["review_settings", "review_cards", "review_states", "review_logs", "chat_message_mentions"] {
             assert!(has_table(&db_path, table), "恢复后应补齐复习表：{table}");
         }
         assert_eq!(count_rows(&db_path, "review_settings"), 1);
@@ -818,6 +805,262 @@ mod tests {
             )
             .expect("查询回填标记失败");
         assert_eq!(backfilled, 1);
+    }
+
+    #[test]
+    fn shared_restore_pipeline_upgrades_v6_backup_with_history_and_trash_tables() {
+        let dir = TempDir::new();
+        let db_path = dir.join("knowledge_graph.db");
+        create_migrated_database(&db_path, 1);
+
+        let old_backup_path = dir.join("old-v6-backup.db");
+        let report = crate::test_support::create_v6_database_at(&old_backup_path)
+            .expect("创建 v6 备份失败");
+        assert_eq!(report.schema_version, 6);
+        assert!(!report.note_versions_table_exists);
+        assert!(!has_table(&old_backup_path, "note_trash"));
+        assert!(!has_table(&old_backup_path, "trash_subtrees"));
+        assert!(!has_table(&old_backup_path, "ai_card_proposals"));
+
+        let result = restore_database_file(&old_backup_path, &db_path, None)
+            .expect("v6 旧备份应恢复成功");
+        assert_eq!(result.database.counts.note_count, 4);
+        assert_eq!(crate::db::current_schema_version(), 13);
+        for table in [
+            "note_versions",
+            "note_trash",
+            "trash_subtrees",
+            "ai_card_proposals",
+            "chat_message_mentions",
+        ] {
+            assert!(has_table(&db_path, table), "恢复后应补齐表：{table}");
+        }
+        let conn = open_connection(&db_path).expect("打开恢复后的数据库失败");
+        let retention: String = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'trash.retention_days'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("恢复后应存在默认保留期限");
+        assert_eq!(retention, "30");
+        let version = crate::review::history::create_manual_version(
+            &conn,
+            crate::test_support::FIXTURE_NOTE_A,
+            Some("v6 备份恢复后可写"),
+            chrono::Utc::now(),
+        )
+        .expect("恢复后历史表应可写");
+        assert_eq!(version.source, "manual");
+        drop(conn);
+        validate_database_file(&db_path).expect("恢复后的数据库应有效");
+    }
+
+    #[test]
+    fn shared_restore_pipeline_preserves_history_trash_and_subtree_snapshot() {
+        let dir = TempDir::new();
+        let db_path = dir.join("knowledge_graph.db");
+        create_migrated_database(&db_path, 1);
+        let backup_path = dir.join("current-p1-backup.db");
+        {
+            let conn = open_connection(&db_path).expect("打开数据库失败");
+            crate::review::history::create_manual_version(
+                &conn,
+                "n0",
+                Some("A 笔记"),
+                chrono::Utc::now(),
+            )
+            .expect("写入 A 笔记版本失败");
+            conn.execute(
+                "INSERT INTO notes (id, knowledge_point_id, title, content, created_at, updated_at)
+                 VALUES ('n1', 'kp1', 'B 笔记', 'B 正文', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("写入 B 笔记失败");
+            crate::review::history::create_manual_version(
+                &conn,
+                "n1",
+                Some("B 笔记"),
+                chrono::Utc::now(),
+            )
+            .expect("写入 B 笔记版本失败");
+            conn.execute(
+                "INSERT INTO note_trash (note_id, deleted_at, expire_at)
+                 VALUES ('n1', '2099-01-02T00:00:00Z', '2099-02-01T00:00:00Z')",
+                [],
+            )
+            .expect("写入回收站标记失败");
+            conn.execute(
+                "INSERT INTO trash_subtrees
+                    (id, entity_type, root_id, course_id, parent_id, root_title,
+                     deleted_at, expire_at, format_version, snapshot_json, created_at)
+                 VALUES ('batch-1', 'knowledge_point', 'kp1', 'c1', NULL, '链表',
+                         '2099-01-02T00:00:00Z', '2099-02-01T00:00:00Z', 1, '{}',
+                         '2099-01-02T00:00:00Z')",
+                [],
+            )
+            .expect("写入子树快照失败");
+            backup_to(&conn, &backup_path).expect("备份当前数据库失败");
+        }
+        {
+            let conn = open_connection(&db_path).expect("打开数据库失败");
+            conn.execute("DELETE FROM note_versions", []).expect("清理版本失败");
+            conn.execute("DELETE FROM note_trash", []).expect("清理回收站失败");
+            conn.execute("DELETE FROM trash_subtrees", []).expect("清理子树失败");
+        }
+
+        restore_database_file(&backup_path, &db_path, None).expect("新版备份应恢复成功");
+        assert_eq!(count_rows(&db_path, "note_versions"), 2, "A 与 B 历史版本都应保留");
+        assert_eq!(count_rows(&db_path, "note_trash"), 1);
+        assert_eq!(count_rows(&db_path, "trash_subtrees"), 1);
+        let conn = open_connection(&db_path).expect("打开恢复后的数据库失败");
+        let a_versions: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM note_versions WHERE note_id = 'n0'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("统计 A 版本失败");
+        let b_versions: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM note_versions WHERE note_id = 'n1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("统计 B 版本失败");
+        assert_eq!((a_versions, b_versions), (1, 1));
+    }
+
+    #[test]
+    fn shared_restore_pipeline_preserves_assistant_mentions_for_current_backup() {
+        let dir = TempDir::new();
+        let db_path = dir.join("knowledge_graph.db");
+        create_migrated_database(&db_path, 1);
+        let backup_path = dir.join("current-mention-backup.db");
+        {
+            let conn = open_connection(&db_path).expect("打开数据库失败");
+            conn.execute_batch(
+                "
+                INSERT INTO chat_conversations
+                    (id, title, provider_id, created_at, updated_at)
+                VALUES ('conv-mention', '整理：链表笔记快照', 'p-ollama',
+                        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO chat_messages
+                    (id, conversation_id, role, mode, content, status,
+                     provider_id, model, retrieval_status, sources_json,
+                     error_code, error_message, created_at, updated_at)
+                VALUES ('msg-mention', 'conv-mention', 'user', 'agent',
+                        '@链表笔记 整理当前笔记', 'complete', NULL, NULL,
+                        'skipped', NULL, NULL, NULL,
+                        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                ",
+            )
+            .expect("写入会话与消息失败");
+            conn.execute(
+                "INSERT INTO chat_message_mentions
+                    (id, message_id, conversation_id, note_id, note_title, role,
+                     start_offset, end_offset, created_at)
+                 VALUES ('mention-1', 'msg-mention', 'conv-mention', 'n0',
+                         '链表笔记快照', 'target', 0, 5, '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("写入提及快照失败");
+            backup_to(&conn, &backup_path).expect("备份当前数据库失败");
+        }
+        {
+            let conn = open_connection(&db_path).expect("打开数据库失败");
+            conn.execute_batch(
+                "
+                DELETE FROM chat_message_mentions;
+                DELETE FROM chat_messages;
+                DELETE FROM chat_conversations;
+                ",
+            )
+            .expect("清理提及数据失败");
+        }
+
+        restore_database_file(&backup_path, &db_path, None).expect("新版备份应恢复成功");
+        assert_eq!(count_rows(&db_path, "chat_message_mentions"), 1);
+        let conn = open_connection(&db_path).expect("打开恢复后的数据库失败");
+        let detail = crate::commands::assistant::get_chat_conversation_in_conn(
+            &conn,
+            "conv-mention",
+        )
+        .expect("恢复后应能读取会话详情");
+        assert_eq!(detail.conversation.title, "整理：链表笔记快照");
+        assert_eq!(detail.messages.len(), 1);
+        let mentions = &detail.messages[0].mentions;
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].message_id, "msg-mention");
+        assert_eq!(mentions[0].note_id, "n0");
+        assert_eq!(mentions[0].note_title, "链表笔记快照");
+        assert_eq!(mentions[0].role, "target");
+        assert_eq!((mentions[0].start_offset, mentions[0].end_offset), (0, 5));
+        assert_eq!(mentions[0].note_status, "available");
+    }
+
+    #[test]
+    fn shared_restore_pipeline_upgrades_backup_without_mentions_and_reads_legacy_conversation() {
+        let dir = TempDir::new();
+        let db_path = dir.join("knowledge_graph.db");
+        create_migrated_database(&db_path, 1);
+        let old_backup_path = dir.join("pre-mentions-v8-backup.db");
+        create_migrated_database(&old_backup_path, 1);
+        {
+            let conn = open_connection(&old_backup_path).expect("打开旧备份失败");
+            conn.execute_batch(
+                "
+                DROP TABLE chat_message_mentions;
+                INSERT INTO chat_conversations
+                    (id, title, provider_id, created_at, updated_at)
+                VALUES ('conv-legacy', '旧会话', 'p-ollama',
+                        '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                INSERT INTO chat_messages
+                    (id, conversation_id, role, mode, content, status,
+                     provider_id, model, retrieval_status, sources_json,
+                     error_code, error_message, created_at, updated_at)
+                VALUES ('msg-legacy', 'conv-legacy', 'user', 'qa',
+                        '旧会话消息', 'complete', NULL, NULL, 'skipped', NULL,
+                        NULL, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                ",
+            )
+            .expect("构造无提及表旧备份失败");
+        }
+        assert!(!has_table(&old_backup_path, "chat_message_mentions"));
+
+        restore_database_file(&old_backup_path, &db_path, None).expect("旧备份应恢复成功");
+        assert_eq!(crate::db::current_schema_version(), 13);
+        assert!(has_table(&db_path, "chat_message_mentions"));
+        assert_eq!(count_rows(&db_path, "chat_message_mentions"), 0);
+
+        let conn = open_connection(&db_path).expect("打开恢复后的数据库失败");
+        let legacy = crate::commands::assistant::get_chat_conversation_in_conn(
+            &conn,
+            "conv-legacy",
+        )
+        .expect("旧会话应可读回");
+        assert_eq!(legacy.conversation.title, "旧会话");
+        assert_eq!(legacy.messages.len(), 1);
+        assert_eq!(legacy.messages[0].content, "旧会话消息");
+        assert!(legacy.messages[0].mentions.is_empty());
+
+        conn.execute(
+            "INSERT INTO chat_message_mentions
+                (id, message_id, conversation_id, note_id, note_title, role,
+                 start_offset, end_offset, created_at)
+             VALUES ('mention-legacy', 'msg-legacy', 'conv-legacy', 'n0',
+                     '旧会话补充提及', 'reference', 0, 2, '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("恢复后提及表应可写");
+        let updated = crate::commands::assistant::get_chat_conversation_in_conn(
+            &conn,
+            "conv-legacy",
+        )
+        .expect("写入提及后应可读回");
+        assert_eq!(updated.messages[0].mentions.len(), 1);
+        assert_eq!(updated.messages[0].mentions[0].note_status, "available");
+        assert_eq!(updated.messages[0].mentions[0].note_title, "旧会话补充提及");
     }
 
     #[test]

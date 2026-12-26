@@ -9,6 +9,12 @@ import {
   getAssistantMessageStatus,
 } from '@/utils/assistant'
 import {
+  type MentionDisplaySpan,
+  getMentionBadgeKind,
+  getMentionBadgeLabel,
+  splitContentByMentions,
+} from '@/utils/assistantMentions'
+import {
   findSourceByIndex,
   linkAssistantCitations,
   parseCitationIndex,
@@ -20,6 +26,7 @@ const props = defineProps<{
   stopping?: boolean
   actionBusyIds?: Record<string, boolean>
   actionErrors?: Record<string, { code: string | null; message: string }>
+  scopedMentionCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -43,7 +50,40 @@ const actions = computed(() => props.message.actions ?? [])
 const statusView = computed(() =>
   getAssistantMessageStatus(props.message, { stopping: props.stopping }),
 )
-const retrievalHint = computed(() => getAssistantMessageRetrievalHint(props.message))
+const retrievalHint = computed(() =>
+  getAssistantMessageRetrievalHint(props.message, {
+    scopedMentionCount: props.scopedMentionCount,
+  }),
+)
+const userSegments = computed(() =>
+  isUser.value ? splitContentByMentions(props.message.content, props.message.mentions) : [],
+)
+
+function mentionKind(mention: MentionDisplaySpan) {
+  return getMentionBadgeKind(mention, props.message.mode)
+}
+
+function mentionBadgeLabel(mention: MentionDisplaySpan): string {
+  return getMentionBadgeLabel(mention, props.message.mode)
+}
+
+function mentionChipTitle(mention: MentionDisplaySpan): string {
+  const base = `@${mention.note_title}`
+  if (mention.note_status === 'trashed') return `${base}（已移入回收站）`
+  if (mention.note_status === 'missing') return `${base}（笔记已删除）`
+  return base
+}
+
+function mentionChipAriaLabel(mention: MentionDisplaySpan): string {
+  const role = mentionBadgeLabel(mention)
+  const status =
+    mention.note_status === 'trashed'
+      ? '，已移入回收站'
+      : mention.note_status === 'missing'
+        ? '，笔记已删除'
+        : ''
+  return `${role} ${mention.note_title}${status}`
+}
 const renderedHtml = computed(() => {
   if (!isAssistant.value) return ''
   return renderMarkdown(linkAssistantCitations(props.message.content, sources.value))
@@ -75,7 +115,34 @@ function onSourceNavigate(source: ChatSource) {
     :class="[`message--${props.message.role}`, `message--${props.message.status}`]"
   >
     <template v-if="isUser">
-      <div class="message__bubble message__bubble--user">{{ props.message.content }}</div>
+      <div class="message__bubble message__bubble--user">
+        <template v-for="(segment, segmentIndex) in userSegments" :key="segmentIndex">
+          <span v-if="segment.kind === 'text'" class="message__user-text">
+            {{ segment.text }}
+          </span>
+          <span
+            v-else
+            class="message-mention-chip"
+            :class="`message-mention-chip--${mentionKind(segment.mention)}`"
+            :title="mentionChipTitle(segment.mention)"
+            :aria-label="mentionChipAriaLabel(segment.mention)"
+          >
+            <AppIcon
+              v-if="segment.mention.note_status !== 'available'"
+              name="alert"
+              :size="11"
+            />
+            <span class="message-mention-chip__role">{{ mentionBadgeLabel(segment.mention) }}</span>
+            <span class="message-mention-chip__text">{{ segment.text }}</span>
+            <span
+              v-if="segment.mention.note_status !== 'available'"
+              class="message-mention-chip__invalid"
+            >
+              （已失效）
+            </span>
+          </span>
+        </template>
+      </div>
     </template>
 
     <template v-else-if="isAssistant">
@@ -220,6 +287,71 @@ function onSourceNavigate(source: ChatSource) {
 }
 
 .message__bubble--assistant { padding: 3px 0; }
+
+.message__user-text {
+  white-space: pre-wrap;
+}
+
+.message-mention-chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 0 6px;
+  margin: 0 1px;
+  color: var(--color-text);
+  font-size: 0.92em;
+  line-height: 1.55;
+  white-space: nowrap;
+  vertical-align: baseline;
+  background: var(--color-surface);
+  border: 1px solid var(--color-accent-border);
+  border-radius: 999px;
+}
+
+.message-mention-chip__role {
+  color: var(--color-accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.message-mention-chip--reference {
+  border-color: var(--color-border-strong);
+}
+
+.message-mention-chip--reference .message-mention-chip__role {
+  color: var(--color-text-secondary);
+}
+
+.message-mention-chip--scope {
+  border-color: var(--color-warning);
+}
+
+.message-mention-chip--scope .message-mention-chip__role {
+  color: var(--color-warning);
+}
+
+.message-mention-chip--invalid {
+  color: var(--color-text-muted);
+  background: var(--color-danger-soft);
+  border-color: var(--color-danger);
+  border-style: dashed;
+}
+
+.message-mention-chip--invalid .message-mention-chip__role,
+.message-mention-chip--invalid .message-mention-chip__text {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.message-mention-chip--invalid svg {
+  flex: 0 0 auto;
+  color: var(--color-danger);
+}
+
+.message-mention-chip__invalid {
+  color: var(--color-danger);
+  font-size: 10.5px;
+}
 
 .message__markdown {
   min-width: 0;

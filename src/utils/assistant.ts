@@ -1,5 +1,6 @@
 import type { ChatMessage, ChatMode } from '@/types/assistant'
 import type { BackendSettingsView, InferenceProvider } from '@/types/rag'
+import { CHAT_MENTION_REQUIRED_MESSAGE } from './assistantMentions'
 
 export const MAX_ASSISTANT_MESSAGE_CHARS = 4000
 
@@ -12,10 +13,12 @@ export const ASSISTANT_SAMPLE_QUESTIONS = [
 export const AGENT_QUICK_PROMPTS = ['整理当前笔记', '建议知识点关联', '补充标签'] as const
 
 export const AI_ORGANIZE_DRAFT = '整理当前笔记'
+export const AGENT_ORGANIZE_TARGET_HINT = CHAT_MENTION_REQUIRED_MESSAGE
 
 export interface ParsedAssistantRouteQuery {
   mode: ChatMode | null
   knowledgePointId: string | null
+  noteId: string | null
   draft: string | null
   hasAny: boolean
 }
@@ -37,16 +40,19 @@ export function parseAssistantRouteQuery(
 ): ParsedAssistantRouteQuery {
   const modeRaw = normalizeRouteQueryValue(query.mode)
   const pointRaw = normalizeRouteQueryValue(query.kp)
+  const noteRaw = normalizeRouteQueryValue(query.note)
   const draftRaw = normalizeRouteQueryValue(query.draft)
   const mode = modeRaw === 'agent' || modeRaw === 'qa' ? modeRaw : null
   const knowledgePointId = pointRaw?.trim() || null
+  const noteId = noteRaw?.trim() || null
   const draftTrimmed = draftRaw?.trim() ?? ''
   const draft = draftTrimmed ? truncateCharacters(draftTrimmed, MAX_ASSISTANT_MESSAGE_CHARS) : null
   return {
     mode,
     knowledgePointId,
+    noteId,
     draft,
-    hasAny: modeRaw !== null || pointRaw !== null || draftRaw !== null,
+    hasAny: modeRaw !== null || pointRaw !== null || noteRaw !== null || draftRaw !== null,
   }
 }
 
@@ -56,20 +62,24 @@ export interface AssistantOrganizeRoute {
     mode: 'agent'
     kp: string
     draft: string
+    note?: string
   }
 }
 
 export function buildAssistantOrganizeRoute(
   knowledgePointId: string | null | undefined,
+  noteId?: string | null,
 ): AssistantOrganizeRoute | null {
   const kp = knowledgePointId?.trim() ?? ''
   if (!kp) return null
+  const note = noteId?.trim() ?? ''
   return {
     path: '/assistant',
     query: {
       mode: 'agent',
       kp,
       draft: AI_ORGANIZE_DRAFT,
+      ...(note ? { note } : {}),
     },
   }
 }
@@ -149,9 +159,32 @@ export function getAssistantIndexNotice(settings: BackendSettingsView | null): s
   return null
 }
 
-export function getAssistantMessageRetrievalHint(message: ChatMessage): string | null {
+export const ASSISTANT_RETRIEVAL_EMPTY_TEXT = '未检索到相关笔记内容'
+export const ASSISTANT_SCOPED_RETRIEVAL_EMPTY_TEXT = '所选笔记范围内未检索到相关内容'
+
+export function getAssistantScopedMentionCount(
+  messages: readonly ChatMessage[],
+  index: number,
+): number {
+  if (index <= 0) return 0
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const candidate = messages[cursor]
+    if (candidate?.role === 'user') return candidate.mentions?.length ?? 0
+  }
+  return 0
+}
+
+export function getAssistantMessageRetrievalHint(
+  message: ChatMessage,
+  options: { scopedMentionCount?: number } = {},
+): string | null {
   if (message.role !== 'assistant') return null
-  if (message.retrieval_status === 'empty') return '未检索到相关笔记内容'
+  if (message.retrieval_status === 'empty') {
+    if (message.mode === 'qa' && (options.scopedMentionCount ?? 0) > 0) {
+      return ASSISTANT_SCOPED_RETRIEVAL_EMPTY_TEXT
+    }
+    return ASSISTANT_RETRIEVAL_EMPTY_TEXT
+  }
   if (message.retrieval_status === 'unavailable') return '索引尚未就绪，本次回答未引用笔记'
   return null
 }

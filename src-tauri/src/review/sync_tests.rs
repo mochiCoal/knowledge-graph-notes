@@ -8,6 +8,7 @@ use rusqlite::{Connection, params};
 use crate::db::{initialize_database_at, open_connection, run_migrations};
 use crate::models::review::{ReviewCardRow, ReviewStateRow, ReviewSyncSummary};
 use crate::review::sync::*;
+use crate::review::retention::{DEFAULT_DAYS, ORPHAN_CARDS, TRASH};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -612,6 +613,24 @@ fn removing_tag_orphans_card_and_restoring_within_grace_reuses_original() {
 }
 
 #[test]
+fn sync_uses_saved_orphan_retention_without_changing_trash_expiry() {
+    let tagged = "问 :: 答 #card";
+    let conn = connection_with_note(tagged);
+    sync(&conn, "n1", tagged, day_time(1));
+    sync(&conn, "n1", "", day_time(2));
+    assert_eq!(ORPHAN_CARDS.read(&conn).unwrap(), 30);
+    TRASH.save(&conn, 90, day_time(2)).unwrap();
+    ORPHAN_CARDS.save(&conn, 7, day_time(2)).unwrap();
+    for invalid in [-1, 0, 366] {
+        assert!(ORPHAN_CARDS.save(&conn, invalid, day_time(2)).is_err());
+    }
+    assert_eq!(TRASH.read(&conn).unwrap(), 90);
+    assert_eq!(ORPHAN_CARDS.read(&conn).unwrap(), 7);
+    assert_eq!(sync(&conn, "n1", "", day_time(9)).orphans_purged, 0);
+    assert_eq!(sync(&conn, "n1", "", day_time(10)).orphans_purged, 1);
+}
+
+#[test]
 fn expired_orphans_are_purged_only_after_grace_period_with_cascade() {
     let initial = "A 问题 :: A 答案 #card\n\nB 问题 :: B 答案 #card";
     let conn = connection_with_note(initial);
@@ -642,7 +661,7 @@ fn expired_orphans_are_purged_only_after_grace_period_with_cascade() {
         Some(orphan_now.to_rfc3339())
     );
 
-    let boundary = orphan_now + Duration::days(ORPHAN_RETENTION_DAYS);
+    let boundary = orphan_now + Duration::days(DEFAULT_DAYS);
     let boundary_summary = sync(&conn, "n1", only_a, boundary);
     assert_eq!(boundary_summary.orphans_purged, 0);
     assert!(card_exists(&conn, &card_b.id));
@@ -1065,7 +1084,7 @@ fn initialize_backfills_legacy_notes_once_and_skips_after_marker() {
             .expect("缺少回填标记");
         assert_eq!(value, "1");
         assert!(!marker_updated_at.is_empty());
-        assert_eq!(crate::db::current_schema_version(), 6);
+        assert_eq!(crate::db::current_schema_version(), 13);
 
         conn.execute(
             "UPDATE review_cards SET back_md = '保留值', updated_at = 'sentinel' WHERE id = ?1",

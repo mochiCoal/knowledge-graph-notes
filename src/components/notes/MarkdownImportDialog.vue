@@ -192,6 +192,7 @@ async function submit(): Promise<void> {
       knowledgePointId: pointId.value,
       title: trimmedTitle,
       content: selected.content,
+      saveReason: 'import',
     })
 
     emit('imported', saved.knowledge_point_id, saved.title, saved.id)

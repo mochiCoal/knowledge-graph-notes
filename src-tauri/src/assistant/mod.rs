@@ -1,8 +1,10 @@
 //! 学习助手后端模块（P1 RAG 问答 / P2 笔记整理）。
 
 pub mod actions;
+pub mod card_generation;
 #[allow(dead_code)] // 能力查询与枚举辅助仍有 B4 及测试未接入项
 pub mod gate;
+pub mod mentions;
 #[allow(dead_code)] // 部分提示词便捷封装当前仅供测试与后续复用
 pub mod prompt;
 pub mod recovery;

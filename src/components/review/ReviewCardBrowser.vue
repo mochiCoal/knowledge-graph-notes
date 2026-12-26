@@ -5,6 +5,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { parseReviewError, reviewApi } from '@/services/review'
 import { useCoursesStore } from '@/stores/courses'
+import { useMasteryStore } from '@/stores/mastery'
 import { useReviewStore } from '@/stores/review'
 import type { ReviewCardListItem, ReviewCardStatus, ReviewPhase } from '@/types/review'
 import { formatDate, formatNumber } from '@/utils/format'
@@ -23,13 +24,18 @@ import {
 const PAGE_SIZE = 20
 const KEYWORD_DEBOUNCE_MS = 300
 
+const props = defineProps<{
+  initialCourseId?: string | null
+}>()
+
 const noteNav = useNoteNavigation()
 const courses = useCoursesStore()
+const mastery = useMasteryStore()
 const review = useReviewStore()
 
 const statusFilter = ref<ReviewCardStatus | ''>('')
 const phaseFilter = ref<ReviewPhase | ''>('')
-const courseFilter = ref('')
+const courseFilter = ref(props.initialCourseId?.trim() ?? '')
 const keywordInput = ref('')
 const keywordFilter = ref('')
 
@@ -44,6 +50,7 @@ const rebuildOpen = ref(false)
 const rebuildBusy = ref(false)
 const purgeOpen = ref(false)
 const purgeBusy = ref(false)
+const purgeDays = ref<number | null>(null)
 const actionNotice = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 
@@ -202,11 +209,19 @@ function openRebuildConfirm(): void {
   rebuildOpen.value = true
 }
 
-function openPurgeConfirm(): void {
+async function openPurgeConfirm(): Promise<void> {
   if (isMaintenanceBusy.value) return
   actionError.value = null
   actionNotice.value = null
-  purgeOpen.value = true
+  purgeBusy.value = true
+  try {
+    purgeDays.value = await reviewApi.getOrphanRetentionDays()
+    purgeOpen.value = true
+  } catch (error) {
+    actionError.value = describeError(error)
+  } finally {
+    purgeBusy.value = false
+  }
 }
 
 function cancelRebuild(): void {
@@ -233,6 +248,7 @@ async function confirmRebuild(): Promise<void> {
       `更新 ${result.cards_updated} 张、孤儿化 ${result.cards_orphaned} 张、` +
       `恢复 ${result.cards_restored} 张、清理孤儿 ${result.orphans_purged} 张。`
     await Promise.all([fetchFirstPage(), review.refreshAfterMutation()])
+    mastery.invalidate()
   } catch (error) {
     rebuildOpen.value = false
     actionError.value = describeError(error)
@@ -242,19 +258,20 @@ async function confirmRebuild(): Promise<void> {
 }
 
 async function confirmPurge(): Promise<void> {
-  if (purgeBusy.value) return
+  if (purgeBusy.value || purgeDays.value === null) return
   purgeBusy.value = true
   actionError.value = null
   actionNotice.value = null
 
   try {
-    const result = await reviewApi.purgeOrphanedReviewCards()
+    const result = await reviewApi.purgeOrphanedReviewCards(purgeDays.value)
     purgeOpen.value = false
     actionNotice.value =
       result.purged_cards > 0
-        ? `已清理 ${result.purged_cards} 张超过 30 天的孤儿卡片。`
-        : '没有超过 30 天的孤儿卡片需要清理。'
+        ? `已清理 ${result.purged_cards} 张超过 ${purgeDays.value} 天的孤儿卡片。`
+        : `没有超过 ${purgeDays.value} 天的孤儿卡片需要清理。`
     await Promise.all([fetchFirstPage(), review.refreshAfterMutation()])
+    mastery.invalidate()
   } catch (error) {
     purgeOpen.value = false
     actionError.value = describeError(error)
@@ -268,6 +285,15 @@ watch(
   () => {
     if (suppressFilterWatch) return
     void fetchFirstPage()
+  },
+)
+
+watch(
+  () => props.initialCourseId,
+  (value) => {
+    const next = value?.trim() ?? ''
+    if (next === courseFilter.value) return
+    courseFilter.value = next
   },
 )
 
@@ -578,7 +604,7 @@ onBeforeUnmount(() => {
     <ConfirmDialog
       :open="purgeOpen"
       title="清理孤儿卡"
-      message="将清理超过 30 天的孤儿卡片，并同时删除对应的复习状态与复习日志；30 天内的孤儿卡会被保留，正常卡片不受影响。是否继续？"
+      :message="`将永久删除成为孤儿已超过 ${purgeDays} 天的卡片及其复习状态和日志。其余卡片不受影响。是否继续？`"
       confirm-text="清理孤儿卡"
       :busy="purgeBusy"
       @cancel="cancelPurge"

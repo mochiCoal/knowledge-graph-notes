@@ -242,7 +242,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   overflow: hidden;
-  background: var(--color-sidebar);
+  background: color-mix(in srgb, var(--shell-bg), var(--color-editor));
   border-right: 1px solid var(--color-border);
   transition:
     background-color var(--transition-base),

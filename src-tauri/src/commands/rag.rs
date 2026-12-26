@@ -1080,6 +1080,7 @@ mod tests {
                 course_ids: vec!["c1".to_string()],
                 knowledge_point_ids: Vec::new(),
                 tag_ids: Vec::new(),
+                note_ids: Vec::new(),
                 min_similarity: None,
             }),
         )
