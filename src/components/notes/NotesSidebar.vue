@@ -4,18 +4,22 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import CourseFormDialog from '@/components/courses/CourseFormDialog.vue'
 import KnowledgePointFormDialog from './KnowledgePointFormDialog.vue'
 import KnowledgeTreeNode from './KnowledgeTreeNode.vue'
+import NewNoteDialog from './NewNoteDialog.vue'
+import PointNoteList from './PointNoteList.vue'
 import { useNotesStore } from '@/stores/notes'
 import { useWorkspaceStore } from '@/stores/workspace'
 import type { Course } from '@/types'
 
 const notes = useNotesStore()
 const workspace = useWorkspaceStore()
+const emit = defineEmits<{ chooseTemplate: [] }>()
 
 // 默认展开全部课程，只记录用户手动收起的课程
 const collapsedCourses = ref<Set<string>>(new Set())
 const courseDialogOpen = ref(false)
 const pointDialogOpen = ref(false)
 const creatingNote = ref(false)
+const newDialog = ref(false)
 const pointDialogCourseId = ref<string | null>(null)
 const pointDialogParentId = ref<string | null>(null)
 
@@ -44,6 +48,7 @@ function openCourseDialog(): void {
 /** 课程表单由课程管理模块共享，创建成功后同步到笔记目录 */
 function onCourseSaved(course: Course): void {
   notes.addCourse(course)
+  if (creatingNote.value) openPointDialog(course.id, undefined, true)
 }
 
 function openPointDialog(courseId?: string, parentId?: string, forNote = false): void {
@@ -58,7 +63,7 @@ function openPointDialog(courseId?: string, parentId?: string, forNote = false):
   pointDialogOpen.value = true
 }
 
-defineExpose({ startNote: () => openPointDialog(undefined, undefined, true) })
+defineExpose({ startNote: () => { newDialog.value = true } })
 
 // 侧边栏宽度拖拽
 const resizeStartX = ref(0)
@@ -206,12 +211,13 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </div>
-
-      <footer v-if="notes.courses.length" class="notes-sidebar__footer">
-        {{ notes.courses.length }} 门课程 · {{ notes.knowledgePoints.length }} 个知识点
-      </footer>
+      <section v-if="notes.selectedPointId && !workspace.sidebarCollapsed" class="point-articles">
+        <PointNoteList embedded @opened="workspace.drawer = null" @choose-template="emit('chooseTemplate')" />
+      </section>
     </div>
-
+    <NewNoteDialog :open="newDialog" @close="newDialog = false"
+      @course="newDialog = false; creatingNote = true; openCourseDialog()"
+      @point="newDialog = false; openPointDialog($event, undefined, true)" />
     <div
       v-if="!workspace.sidebarCollapsed"
       class="notes-sidebar__resizer"
@@ -235,6 +241,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.point-articles {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  max-height: 40%;
+  border-top: 1px solid var(--color-border);
+}
 .notes-sidebar {
   position: relative;
   display: flex;
@@ -271,7 +284,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   align-items: center;
   justify-content: space-between;
-  height: 46px;
+  height: 44px;
   padding: 0 8px 0 14px;
   border-bottom: 1px solid var(--color-border);
 }
@@ -302,6 +315,12 @@ onBeforeUnmount(() => {
   padding: 8px;
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+/* 短目录紧跟笔记列表，长目录与笔记列表分别滚动。 */
+.notes-sidebar__body:has(+ .point-articles) {
+  flex: 0 1 auto;
+  min-height: 0;
 }
 
 .course-list {
@@ -411,17 +430,6 @@ onBeforeUnmount(() => {
   padding: 12px 8px;
   color: var(--color-text-muted);
   font-size: 12px;
-}
-
-.notes-sidebar__footer {
-  flex: 0 0 auto;
-  padding: 8px 14px 12px;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: 11px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  border-top: 1px solid var(--color-border);
 }
 
 .notes-sidebar__resizer {

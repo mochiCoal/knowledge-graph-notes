@@ -23,6 +23,7 @@ onMounted(() => policy())
 <template>
   <section class="cloud-materials">
     <strong>课程资料原件 · {{ bytes(size) }}</strong>
+    <p>笔记和复习卡片引用的本地图片会随笔记一起备份。下方开关只控制课程资料及其分屏草稿。</p>
     <p>
       本地备份包含原件及回收站资料。{{
         enabled

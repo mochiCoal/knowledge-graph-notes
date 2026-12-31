@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
@@ -8,6 +8,10 @@ import AssistantComposer from '@/components/assistant/AssistantComposer.vue'
 import AssistantConversationList from '@/components/assistant/AssistantConversationList.vue'
 import AssistantMessageList from '@/components/assistant/AssistantMessageList.vue'
 import AssistantTopBar from '@/components/assistant/AssistantTopBar.vue'
+import AssistantMaterialPicker from '@/components/assistant/AssistantMaterialPicker.vue'
+import AssistantMaterialSession from '@/components/assistant/AssistantMaterialSession.vue'
+import { buildNoteRoute } from '@/utils/noteNavigation'
+import type { MaterialScope } from '@/components/assistant/useMaterialStudy'
 import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { notesApi } from '@/services/notes'
@@ -24,6 +28,7 @@ import {
   AI_ORGANIZE_DRAFT,
   getAssistantIndexNotice,
   parseAssistantRouteQuery,
+  type AssistantMaterialTarget,
 } from '@/utils/assistant'
 import { computeMentionOffsets, normalizeMentionTitle } from '@/utils/assistantMentions'
 import { resolveSourceNavigation } from '@/utils/assistantCitations'
@@ -56,6 +61,31 @@ const draftMentions = ref<ChatMentionInput[]>([])
 const routeNoteNotice = ref('')
 const mobilePane = ref<'list' | 'chat'>('chat')
 const composerRef = ref<InstanceType<typeof AssistantComposer> | null>(null)
+const materialScope = shallowRef<MaterialScope>()
+const picker = ref<AssistantMaterialTarget>()
+const pendingMaterials = ref(!!parseAssistantRouteQuery(route.query).materials)
+const materialMode = computed(() => !!materialScope.value || pendingMaterials.value)
+
+function chooseMaterials(target: AssistantMaterialTarget) {
+  if (assistant.activeRun || assistant.sending) {
+    routeNoteNotice.value = '请先等待当前回答完成或停止生成，再选择资料'
+    pendingMaterials.value = false
+    return
+  }
+  mobilePane.value = 'chat'
+  picker.value = target
+}
+
+function closePicker() {
+  picker.value = undefined
+  pendingMaterials.value = false
+}
+
+function exitMaterials() {
+  closePicker()
+  materialScope.value = undefined
+  void nextTick(() => composerRef.value?.focus())
+}
 
 const renameOpen = ref(false)
 const renameTarget = ref<ChatConversationSummary | null>(null)
@@ -159,6 +189,13 @@ async function consumeRouteQuery() {
   if (!parsed.hasAny) return
   consumingQuery = true
   try {
+    if (parsed.materials) {
+      pendingMaterials.value = true
+      chooseMaterials(parsed.materials)
+      await router.replace({ path: '/assistant' })
+      return
+    }
+    if (materialMode.value || picker.value) exitMaterials()
     if (parsed.noteId) assistant.createConversation()
     assistant.applyRouteQuery(parsed.mode, parsed.knowledgePointId)
     routeNoteNotice.value = ''
@@ -213,6 +250,7 @@ function reloadDetail() {
 }
 
 function openNewConversation() {
+  exitMaterials()
   draft.value = ''
   draftMentions.value = []
   routeNoteNotice.value = ''
@@ -222,6 +260,7 @@ function openNewConversation() {
 }
 
 function selectConversation(conversationId: string) {
+  exitMaterials()
   mobilePane.value = 'chat'
   void assistant.selectConversation(conversationId)
 }
@@ -231,6 +270,10 @@ function handleProviderChange(providerId: string) {
 }
 
 function handleModeChange(nextMode: ChatMode) {
+  if (materialMode.value) {
+    if (nextMode === 'qa') return
+    exitMaterials()
+  }
   assistant.setMode(nextMode)
 }
 
@@ -243,6 +286,7 @@ function fillSamplePrompt(text: string) {
 }
 
 async function handleSend() {
+  if (materialMode.value || picker.value) return
   const content = draft.value
   if (!content.trim()) return
   const mentions = draftMentions.value
@@ -349,7 +393,7 @@ onMounted(async () => {
 })
 
 watch(
-  () => [route.query.mode, route.query.kp, route.query.note, route.query.draft],
+  () => route.query,
   () => {
     if (!assistant.initialized) return
     void consumeRouteQuery()
@@ -362,7 +406,7 @@ watch(
     <div class="assistant-page__sidebar">
       <AssistantConversationList
         :conversations="assistant.conversations"
-        :current-id="assistant.currentConversationId"
+        :current-id="materialMode ? null : assistant.currentConversationId"
         :loading="assistant.listLoading"
         :error="assistant.listError"
         :deleting-id="assistant.deletingConversationId"
@@ -377,18 +421,18 @@ watch(
 
     <section class="assistant-page__main" aria-label="学习助手对话区">
       <AssistantTopBar
-        :title="conversationTitle"
-        :mode="assistant.mode"
+        :title="materialMode ? '基于资料提问' : conversationTitle"
+        :mode="materialMode ? 'qa' : assistant.mode"
         :can-use-agent="assistant.canUseAgent"
         :agent-disabled-reason="assistant.agentDisabledReason"
-        :agent-hint="agentHint"
+        :agent-hint="materialMode ? '' : agentHint"
         :providers="assistant.eligibleProviders"
         :selected-provider-id="assistant.selectedProviderId"
         :providers-loading="assistant.providersLoading"
         :saving-provider="assistant.savingProviderId"
         :topic="topic"
-        :context-knowledge-point-id="assistant.contextKnowledgePointId"
-        :target-note-title="targetNoteContext?.title"
+        :context-knowledge-point-id="materialMode ? null : assistant.contextKnowledgePointId"
+        :target-note-title="materialMode ? undefined : targetNoteContext?.title"
         :target-note-status="targetNoteContext?.status"
         :target-note-recent="targetNoteContext?.recent"
         @toggle-conversations="mobilePane = 'list'"
@@ -425,7 +469,7 @@ watch(
           </button>
         </div>
 
-        <div v-if="routeNoteNotice" class="assistant-banner assistant-banner--warning" role="alert">
+        <div v-if="routeNoteNotice && !materialMode" class="assistant-banner assistant-banner--warning" role="alert">
           <AppIcon name="alert" :size="15" />
           <span class="assistant-banner__text">{{ routeNoteNotice }}</span>
           <button class="assistant-banner__dismiss" type="button" @click="routeNoteNotice = ''">
@@ -445,7 +489,19 @@ watch(
         </div>
       </div>
 
+      <AssistantMaterialSession
+        v-if="materialScope"
+        :scope="materialScope"
+        :provider-id="assistant.selectedProviderId"
+        :provider-busy="assistant.savingProviderId || assistant.providersLoading"
+        :blocked="Boolean(assistant.chatBlockReason)"
+        @change="chooseMaterials({})"
+        @exit="exitMaterials"
+        @view="(saved, type) => router.push(type === 'note' ? buildNoteRoute(saved.point_id, saved.note_id)
+          : { name: 'knowledge-points', params: { courseId: saved.course_id }, query: { point: saved.point_id } })"
+      />
       <AssistantMessageList
+        v-else-if="!pendingMaterials"
         :messages="messages"
         :topic="topic"
         :conversation-id="assistant.currentConversationId"
@@ -465,7 +521,7 @@ watch(
         @undo-action="handleUndoAction"
       />
 
-      <div class="assistant-page__composer">
+      <div v-if="!materialMode" class="assistant-page__composer">
         <p v-if="retrievalNotice" class="assistant-retrieval-hint" role="note">
           <AppIcon name="alert" :size="13" />
           <span>{{ retrievalNotice }}</span>
@@ -482,12 +538,15 @@ watch(
           :disabled="Boolean(assistant.chatBlockReason)"
           :disabled-reason="assistant.chatBlockReason"
           @send="handleSend"
+          @select-materials="chooseMaterials({})"
           @update:mentions="draftMentions = $event"
           @stop="handleStop"
         />
       </div>
     </section>
 
+    <AssistantMaterialPicker v-if="picker" :key="JSON.stringify(picker)" :target="picker" :current="materialScope"
+      @close="closePicker" @select="materialScope = $event; closePicker()" @library="router.push('/materials')" />
     <BaseModal :open="renameOpen" title="重命名对话" :width="420" @close="closeRename">
       <form class="rename-form" @submit.prevent="submitRename">
         <label class="rename-form__label" for="assistant-rename-input">

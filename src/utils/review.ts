@@ -1,3 +1,4 @@
+import { mapOutsideMath } from './markdownMath'
 import type {
   CardDiagnostic,
   ListReviewCardsInput,
@@ -680,6 +681,8 @@ export interface SelectionCardPlanInput {
   content: string
   selectionStart: number
   selectionEnd: number
+  /** 工作区将答案原样交给解析器，并在确认前核对实际回读的背面。 */
+  preserveAnswer?: boolean
   /** 问答卡正面问题；缺省使用占位问题 */
   front?: string
 }
@@ -726,7 +729,7 @@ function escapeCardTagTokens(text: string): string {
 }
 
 function escapeClozeBraces(text: string): string {
-  return text.replace(/\{\{/g, '\\{\\{').replace(/\}\}/g, '\\}\\}')
+  return mapOutsideMath(text, plain => plain.replace(/\{\{/g, '\\{\\{').replace(/\}\}/g, '\\}\\}'))
 }
 
 function collapseSelectionLines(raw: string): string {
@@ -934,7 +937,7 @@ export function buildSelectionCardPlan(
 
   if (kind === 'basic') {
     front = sanitizeBasicFront(input.front ?? DEFAULT_SELECTION_CARD_FRONT)
-    const answer = sanitizeBasicAnswer(selectedText)
+    const answer = input.preserveAnswer ? selectedText : sanitizeBasicAnswer(selectedText)
     cardParagraph = `${front} :: ${answer} #card`
   } else {
     const startLine = findLineIndexForOffset(
@@ -963,7 +966,7 @@ export function buildSelectionCardPlan(
         stripped.length,
       )
       const contextUnsafe =
-        /\{\{/.test(stripped) || /(^|\s)#card/.test(stripped)
+        escapeClozeBraces(stripped) !== stripped || /(^|\s)#card/.test(stripped)
 
       if (!contextUnsafe) {
         const selectedForMarker = escapeClozeBraces(

@@ -20,7 +20,16 @@ export interface CreateKnowledgePointInput {
   description: string
 }
 
-/** 保存笔记入参（noteId 为空表示新建） */
+export interface CreateIndependentNoteInput {
+  knowledgePointId: string
+  createId: string
+  title: string
+  content: string
+}
+
+export type CreationState = { status: 'missing' | 'invalid' } | { status: 'saved', note: Note }
+
+/** 空 ID 仅供旧调用方复用最近文章。 */
 export interface SaveNoteInput {
   noteId: string | null
   knowledgePointId: string
@@ -28,6 +37,7 @@ export interface SaveNoteInput {
   content: string
   /** 非普通保存时携带，例如 Markdown 导入覆盖传 'import' */
   saveReason?: SaveReason
+  expected?: { updatedAt: string, title: string, content: string, append: boolean }
 }
 
 export const NOTE_HISTORY_SOURCE_LABELS: Record<string, string> = {
@@ -84,6 +94,12 @@ export const notesApi = {
   listPointNotes: (knowledgePointId: string) =>
     invokeCommand<[string, string][]>('list_point_notes', { knowledgePointId }),
 
+  createIndependentNote: (input: CreateIndependentNoteInput) =>
+    invokeCommand<Note>('create_independent_note', { ...input }),
+
+  checkNoteCreation: (knowledgePointId: string, createId: string) =>
+    invokeCommand<CreationState>('check_note_creation', { knowledgePointId, createId }),
+
   saveNote: (input: SaveNoteInput) =>
     invokeCommand<Note>('save_note', {
       noteId: input.noteId,
@@ -91,6 +107,7 @@ export const notesApi = {
       title: input.title,
       content: input.content,
       saveReason: input.saveReason ?? null,
+      ...(input.expected ? { expected: input.expected } : {}),
     }),
 
   /** 移入回收站（软删除），重复删除幂等成功 */

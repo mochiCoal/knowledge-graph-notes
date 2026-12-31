@@ -16,6 +16,14 @@ pub const BACKFILL_SETTING_KEY: &str = "review.backfill_v1";
 const CARD_ACTIVE: &str = "active";
 const CARD_ORPHANED: &str = "orphaned";
 
+/// 普通文字追加时复习增量必须为空，不能顺带重建已有卡片或回收孤儿卡。
+pub(crate) fn check_unchanged_cards(before: &str, after: &str) -> Result<(), String> {
+    if parse_note_cards(after).cards != parse_note_cards(before).cards {
+        return Err("新增文字会改变复习卡片，请检查标记或改存独立笔记".into());
+    }
+    Ok(())
+}
+
 fn db_error(context: &str, error: impl std::fmt::Display) -> String {
     format!("{context}失败：{error}")
 }

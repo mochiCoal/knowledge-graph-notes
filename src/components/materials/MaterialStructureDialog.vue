@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { message, type Material, type MaterialSection } from '@/services/materials'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { materialStudy } from '@/services/materialStudy'
@@ -70,14 +71,19 @@ async function apply() {
         :style="{ marginLeft: Math.min(depths[i], 5) * 14 + 'px' }">
         <label><input type="checkbox" v-model="row.selected" /> {{ i + 1 }}</label>
         <input class="title" v-model="row.title" maxlength="80" :disabled="!!row.merge" aria-label="知识点标题" />
-        <select v-model="row.parent" aria-label="父知识点" :disabled="!!row.merge">
-          <option :value="null">顶层</option>
+        <FilterSelect
+          :model-value="row.parent ?? ''"
+          aria-label="父知识点"
+          :disabled="!!row.merge"
+          @update:model-value="row.parent = $event === '' ? null : Number($event)"
+        >
+          <option value="">顶层</option>
           <option v-for="(p, j) in rows.slice(0, i)" :key="j" :value="j">归入 {{ j + 1 }} · {{ p.title }}</option>
-        </select>
-        <select v-model="row.merge" aria-label="合并到已有知识点">
+        </FilterSelect>
+        <FilterSelect v-model="row.merge" aria-label="合并到已有知识点">
           <option value="">{{ sameName(row.title) ? '同名合并' : '新增或同名合并' }}</option>
           <option v-for="p in points" :key="p.id" :value="p.id">合并到 {{ p.title }}</option>
-        </select>
+        </FilterSelect>
         <small>{{ locatorLabel(item.kind, row.locator) }}</small>
       </div>
     </fieldset>
@@ -94,7 +100,7 @@ fieldset { display: grid; gap: 10px; border: 0; padding: 0; min-width: 0; max-he
 .line { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .branch { border-left: 2px solid var(--color-border); padding-left: 8px; }
 .title { flex: 1; min-width: 130px; }
-textarea, select, input.title {
+textarea, input.title {
   color: inherit;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
@@ -102,6 +108,6 @@ textarea, select, input.title {
   padding: 6px;
 }
 textarea { width: 100%; }
-select { max-width: 155px; }
+.filter-select { max-width: 155px; }
 small { color: var(--color-text-secondary); overflow-wrap: anywhere; }
 </style>

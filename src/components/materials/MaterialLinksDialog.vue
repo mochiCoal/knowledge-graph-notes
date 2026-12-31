@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { message, materials, type Material, type MaterialPointLink, type MaterialTag } from '@/services/materials'
 import { tagsApi } from '@/services/tags'
@@ -199,12 +200,12 @@ async function detachTag(tag: MaterialTag) {
             </button>
           </div>
           <div class="add-row">
-            <select v-model="linkPointId" class="select" aria-label="选择知识点" :disabled="busy || !points.length">
+            <FilterSelect v-model="linkPointId" class="select" aria-label="选择知识点" :disabled="busy || !points.length">
               <option value="">选择同一课程的知识点</option>
               <option v-for="point in points" :key="point.id" :value="point.id">
                 {{ point.title }}
               </option>
-            </select>
+            </FilterSelect>
             <input
               v-model="linkLocator"
               class="input"
@@ -250,12 +251,12 @@ async function detachTag(tag: MaterialTag) {
             </span>
           </div>
           <div class="add-row">
-            <select v-model="tagChoice" class="select" aria-label="选择已有标签" :disabled="busy || !availableTags.length">
+            <FilterSelect v-model="tagChoice" class="select" aria-label="选择已有标签" :disabled="busy || !availableTags.length">
               <option value="">选择已有标签</option>
               <option v-for="tag in availableTags" :key="tag.id" :value="tag.id">
                 {{ tag.name }}
               </option>
-            </select>
+            </FilterSelect>
             <button
               type="button"
               class="ghost-button"

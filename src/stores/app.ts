@@ -2,18 +2,20 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 const SIDEBAR_STORAGE_KEY = 'kgn:sidebar-collapsed'
+const NOTES_SIDEBAR_STORAGE_KEY = 'kgn:notes:nav-collapsed'
 
-function readStoredCollapsed(): boolean {
+function readStoredCollapsed(key: string, fallback: boolean): boolean {
   try {
-    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
+    const value = window.localStorage.getItem(key)
+    return value === '1' || (value !== '0' && fallback)
   } catch {
-    return false
+    return fallback
   }
 }
 
-function persistCollapsed(collapsed: boolean): void {
+function persistCollapsed(key: string, collapsed: boolean): void {
   try {
-    window.localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0')
+    window.localStorage.setItem(key, collapsed ? '1' : '0')
   } catch {
     // localStorage 不可用时忽略，仅影响侧边栏折叠状态的记忆
   }
@@ -26,7 +28,13 @@ function persistCollapsed(collapsed: boolean): void {
  * 搜索面板由 AppLayout 挂载，任何页面都可以通过 `openSearch()` 打开。
  */
 export const useAppStore = defineStore('app', () => {
-  const preferredCollapsed = ref(readStoredCollapsed())
+  // 写作区默认只显示图标。窗口变窄时的临时收起不写入任一偏好。
+  const notesNavigation = ref(false)
+  const globalCollapsed = ref(readStoredCollapsed(SIDEBAR_STORAGE_KEY, false))
+  const writingCollapsed = ref(readStoredCollapsed(NOTES_SIDEBAR_STORAGE_KEY, true))
+  const preferredCollapsed = computed(() =>
+    notesNavigation.value ? writingCollapsed.value : globalCollapsed.value,
+  )
   const compactNavigation = ref(false)
   const expandedOverride = ref(false)
   const focusMode = ref(false)
@@ -40,7 +48,8 @@ export const useAppStore = defineStore('app', () => {
   }
 
   function setSidebarCollapsed(collapsed: boolean): void {
-    preferredCollapsed.value = collapsed
+    if (notesNavigation.value) writingCollapsed.value = collapsed
+    else globalCollapsed.value = collapsed
     expandedOverride.value = !collapsed
   }
 
@@ -56,10 +65,12 @@ export const useAppStore = defineStore('app', () => {
     searchOpen.value = !searchOpen.value
   }
 
-  watch(preferredCollapsed, persistCollapsed)
+  watch(globalCollapsed, value => persistCollapsed(SIDEBAR_STORAGE_KEY, value))
+  watch(writingCollapsed, value => persistCollapsed(NOTES_SIDEBAR_STORAGE_KEY, value))
 
   return {
     sidebarCollapsed,
+    notesNavigation,
     preferredCollapsed,
     compactNavigation,
     expandedOverride,

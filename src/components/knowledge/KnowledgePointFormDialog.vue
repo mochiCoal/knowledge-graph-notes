@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { useKnowledgePointsStore } from '@/stores/knowledgePoints'
 import type { KnowledgePoint, KnowledgePointNode } from '@/types'
 
@@ -157,12 +158,12 @@ async function submit(): Promise<void> {
           父知识点
           <span class="field__hint">不选择则作为顶层知识点</span>
         </span>
-        <select v-model="parentId" class="select">
+        <FilterSelect v-model="parentId" class="select">
           <option value="">作为顶层知识点</option>
           <option v-for="option in parentOptions" :key="option.id" :value="option.id">
             {{ option.label }}
           </option>
-        </select>
+        </FilterSelect>
       </label>
 
       <label class="field">

@@ -22,6 +22,7 @@ const notesMock = vi.hoisted(() => ({
   listPointNotes: vi.fn(),
   getNote: vi.fn(),
   saveNote: vi.fn(),
+  createIndependentNote: vi.fn(),
 }))
 const reviewMock = vi.hoisted(() => ({
   previewNoteCards: vi.fn(),
@@ -106,7 +107,8 @@ describe('MaterialWriteDialog 写入前预览确认', () => {
     pointsMock.listByCourse.mockReset().mockResolvedValue([{ id: 'p1', title: '导数' }])
     notesMock.listPointNotes.mockReset().mockResolvedValue([])
     notesMock.getNote.mockReset().mockResolvedValue(null)
-    notesMock.saveNote.mockReset().mockResolvedValue({ id: 'n2', title: '讲义 摘录' })
+    notesMock.saveNote.mockReset().mockResolvedValue({ id:'A', title:'课堂笔记' })
+    notesMock.createIndependentNote.mockReset().mockResolvedValue({ id: 'n2', title: '讲义 摘录' })
     reviewMock.previewNoteCards.mockReset()
   })
 
@@ -146,6 +148,32 @@ describe('MaterialWriteDialog 写入前预览确认', () => {
     apps.push(app)
     return { root, events }
   }
+
+  it.each([true,false])('追加到同名 A 核对原文并保留尾部空白，过期 %s', async stale => {
+    notesMock.listPointNotes.mockResolvedValue([['B','课堂笔记'],['A','课堂笔记']])
+    const a = {id:'A', knowledge_point_id:'p1', title:'课堂笔记', content:'原文  \n', updated_at:'t'}
+    notesMock.getNote.mockResolvedValueOnce(a).mockResolvedValueOnce(stale ? {...a,content:'变化'} : a)
+    const {root} = mount({mode:'note',markdown:'补充',quote:''})
+    await flush()
+    const target = allNodes(root).find(n => n.type === 'select' && n.options.some(o => o.value === 'A'))!
+    expect(target.props.class).toContain('filter-select')
+    target.value = 'A'
+    ;(target.props.onChange as (event: unknown) => void)({ target })
+    await flush()
+    const btn = findButton(root,'确认写入笔记')
+    expect(btn.props.disabled).toBe(false)
+    tap(btn)
+    tap(btn)
+    await flush()
+    expect(notesMock.createIndependentNote).not.toHaveBeenCalled()
+    expect(notesMock.saveNote).toHaveBeenCalledTimes(stale ? 0 : 1)
+    if (!stale) {
+      const p = notesMock.saveNote.mock.calls[0][0]
+      expect(p.noteId).toBe('A')
+      expect(p.content.startsWith(a.content)).toBe(true)
+      expect(p.content).toContain('material://m1#page:2')
+    }
+  })
 
   it('摘录模式展示来源定位并保存稳定引用需要的范围与笔记', async () => {
     const { root, events } = mount({
@@ -227,16 +255,17 @@ describe('MaterialWriteDialog 写入前预览确认', () => {
     expect(confirm.props.disabled).toBe(false)
     tap(confirm)
     await flush()
-    expect(notesMock.saveNote).toHaveBeenCalledTimes(1)
-    expect(notesMock.saveNote).toHaveBeenCalledWith(
+    expect(notesMock.saveNote).not.toHaveBeenCalled()
+    expect(notesMock.createIndependentNote).toHaveBeenCalledTimes(1)
+    expect(notesMock.createIndependentNote).toHaveBeenCalledWith(
       expect.objectContaining({
-        noteId: null,
+        createId: expect.any(String),
         knowledgePointId: 'p1',
         title: '讲义 制卡',
       }),
     )
     const savedContent = String(
-      (notesMock.saveNote.mock.calls[0][0] as { content: string }).content,
+      (notesMock.createIndependentNote.mock.calls[0][0] as { content: string }).content,
     )
     expect(savedContent).toContain('导数的定义是什么？ :: 导数的定义 #card')
     expect(savedContent).toContain('[来源：讲义（第 2 页）](material://m1#page:2)')
@@ -264,8 +293,8 @@ describe('MaterialWriteDialog 写入前预览确认', () => {
     expect(confirm.props.disabled).toBe(false)
     tap(confirm)
     await flush()
-    expect(notesMock.saveNote).toHaveBeenCalledWith({
-      noteId: null,
+    expect(notesMock.createIndependentNote).toHaveBeenCalledWith({
+      createId: expect.any(String),
       knowledgePointId: 'p1',
       title: '第一章',
       content:

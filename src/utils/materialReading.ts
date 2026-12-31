@@ -225,7 +225,7 @@ export function textSectionsFromBlocks(
         : (heading || content.split('\n', 1)[0]).slice(0, 80)
     const locator =
       kind === 'pptx' ? formatLocator('pptx', pageNumber) : formatLocator('docx', index)
-    sections.push({ locator, title, content: content.slice(0, 120_000) })
+    sections.push({ locator, title, content })
   })
   if (kind === 'pptx' && !sections.length) {
     return [
@@ -244,30 +244,32 @@ export function toIndexSections(sections: MaterialSection[]): MaterialSection[] 
   for (const section of sections) {
     const content = section.content.trim()
     if (!content) continue
-    result.push({
-      locator: section.locator,
-      title: section.title.trim().slice(0, 120),
-      content: content.slice(0, 120_000),
-    })
-    if (result.length >= 20_000) break
+    for (let start = 0; start < content.length;) {
+      if (result.length >= 20_000) throw Error('超过 20000 段，未替换旧索引，请拆分文件')
+      let end = Math.min(start + 120_000, content.length)
+      if (end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1])) end--
+      result.push({ locator: section.locator, title: section.title.trim().slice(0, 120), content: content.slice(start, end) })
+      start = end
+    }
   }
   return result
 }
 
-export async function indexPreviewSections(id: string, model: Preview): Promise<number> {
-  if (!model.sections) return 0
-  const sections = toIndexSections(await model.sections())
-  if (!sections.length) {
-    await materials.indexSections(id, [])
-    return 0
-  }
-  return materials.indexSections(id, sections)
+export function writeMaterialIndex(item: Material, model: Preview, raw: MaterialSection[]) {
+  const sections = toIndexSections(raw)
+  const paged = item.kind === 'pdf' || item.kind === 'pptx'
+  const total = paged ? model.total : model.blockCount?.() ?? model.text?.length ?? raw.length
+  const visited = paged ? Math.min(20_000, total) : total
+  return materials.indexSections(item.id, sections, { digest: item.digest, total, visited })
 }
 
 export async function rebuildMaterialIndex(item: Material, signal: AbortSignal): Promise<number> {
   const { preview } = await import('@/utils/materialPreview')
   const model = await preview(item, false, signal)
-  return indexPreviewSections(item.id, model)
+  if (!model.sections) throw Error('当前资料无法提取文字')
+  const raw = await model.sections()
+  signal.throwIfAborted()
+  return writeMaterialIndex(item, model, raw)
 }
 
 export function nearestElementByAttr(

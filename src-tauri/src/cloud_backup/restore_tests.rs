@@ -230,6 +230,31 @@ fn modify_local_note(env: &TestEnv) {
 }
 
 #[test]
+fn note_images_encrypted_backup_restores_files_missing_on_this_device() {
+    let env = TestEnv::folder();
+    let png = include_bytes!("../../icons/32x32.png");
+    let link = crate::note_images::test_image(&env.db_path, png);
+    let path = env.db_path.parent().unwrap().join(&link);
+    let content = format!("![示意图]({link}) :: $E=mc^2$ #card");
+    {
+        let conn = env.open_db();
+        conn.execute("UPDATE notes SET content=?1 WHERE id='n1'", [&content]).unwrap();
+        crate::review::sync::sync_note_cards(&conn, "n1", &content, Utc::now()).unwrap();
+    }
+    let meta = make_baseline_backup(&env);
+    fs::remove_file(&path).unwrap();
+    assert!(!path.exists());
+    env.service.restore_from_cloud_backup(&env.config_id, &meta.id, None, None).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), png);
+    assert!(!table_exists(&env.db_path, "note_images_v1"));
+    let conn = env.open_db();
+    let front: String = conn.query_row(
+        "SELECT front_md FROM review_cards WHERE note_id='n1'", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(front, format!("![示意图]({link})"));
+}
+
+#[test]
 fn restore_success_replaces_database_resets_state_and_emits_events() {
     let env = TestEnv::folder();
     let old_device_id = current_device_id(&env);
@@ -514,7 +539,7 @@ fn restore_v6_snapshot_upgrades_to_latest_and_keeps_history_trash_usable() {
         .restore_from_cloud_backup(&env.config_id, &meta.id, None, None)
         .expect("旧 v6 云快照应恢复成功");
     assert_eq!(result.database.counts.note_count, 4);
-    assert_eq!(crate::db::current_schema_version(), 13);
+    assert_eq!(crate::db::current_schema_version(), 15);
     for table in [
         "note_versions",
         "note_trash",

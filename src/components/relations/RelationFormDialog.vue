@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { useRelationsStore } from '@/stores/relations'
 import type { RelationDetail } from '@/types'
 
@@ -153,7 +154,7 @@ async function submit(): Promise<void> {
             源知识点
             <span class="field__hint">关联的起点</span>
           </span>
-          <select v-model="sourceId" class="select">
+          <FilterSelect v-model="sourceId" class="select">
             <option value="" disabled>请选择源知识点</option>
             <optgroup
               v-for="{ course, points } in pointsByCourse"
@@ -164,7 +165,7 @@ async function submit(): Promise<void> {
                 {{ point.title }}
               </option>
             </optgroup>
-          </select>
+          </FilterSelect>
         </label>
 
         <label class="field">
@@ -172,7 +173,7 @@ async function submit(): Promise<void> {
             目标知识点
             <span class="field__hint">不能与源知识点相同</span>
           </span>
-          <select v-model="targetId" class="select">
+          <FilterSelect v-model="targetId" class="select">
             <option value="" disabled>请选择目标知识点</option>
             <optgroup
               v-for="{ course, points } in pointsByCourse"
@@ -188,7 +189,7 @@ async function submit(): Promise<void> {
                 {{ point.title }}
               </option>
             </optgroup>
-          </select>
+          </FilterSelect>
         </label>
       </template>
 
@@ -197,12 +198,12 @@ async function submit(): Promise<void> {
           关联类型
           <span class="field__hint">{{ directionHint }}</span>
         </span>
-        <select v-model="typeId" class="select">
+        <FilterSelect v-model="typeId" class="select">
           <option value="" disabled>请选择关联类型</option>
           <option v-for="type in store.types" :key="type.id" :value="type.id">
             {{ type.label }}{{ type.directed ? '（有向）' : '（无向）' }}
           </option>
-        </select>
+        </FilterSelect>
       </label>
 
       <label class="field">

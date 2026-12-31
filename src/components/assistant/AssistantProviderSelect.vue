@@ -1,5 +1,7 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import type { InferenceProvider } from '@/types/rag'
 
 const props = defineProps<{
@@ -14,31 +16,36 @@ const emit = defineEmits<{
   'update:modelValue': [providerId: string]
 }>()
 
-function onChange(event: Event) {
-  emit('update:modelValue', (event.target as HTMLSelectElement).value)
+function providerLabel(provider: InferenceProvider) {
+  return `${provider.label} · ${provider.model}`
 }
+
+const selectedLabel = computed(() => {
+  const provider = props.providers.find((item) => item.id === props.modelValue)
+  return provider ? providerLabel(provider) : undefined
+})
 </script>
 
 <template>
-  <label class="provider-select" :class="{ 'is-loading': loading || saving }">
+  <div class="provider-select">
     <span v-if="loading || saving" class="spinner provider-select__spinner" aria-hidden="true" />
     <AppIcon v-else name="sparkles" :size="14" class="provider-select__icon" />
-    <select
+    <FilterSelect
       class="provider-select__control"
-      :value="props.modelValue ?? ''"
+      :model-value="props.modelValue ?? ''"
+      :title="selectedLabel"
       :disabled="props.disabled || props.loading || props.saving || props.providers.length === 0"
       aria-label="对话模型"
-      @change="onChange"
+      @update:model-value="emit('update:modelValue', $event)"
     >
-      <option value="" disabled>
-        {{ props.providers.length > 0 ? '选择对话模型' : '暂无可用对话模型' }}
-      </option>
+      <!-- 列表异步载入时替换占位项，让原生 selectedcontent 同步更新。 -->
+      <option v-if="props.providers.length" value="" disabled hidden>选择对话模型</option>
+      <option v-else value="" disabled hidden>暂无可用对话模型</option>
       <option v-for="provider in props.providers" :key="provider.id" :value="provider.id">
-        {{ provider.label }} · {{ provider.model }}
+        {{ providerLabel(provider) }}
       </option>
-    </select>
-    <AppIcon name="chevron-right" :size="14" class="provider-select__chevron" />
-  </label>
+    </FilterSelect>
+  </div>
 </template>
 
 <style scoped>
@@ -47,27 +54,7 @@ function onChange(event: Event) {
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  max-width: 260px;
-  height: 34px;
-  color: var(--color-text-secondary);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  transition:
-    border-color var(--transition-fast),
-    background-color var(--transition-fast);
-}
-
-.provider-select:hover {
-  background: var(--color-surface-hover);
-}
-
-.provider-select:focus-within {
-  border-color: var(--color-accent-border);
-}
-
-.provider-select.is-loading {
-  opacity: 0.8;
+  max-width: 276px;
 }
 
 .provider-select__icon,
@@ -87,32 +74,21 @@ function onChange(event: Event) {
 
 .provider-select__control {
   width: 100%;
-  min-width: 0;
-  height: 100%;
-  padding: 0 30px 0 31px;
-  overflow: hidden;
-  color: var(--color-text);
+  height: 34px;
+  padding-left: 31px;
   font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  appearance: none;
-  cursor: pointer;
-  background: transparent;
-  border: 0;
-  outline: none;
+}
+
+.provider-select__control::picker(select) {
+  position-area: block-end span-inline-start;
+  position-try-fallbacks: flip-block;
+  min-width: min(100vw - 16px, anchor-size(width));
+  margin-inline-end: 0;
 }
 
 .provider-select__control:disabled {
   cursor: not-allowed;
   opacity: 0.65;
-}
-
-.provider-select__chevron {
-  position: absolute;
-  right: 9px;
-  color: var(--color-text-muted);
-  pointer-events: none;
-  transform: rotate(90deg);
 }
 
 @container chat (max-width: 520px) {

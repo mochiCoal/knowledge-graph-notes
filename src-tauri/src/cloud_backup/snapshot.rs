@@ -52,6 +52,7 @@ const RAG_DERIVED_TABLES: &[&str] = &[
 ];
 
 const MATERIAL_DERIVED_TABLES: &[&str] = &[
+    "material_extraction_state",
     "material_sections",
     "material_index_state",
     "material_ocr_pages",
@@ -113,6 +114,7 @@ const FINGERPRINT_TABLES: &[&str] = &[
     "trash_subtrees",
     "ai_card_proposals",
     "materials",
+    "material_pdf_outlines",
 ];
 
 const DEVICE_ID_SETTING_KEY: &str = "cloud_backup.device_id";
@@ -485,7 +487,12 @@ pub(crate) fn compute_content_fingerprint(conn: &Connection) -> Result<String, S
         b"kgn-content-fingerprint-v2",
     );
 
-    for table in FINGERPRINT_TABLES {
+    // 带图的新快照必须区别于只保存了 Markdown 链接的旧快照。
+    // 没有图片时保留原来的指纹，避免无变化的备份被重复上传。
+    let image_table = conn.table_exists(None, "note_images_v1")
+        .map_err(|e| snapshot_error(e.to_string()))?
+        .then_some("note_images_v1");
+    for table in FINGERPRINT_TABLES.iter().copied().chain(image_table) {
         let columns = load_table_columns(conn, table)?;
         write_tagged(&mut hasher, b"table", table.as_bytes());
 
@@ -574,6 +581,8 @@ fn build_snapshot_file(
 
     prune_snapshot(&copy_conn, request.include_rag_index)?;
     crate::materials::pack(&copy_conn, db_path, true).map_err(snapshot_error)?;
+    // 先按本机设置移除未启用云备份的课程资料及分屏草稿，再收集剩余图片。
+    crate::note_images::pack_cloud(&copy_conn, db_path).map_err(snapshot_error)?;
     let counts_before_vacuum = business_counts(&copy_conn)?;
 
     copy_conn
@@ -985,6 +994,43 @@ mod tests {
     }
 
     #[test]
+    fn note_images_affect_fingerprint_and_follow_retained_drafts() {
+        let fixture = Fixture::new();
+        seed_all(&fixture.conn);
+        let png = include_bytes!("../../icons/32x32.png");
+        let note = crate::note_images::test_image(&fixture.db_path, png);
+        let draft = crate::note_images::test_image(&fixture.db_path, include_bytes!("../../icons/128x128.png"));
+        fixture.conn.execute("UPDATE notes SET content=?1", [format!("![图]({note})")]).unwrap();
+        let base = fixture.db_path.with_file_name("materials");
+        fs::create_dir_all(base.join("originals")).unwrap();
+        let key = format!("{:x}", Sha256::digest(b"md"));
+        fs::write(base.join("originals").join(&key), b"md").unwrap();
+        fixture.conn.execute(
+            "INSERT INTO materials(id,course_id,name,original,kind,size,digest,created_at,updated_at)
+             VALUES('m1','c1','n.md','n.md','md',2,?1,'t','t')", [&key],
+        ).unwrap();
+        fixture.conn.execute("INSERT INTO material_note_drafts VALUES('m1',?1,'t')",
+            [format!("![草稿图]({draft})")]).unwrap();
+        let snapshot = ready_snapshot(&fixture, &fixture.request(false));
+        let c = open_connection(snapshot.path()).unwrap();
+        assert_eq!(fixture.count(&c, "note_images_v1"), 1);
+        assert_eq!(c.query_row("SELECT data FROM note_images_v1", [], |r| r.get::<_, Vec<u8>>(0)).unwrap(), png);
+        c.execute_batch("DROP TABLE note_images_v1").unwrap();
+        let links_only = compute_content_fingerprint(&c).unwrap();
+        assert_ne!(snapshot.content_fingerprint, links_only);
+        assert_eq!(snapshot.content_fingerprint, fingerprint_for(&fixture, false));
+        fs::write(base.join("cloud-opt-in"), b"yes").unwrap();
+        let full = ready_snapshot(&fixture, &fixture.request(false));
+        let restored = fixture.root.join("new-device").join("restored.db");
+        fs::create_dir_all(restored.parent().unwrap()).unwrap();
+        crate::backup::replace_database(full.path(), &restored).unwrap();
+        for link in [note, draft] {
+            assert_eq!(fs::read(restored.parent().unwrap().join(&link)).unwrap(),
+                fs::read(fixture.db_path.parent().unwrap().join(link)).unwrap());
+        }
+    }
+
+    #[test]
     fn materials_are_opt_in_and_only_real_changes_affect_snapshots() {
         let fixture = Fixture::new();
         seed_all(&fixture.conn);
@@ -997,10 +1043,19 @@ mod tests {
             "INSERT INTO materials (id,course_id,name,original,kind,size,digest,created_at,updated_at)
              VALUES('m1','c1','t.txt','t.txt','txt',2,?1,'t','t')", [&key],
         ).unwrap();
+        fixture.conn.execute("INSERT INTO material_pdf_outlines VALUES('m1',?1,2,1,1,'current','previous','operation','hash','t')", [&key]).unwrap();
         assert_eq!(baseline, fingerprint_for(&fixture, false));
+        {
+            let excluded = ready_snapshot(&fixture,&fixture.request(false));
+            assert_eq!(fixture.count(&open_connection(excluded.path()).unwrap(),"material_pdf_outlines"),0);
+        }
         fs::write(base.join("cloud-opt-in"), b"yes").unwrap();
         let enabled = fingerprint_for(&fixture, false);
         assert_ne!(baseline, enabled);
+        fixture.conn.execute("UPDATE material_pdf_outlines SET current_json='revised'", []).unwrap();
+        let revised = fingerprint_for(&fixture,false);
+        assert_ne!(enabled,revised);
+        let enabled = revised;
         fs::create_dir_all(base.join("previews")).unwrap();
         fs::write(base.join("previews/page"), b"cache").unwrap();
         assert_eq!(enabled, fingerprint_for(&fixture, false));
@@ -1011,6 +1066,8 @@ mod tests {
         fs::create_dir_all(restored.parent().unwrap()).unwrap();
         crate::backup::replace_database(draft.path(), &restored).unwrap();
         assert_eq!(fs::read(restored.with_file_name("materials").join("originals").join(key)).unwrap(), b"p0");
+        let c = open_connection(&restored).unwrap();
+        assert_eq!(c.query_row("SELECT current_json||previous_json FROM material_pdf_outlines",[], |r|r.get::<_,String>(0)).unwrap(),"revisedprevious");
     }
 
     #[test]

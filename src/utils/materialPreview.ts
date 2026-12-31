@@ -6,6 +6,7 @@ import MarkdownIt from 'markdown-it'
 export type Block = { text?: string; heading?: boolean; image?: string; table?: string[][] }
 export type Preview = {
   total: number
+  blockCount?: () => number
   page?: (index: number) => Block[]
   text?: string
   pdf?: PDFDocumentProxy
@@ -143,6 +144,7 @@ export function officePreview(files: Files, kind: string, signal: AbortSignal): 
   }
   return {
     total: keys.length,
+    blockCount: docx ? () => page(1, false).length : undefined,
     page: (index: number) => page(index),
     async sections() {
       signal.throwIfAborted()

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { knowledgePointsApi } from '@/services/knowledgePoints'
 import { message, materials, type Material } from '@/services/materials'
 import { notesApi } from '@/services/notes'
 import { parseReviewError, reviewApi } from '@/services/review'
-import type { KnowledgePoint } from '@/types'
+import { newWriteIntent, writePreview } from '@/services/noteWrite'
+import { noteChoices } from '@/utils/noteNavigation'
+import type { KnowledgePoint, Note } from '@/types'
 import type { CardDiagnostic, PreviewNoteCard } from '@/types/review'
 import {
   buildSelectionCardPlan,
@@ -41,6 +44,8 @@ const targetPointId = ref('')
 const notesList = ref<[string, string][]>([])
 const noteTarget = ref('new')
 const newNoteTitle = ref('')
+let create = newWriteIntent()
+const original = ref<Note | null>(null)
 const existingTitle = ref('')
 const existingContent = ref('')
 const notesLoading = ref(false)
@@ -126,8 +131,8 @@ const noteBlock = computed(() => {
 })
 const finalNoteContent = computed(() => {
   if (props.mode === 'excerpt') return ''
-  if (noteTarget.value === 'new' || !existingContent.value.trim()) return noteBlock.value
-  const base = existingContent.value.trimEnd()
+  if (noteTarget.value === 'new' || !existingContent.value) return noteBlock.value
+  const base = existingContent.value
   return base ? `${base}\n\n${noteBlock.value}` : noteBlock.value
 })
 const previewHtml = computed(() => renderMarkdown(finalNoteContent.value))
@@ -153,7 +158,7 @@ const canConfirm = computed(() => {
   if (!targetPointId.value || !finalNoteContent.value.trim()) return false
   if (notesLoading.value) return false
   if (noteTarget.value === 'new') return !!newNoteTitle.value.trim()
-  return true
+  return original.value?.id === noteTarget.value && original.value.knowledge_point_id === targetPointId.value
 })
 
 function clearPreviewTimer() {
@@ -212,6 +217,8 @@ watch(
 
 async function loadNotesForPoint(pointId: string) {
   const token = ++notesToken
+  noteContentToken++
+  original.value = null
   notesList.value = []
   noteTarget.value = 'new'
   existingTitle.value = ''
@@ -235,20 +242,21 @@ watch(targetPointId, (pointId) => {
 })
 
 watch(noteTarget, async (target) => {
+  original.value = null
+  const token = ++noteContentToken
   existingTitle.value = ''
   existingContent.value = ''
   notesError.value = ''
   if (target === 'new' || !targetPointId.value || !props.open) return
-  const token = ++noteContentToken
   notesLoading.value = true
   try {
     const note = await notesApi.getNote(targetPointId.value, target)
     if (token !== noteContentToken) return
-    if (!note) {
+    if (!note || note.id !== target || note.knowledge_point_id !== targetPointId.value) {
       notesError.value = '目标笔记不存在或已移入回收站'
-      noteTarget.value = 'new'
       return
     }
+    original.value = note
     existingTitle.value = note.title
     existingContent.value = note.content
   } catch (e) {
@@ -259,6 +267,7 @@ watch(noteTarget, async (target) => {
 })
 
 async function init() {
+  create = newWriteIntent()
   clearPreviewTimer()
   previewToken++
   pointsToken++
@@ -369,21 +378,18 @@ async function confirm() {
       return
     }
     noteId = null
-  } else if (!title) {
+  } else if (original.value?.id !== noteId || original.value.knowledge_point_id !== targetPointId.value) {
     error.value = '目标笔记尚未加载完成'
     return
   }
   saving.value = true
   try {
-    const saved = await notesApi.saveNote({
-      noteId,
-      knowledgePointId: targetPointId.value,
-      title,
-      content,
-    })
+    const input = { knowledgePointId: targetPointId.value, title, content }
+    const saved = noteId ? await writePreview(input, original.value!, true) : await create(input)
     emit('saved', `已写入笔记「${saved.title || title}」`)
     emit('close')
   } catch (e) {
+    if (noteId) original.value = null
     error.value = message(e)
   } finally {
     saving.value = false
@@ -404,12 +410,12 @@ async function confirm() {
         </label>
         <label class="field">
           <span>关联知识点（可选）</span>
-          <select v-model="excerptPointId" :disabled="pointsLoading">
+          <FilterSelect class="select" v-model="excerptPointId" :disabled="pointsLoading">
             <option value="">不关联知识点</option>
             <option v-for="point in points" :key="point.id" :value="point.id">
               {{ point.title }}
             </option>
-          </select>
+          </FilterSelect>
         </label>
         <label class="field">
           <span>摘录笔记（可选）</span>
@@ -426,10 +432,10 @@ async function confirm() {
         <div v-if="mode === 'card'" class="card-controls">
           <label class="field">
             <span>卡片类型</span>
-            <select v-model="cardKind">
+            <FilterSelect class="select" v-model="cardKind">
               <option value="basic">问答卡</option>
               <option value="cloze">挖空卡</option>
-            </select>
+            </FilterSelect>
           </label>
           <label v-if="cardKind === 'basic'" class="field">
             <span>问题（卡片正面）</span>
@@ -440,21 +446,21 @@ async function confirm() {
         <div class="target-grid">
           <label class="field">
             <span>写入知识点</span>
-            <select v-model="targetPointId" :disabled="pointsLoading || !points.length">
+            <FilterSelect class="select" v-model="targetPointId" :disabled="saving || pointsLoading || !points.length">
               <option value="">{{ pointsLoading ? '正在加载…' : '选择知识点' }}</option>
               <option v-for="point in points" :key="point.id" :value="point.id">
                 {{ point.title }}
               </option>
-            </select>
+            </FilterSelect>
           </label>
           <label class="field">
             <span>目标笔记</span>
-            <select v-model="noteTarget" :disabled="notesLoading || !targetPointId">
+            <FilterSelect class="select" v-model="noteTarget" :disabled="saving || notesLoading || !targetPointId">
               <option value="new">新建笔记</option>
-              <option v-for="[id, title] in notesList" :key="id" :value="id">
-                追加到：{{ title }}
+              <option v-for="row in noteChoices(notesList)" :key="row.noteId" :value="row.noteId">
+                追加到：{{ row.title }}
               </option>
-            </select>
+            </FilterSelect>
           </label>
           <label v-if="noteTarget === 'new'" class="field">
             <span>新笔记标题</span>
@@ -521,7 +527,6 @@ async function confirm() {
   color: var(--color-text-secondary);
 }
 .field input,
-.field select,
 .field textarea {
   padding: 6px 8px;
   border: 1px solid var(--color-border);

@@ -168,8 +168,8 @@ export const materials = {
     call<MaterialBookmark>('add_material_bookmark', { id, title, locator }),
   deleteBookmark: (bookmarkId: string) =>
     call<void>('delete_material_bookmark', { bookmarkId }),
-  indexSections: (id: string, sections: MaterialSection[]) =>
-    call<number>('index_material_sections', { id, sections }),
+  indexSections: (id: string, sections: MaterialSection[], report?: { digest: string; total: number; visited: number }) =>
+    call<number>('index_material_sections', { id, sections, ...(report ? { report } : {}) }),
   clearSections: (id: string) => call<void>('clear_material_sections', { id }),
   noteDraft: (id: string) => call<MaterialNoteDraft | null>('get_material_note_draft', { id }),
   saveNoteDraft: (id: string, content: string) =>

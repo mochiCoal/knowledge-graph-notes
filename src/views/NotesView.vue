@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import NoteMetaPanel from '@/components/notes/NoteMetaPanel.vue'
 import NoteWorkspace from '@/components/notes/NoteWorkspace.vue'
 import NotesSidebar from '@/components/notes/NotesSidebar.vue'
@@ -22,15 +22,21 @@ const workspace = useWorkspaceStore()
 const app = useAppStore()
 const noteNav = useNoteNavigation()
 const directory = ref<InstanceType<typeof NotesSidebar> | null>(null)
+const editor = ref<InstanceType<typeof NoteWorkspace> | null>(null)
+const meta = ref<InstanceType<typeof NoteMetaPanel> | null>(null)
 const pointId = () => typeof route.query.point === 'string' ? route.query.point : undefined
 const noteId = () => typeof route.query.note === 'string' ? route.query.note : undefined
 let ready = false
 let routeTargetToken = 0
-let activeRouteTarget: { token: number; point: string } | null = null
+let applying = false
+let leaving = false
+let internalTarget: string | null = null
+let extras: Record<string, string> = {}
 
 function measure() {
   workspace.width = window.innerWidth
 }
+app.notesNavigation = true
 workspace.resetTemporaryLayout()
 measure()
 watch(
@@ -39,124 +45,126 @@ watch(
   { immediate: true },
 )
 
-function restoreCurrentRoute(): void {
-  const currentPoint = notes.selectedPointId
-  const currentNote = notes.note?.id
-  if (currentPoint && currentNote) {
-    void router.replace(buildNoteRoute(currentPoint, currentNote))
-  } else if (currentPoint) {
-    void router.replace(buildNoteRoute(currentPoint))
-  } else {
-    void router.replace({ name: 'notes' })
-  }
+async function syncActive() {
+  if (!ready || leaving || route.name !== 'notes') return
+  const point = notes.selectedPointId
+  const id = notes.note?.id
+  const draft = !!point && !id && !!notes.createId
+  if (pointId() === (point ?? undefined) && noteId() === id &&
+      (route.query.draft === '1') === draft && !route.query.create) return
+  const target = point ? buildNoteRoute(point, id, extras) : { name: 'notes', query: { ...extras } }
+  if (draft) target.query.draft = '1'
+  const signature = JSON.stringify(target.query)
+  internalTarget = signature
+  try { await router.replace(target) }
+  finally { if (internalTarget === signature) internalTarget = null }
 }
 
-async function openRouteTarget(point: string, article: string | null): Promise<void> {
-  if (
-    notes.selectedPointId === point &&
-    article !== null &&
-    notes.note?.id === article
-  ) {
-    return
-  }
-
+async function followRoute(returning = false) {
+  const point = pointId()
+  const id = noteId()
+  const incoming = noteRouteExtras(route.query)
   const token = ++routeTargetToken
-  activeRouteTarget = { token, point }
+  applying = true
+  notes.cancelOpen()
   try {
-    let titles: [string, string][]
-    try {
-      titles = await notesApi.listPointNotes(point)
-    } catch (error) {
+    if (route.query.create === '1') {
+      extras = incoming
+      directory.value?.startNote()
+      return
+    }
+    if (!point) {
+      extras = incoming
+      if (returning && notes.note) await notes.reloadSelectedNote(notes.note.id)
+      return
+    }
+    if (!id && route.query.draft === '1' && notes.selectedPointId === point && notes.createId) {
+      extras = incoming
+      return
+    }
+    if (id && notes.selectedPointId === point && notes.note?.id === id && !returning) {
+      extras = incoming
+      return
+    }
+    if (!notes.knowledgePoints.some(p => p.id === point)) { noteNav.notifyStale(); return }
+    let targetId = id
+    if (!id) {
+      const rows = await notesApi.listPointNotes(point)
       if (token !== routeTargetToken) return
-      noteNav.notifyError(
-        `无法打开笔记：${error instanceof Error ? error.message : String(error)}`,
-      )
-      restoreCurrentRoute()
-      return
+      const target = resolveNoteTarget(rows)
+      if (target.kind === 'choose') {
+        noteNav.presentChoices(point, target.choices, incoming)
+        return
+      }
+      if (target.kind === 'single') targetId = target.noteId
     }
+    const ok = await notes.selectPoint(point, targetId, returning || !targetId)
     if (token !== routeTargetToken) return
-
-    const extras = noteRouteExtras(route.query)
-    const target = resolveNoteTarget(titles, article)
-    if (target.kind === 'stale') {
-      noteNav.notifyStale()
-      restoreCurrentRoute()
-      return
-    }
-    if (target.kind === 'choose') {
-      noteNav.presentChoices(point, target.choices, extras)
-      return
-    }
-
-    if (target.kind === 'empty') {
-      await notes.selectPoint(point)
-      if (token !== routeTargetToken) return
-      await syncRouteToSelection(point, extras)
-      return
-    }
-
-    await notes.selectPoint(point, target.noteId)
-    if (token !== routeTargetToken) return
-    if (notes.selectedPointId === point && notes.note?.id === target.noteId) {
-      await syncRouteToSelection(point, extras)
-    }
+    if (ok) extras = incoming
+    else if (notes.saveStatus !== 'error') noteNav.notifyStale()
+  } catch {
+    if (token === routeTargetToken) noteNav.notifyError('无法读取笔记，请稍后重试')
   } finally {
-    if (activeRouteTarget?.token === token) activeRouteTarget = null
+    if (token === routeTargetToken) {
+      applying = false
+      await syncActive()
+    }
   }
-}
-
-async function syncRouteToSelection(
-  point: string,
-  extras: Record<string, string>,
-): Promise<void> {
-  if (route.name !== 'notes') return
-  const currentNote = notes.note?.id ?? null
-  if (pointId() === point && (noteId() ?? null) === currentNote) return
-  await router.replace(buildNoteRoute(point, currentNote, extras))
 }
 
 onMounted(async () => {
   window.addEventListener('resize', measure)
-  if (notes.initialized) await notes.refreshCatalog()
-  else await notes.initialize(false)
+  const returning = notes.initialized
+  if (returning) await notes.refreshCatalog()
+  else await notes.initialize(false, undefined, undefined, !!pointId())
   if (!directory.value) return
   ready = true
-  const target = pointId()
-  if (target) {
-    await openRouteTarget(target, noteId() ?? null)
-  }
-  if (route.query.create === '1') {
-    directory.value?.startNote()
-    void router.replace({ name: 'notes' })
-  }
+  await followRoute(returning)
 })
 
-watch([pointId, noteId], ([point, article]) => {
-  if (ready && point) void openRouteTarget(point, article ?? null)
+watch(() => route.fullPath, () => {
+  if (internalTarget === JSON.stringify(route.query)) return
+  if (ready && route.name === 'notes') void followRoute()
 })
-watch(() => notes.selectedPointId, point => {
+watch(() => [notes.selectedPointId, notes.note?.id, notes.createId], () => {
   workspace.drawer = null
-  if (activeRouteTarget?.point === point) return
-  if (ready && point && route.name === 'notes' && point !== pointId()) {
-    void router.replace(buildNoteRoute(point, notes.note?.id, noteRouteExtras(route.query)))
-  }
+  if (!applying) void syncActive()
+})
+
+onBeforeRouteLeave(async () => {
+  notes.cancelOpen()
+  routeTargetToken++
+  applying = false
+  leaving = true
+  const ok = await notes.flushSave()
+  if (!ok) { leaving = false; await syncActive() }
+  return ok
 })
 
 onBeforeUnmount(() => {
+  ready = false
+  routeTargetToken++
   window.removeEventListener('resize', measure)
   workspace.resetTemporaryLayout()
   app.focusMode = false
   app.compactNavigation = false
-  void notes.flushSave()
+  app.notesNavigation = false
 })
 </script>
 
 <template>
   <div class="notes-layout" @keydown.esc="workspace.drawer = null">
     <button v-if="workspace.drawer && !app.focusMode" class="shade" aria-label="关闭面板" @click="workspace.drawer = null" />
-    <NotesSidebar ref="directory" :class="{ drawer: workspace.drawer === 'directory' }" />
-    <NoteWorkspace />
-    <NoteMetaPanel v-if="workspace.metaOpen" :class="{ drawer: workspace.drawer === 'meta' }" />
+    <NotesSidebar ref="directory" :class="{ drawer: workspace.drawer === 'directory' }"
+      @choose-template="editor?.chooseTemplate()" />
+    <NoteWorkspace ref="editor" :outline-target="meta?.outlineTarget" @new-note="directory?.startNote()" />
+    <NoteMetaPanel
+      v-if="workspace.metaOpen"
+      ref="meta"
+      :class="{ drawer: workspace.drawer === 'meta' }"
+      :card-busy="editor?.cardBusy"
+      @card-menu="editor?.showCardMenu($event)"
+    />
   </div>
 </template>
 

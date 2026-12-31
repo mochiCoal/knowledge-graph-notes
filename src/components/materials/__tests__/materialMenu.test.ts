@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { menuPlacement } from '../materialMenu'
+import { materialActions, menuPlacement } from '../materialMenu'
+import { buildAssistantMaterialsRoute, parseAssistantRouteQuery } from '@/utils/assistant'
+
+it('文件和整课快捷入口只传稳定 ID，不把单份扩大为整课', () => {
+  expect(materialActions.find(a => a.value === 'study')?.label).toBe('在学习助手中提问')
+  const single = buildAssistantMaterialsRoute('c', 'm')
+  expect(single).toEqual({ path: '/assistant', query: { source: 'materials', course: 'c', material: 'm' } })
+  expect(parseAssistantRouteQuery(single.query).materials).toEqual({ course: 'c', material: 'm' })
+  expect(buildAssistantMaterialsRoute('c').query).toEqual({ source: 'materials', course: 'c' })
+  expect(parseAssistantRouteQuery(buildAssistantMaterialsRoute(null,'m').query).materials?.invalid).toBe(true)
+})
 
 describe('资料库更多菜单定位', () => {
   it('下方能容纳菜单时优先向下展开，并与按钮右侧对齐', () => {

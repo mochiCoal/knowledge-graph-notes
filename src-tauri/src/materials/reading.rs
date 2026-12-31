@@ -163,12 +163,7 @@ pub(crate) fn get_state(c: &Connection, id: &str) -> Res<ReadingState> {
     })
 }
 
-pub(crate) fn save_progress(
-    c: &Connection,
-    id: &str,
-    locator: &str,
-    zoom: f64,
-) -> Res<()> {
+pub(crate) fn save_progress(c: &Connection, id: &str, locator: &str, zoom: f64) -> Res<()> {
     let (_digest, kind) = active(c, id)?;
     if !locator_for_kind(&kind, locator) {
         return Err("阅读位置无效，请刷新后重试".into());
@@ -187,12 +182,7 @@ pub(crate) fn save_progress(
     Ok(())
 }
 
-pub(crate) fn add_bookmark(
-    c: &Connection,
-    id: &str,
-    title: &str,
-    locator: &str,
-) -> Res<Bookmark> {
+pub(crate) fn add_bookmark(c: &Connection, id: &str, title: &str, locator: &str) -> Res<Bookmark> {
     let (_digest, kind) = active(c, id)?;
     if !locator_for_kind(&kind, locator) {
         return Err("书签位置无效，请刷新后重试".into());
@@ -245,8 +235,24 @@ pub(crate) fn delete_bookmark(c: &Connection, bookmark_id: &str) -> Res<()> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Extraction {
+    pub digest: String,
+    pub total: usize,
+    pub visited: usize,
+}
+
+#[cfg(test)]
 pub(crate) fn index_sections(c: &Connection, id: &str, sections: Vec<SectionInput>) -> Res<i64> {
-    let (_digest, kind) = active(c, id)?;
+    write_index(c, id, sections, None)
+}
+pub(crate) fn write_index(
+    c: &Connection,
+    id: &str,
+    sections: Vec<SectionInput>,
+    report: Option<Extraction>,
+) -> Res<i64> {
+    let (digest, kind) = active(c, id)?;
     if sections.len() > MAX_SECTIONS {
         return Err("资料分段超过 20000 个，无法建立全文索引".into());
     }
@@ -278,6 +284,62 @@ pub(crate) fn index_sections(c: &Connection, id: &str, sections: Vec<SectionInpu
         rows.push((section.locator, title, content.to_string()));
     }
     let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate).map_err(err)?;
+    if active(&tx, id)?.0 != digest {
+        return Err("原件已变化，请重新建立索引".into());
+    }
+    tx.execute(
+        "DELETE FROM material_extraction_state WHERE material_id=?1",
+        [id],
+    )
+    .map_err(err)?;
+    if let Some(r) = report {
+        if r.digest != digest
+            || r.total < r.visited
+            || r.total > 20_000_000
+            || r.visited > 20_000_000
+        {
+            return Err("资料提取范围已过期或无效".into());
+        }
+        let mut missing = Vec::new();
+        if matches!(kind.as_str(), "pdf" | "pptx" | "docx") {
+            let start = usize::from(kind != "docx");
+            if r.visited > MAX_SECTIONS {
+                return Err("资料页或段数超出索引上限，请拆分文件".into());
+            }
+            let mut seen = vec![false; r.visited];
+            for (locator, _, _) in &rows {
+                let n = locator
+                    .split_once(':')
+                    .and_then(|(_, s)| s.parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(start))
+                    .ok_or("定位异常")?;
+                *seen.get_mut(n).ok_or("定位超出原件范围")? = true;
+            }
+            missing.extend(
+                seen.iter()
+                    .enumerate()
+                    .filter_map(|(i, ok)| (!ok).then_some(i + start)),
+            );
+        }
+        let chars: usize = rows.iter().map(|(_, _, s)| s.chars().count()).sum();
+        tx.execute(
+            "INSERT INTO material_extraction_state VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            params![
+                id,
+                digest,
+                PARSE_VERSION,
+                locator_tag(&kind),
+                r.total as i64,
+                r.visited as i64,
+                serde_json::to_string(&missing).map_err(err)?,
+                rows.len() as i64,
+                chars as i64,
+                uuid(),
+                now()
+            ],
+        )
+        .map_err(err)?;
+    }
     tx.execute("DELETE FROM material_sections WHERE material_id=?1", [id])
         .map_err(err)?;
     for (seq, (locator, title, content)) in rows.iter().enumerate() {
@@ -307,6 +369,7 @@ pub(crate) fn index_sections(c: &Connection, id: &str, sections: Vec<SectionInpu
     )
     .map_err(err)?;
     tx.commit().map_err(err)?;
+    outline::task::invalidate(Some(id));
     Ok(rows.len() as i64)
 }
 
@@ -315,8 +378,10 @@ pub(crate) fn clear_sections(c: &Connection, id: &str) -> Res<()> {
     let tx = Transaction::new_unchecked(c, TransactionBehavior::Immediate).map_err(err)?;
     tx.execute("DELETE FROM material_sections WHERE material_id=?1", [id])
         .map_err(err)?;
+    tx.execute("DELETE FROM material_ocr_pages WHERE material_id=?1", [id])
+        .map_err(err)?;
     tx.execute(
-        "DELETE FROM material_ocr_pages WHERE material_id=?1",
+        "DELETE FROM material_extraction_state WHERE material_id=?1",
         [id],
     )
     .map_err(err)?;
@@ -326,6 +391,7 @@ pub(crate) fn clear_sections(c: &Connection, id: &str) -> Res<()> {
     )
     .map_err(err)?;
     tx.commit().map_err(err)?;
+    outline::task::invalidate(Some(id));
     Ok(())
 }
 
@@ -397,8 +463,9 @@ pub fn index_material_sections(
     app: AppHandle,
     id: String,
     sections: Vec<SectionInput>,
+    report: Option<Extraction>,
 ) -> Result<i64, String> {
-    index_sections(&db::get_connection(&app)?, &id, sections)
+    write_index(&db::get_connection(&app)?, &id, sections, report)
 }
 
 #[tauri::command]
@@ -407,10 +474,7 @@ pub fn clear_material_sections(app: AppHandle, id: String) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn get_material_note_draft(
-    app: AppHandle,
-    id: String,
-) -> Result<Option<NoteDraft>, String> {
+pub fn get_material_note_draft(app: AppHandle, id: String) -> Result<Option<NoteDraft>, String> {
     get_draft(&db::get_connection(&app)?, &id)
 }
 

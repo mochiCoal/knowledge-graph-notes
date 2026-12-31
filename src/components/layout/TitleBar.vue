@@ -6,6 +6,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import AppIcon from '@/components/common/AppIcon.vue'
 import { useAppStore } from '@/stores/app'
 import { useNotesStore } from '@/stores/notes'
+import { allowOutlineExit } from '@/utils/pdfOutlineExit'
 import { useThemeStore } from '@/stores/theme'
 
 const appWindow = isTauri() ? getCurrentWindow() : null
@@ -68,6 +69,7 @@ onMounted(async () => {
     isClosing.value = true
 
     try {
+      if (!await allowOutlineExit()) return
       if (!await notesStore.flushSave()) {
         await router.push({ name: 'notes' })
         return

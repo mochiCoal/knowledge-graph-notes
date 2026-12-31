@@ -2,6 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NOTE_HISTORY_SOURCE_LABELS, notesApi, parseNoteError } from '@/services/notes'
 import { isValidRetentionDays, trashApi } from '@/services/trash'
 
+it('独立创建、核对回执和受保护更新使用不同参数', async () => {
+  const input = { knowledgePointId: 'P', createId: 'uuid', title: '标题', content: '正文' }
+  await notesApi.createIndependentNote(input)
+  expect(invokeMock).toHaveBeenLastCalledWith('create_independent_note', input)
+  invokeMock.mockResolvedValueOnce({ status: 'missing' })
+  expect(await notesApi.checkNoteCreation('P', 'uuid')).toEqual({ status: 'missing' })
+  expect(invokeMock).toHaveBeenLastCalledWith('check_note_creation', { knowledgePointId: 'P', createId: 'uuid' })
+  const expected = { updatedAt: 't', content: '原文', title: '原标题', append: false }
+  await notesApi.saveNote({ noteId: 'A', knowledgePointId: 'P', title: '标题', content: '正文', expected, saveReason: 'import' })
+  expect(invokeMock).toHaveBeenLastCalledWith('save_note', expect.objectContaining({ noteId: 'A', expected }))
+})
+
 const invokeMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))

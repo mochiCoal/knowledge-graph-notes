@@ -197,8 +197,7 @@ pub(crate) fn find_active_note(conn: &Connection, note_id: &str) -> Result<Optio
 }
 
 fn load_note(conn: &Connection, note_id: &str) -> Result<Note, String> {
-    find_note(conn, note_id)?
-        .ok_or_else(|| "笔记不存在或已被删除，请刷新后重试".to_string())
+    find_note(conn, note_id)?.ok_or_else(|| "笔记不存在或已被删除，请刷新后重试".to_string())
 }
 
 /// 读取知识点下最新一篇笔记（`updated_at DESC, rowid DESC` 稳定排序）
@@ -394,6 +393,42 @@ pub(crate) fn save_note_with_summary_in_transaction(
     now: chrono::DateTime<chrono::Utc>,
     history_policy: HistoryPolicy,
 ) -> Result<(Note, ReviewSyncSummary), String> {
+    write_note(conn, payload, now, WriteMode::Save(history_policy))
+}
+
+enum WriteMode {
+    Save(HistoryPolicy),
+    Insert(Option<String>),
+    StudyAppend,
+}
+
+/// 与编辑器的隐式保存区分，即便目标知识点已有笔记也必须分配新 ID。
+pub(crate) fn insert_note_in_transaction(
+    conn: &Connection,
+    payload: SaveNotePayload,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Note, ReviewSyncSummary), String> {
+    if payload.note_id.is_some() {
+        return Err("新建笔记不能指定已有笔记".into());
+    }
+    write_note(conn, payload, now, WriteMode::Insert(None))
+}
+
+/// 资料学习只能追加到指定笔记，不能改标题、已有正文或卡片。
+pub(crate) fn append_study_note_in_transaction(
+    conn: &Connection,
+    payload: SaveNotePayload,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(Note, ReviewSyncSummary), String> {
+    write_note(conn, payload, now, WriteMode::StudyAppend)
+}
+
+fn write_note(
+    conn: &Connection,
+    payload: SaveNotePayload,
+    now: chrono::DateTime<chrono::Utc>,
+    mode: WriteMode,
+) -> Result<(Note, ReviewSyncSummary), String> {
     let SaveNotePayload {
         note_id,
         knowledge_point_id,
@@ -421,7 +456,7 @@ pub(crate) fn save_note_with_summary_in_transaction(
             }
             crate::review::trash::NoteState::Active => find_note(conn, existing_id)?,
         }
-    } else {
+    } else if matches!(mode, WriteMode::Save(_)) {
         // 未提供 note_id 时，优先复用该知识点已有的活跃笔记，避免重复创建
         let existing_id: Option<String> = conn
             .query_row(
@@ -439,8 +474,40 @@ pub(crate) fn save_note_with_summary_in_transaction(
             Some(id) => find_note(conn, &id)?,
             None => None,
         }
+    } else {
+        None
     };
 
+    if existing
+        .as_ref()
+        .is_some_and(|old| old.knowledge_point_id != knowledge_point_id)
+    {
+        return Err("NOTE_POINT_MISMATCH: 目标笔记不属于此知识点".into());
+    }
+    let append = matches!(mode, WriteMode::StudyAppend);
+    let mut allocated = None;
+    let history_policy = match mode {
+        WriteMode::Save(policy) => policy,
+        WriteMode::Insert(id) => {
+            allocated = id;
+            HistoryPolicy::None
+        }
+        WriteMode::StudyAppend => {
+            let old = existing.as_ref().ok_or("请选择要追加的笔记")?;
+            if old.knowledge_point_id != knowledge_point_id
+                || old.title != title
+                || !content.starts_with(&old.content)
+                || content == old.content
+            {
+                return Err("目标笔记已变化，请重新预览".into());
+            }
+            // 保留存量笔记标题中的空白。仅对本次追加做卡片增量校验，
+            // 避免全量重建时重新激活或清理原本已失效的卡片。
+            note_title = old.title.clone();
+            crate::review::sync::check_unchanged_cards(&old.content, &content)?;
+            HistoryPolicy::Forced(NoteVersionSource::AiUpdate)
+        }
+    };
     if let Some(old_note) = &existing {
         if let Some(source) = history_source(history_policy) {
             crate::review::history::write_snapshot(
@@ -466,7 +533,7 @@ pub(crate) fn save_note_with_summary_in_transaction(
         load_note(conn, &old_note.id)?
     } else {
         let note = Note {
-            id: Uuid::new_v4().to_string(),
+            id: allocated.unwrap_or_else(|| Uuid::new_v4().to_string()),
             knowledge_point_id,
             title: note_title,
             content,
@@ -489,7 +556,14 @@ pub(crate) fn save_note_with_summary_in_transaction(
         note
     };
 
-    let sync = crate::review::sync::sync_note_cards(conn, &note.id, &note.content, now)?;
+    let sync = if append {
+        ReviewSyncSummary {
+            notes_scanned: 1,
+            ..Default::default()
+        }
+    } else {
+        crate::review::sync::sync_note_cards(conn, &note.id, &note.content, now)?
+    };
     Ok((note, sync))
 }
 
@@ -515,6 +589,7 @@ pub(crate) fn save_note_in_transaction_with_history(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn save_note_with_history_and_hooks(
     conn: &Connection,
     payload: SaveNotePayload,
@@ -522,8 +597,54 @@ pub(crate) fn save_note_with_history_and_hooks(
     history_policy: HistoryPolicy,
     service: Option<&IndexService>,
 ) -> Result<(Note, ReviewSyncSummary), String> {
+    commit_save(conn, payload, now, history_policy, None, service)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotePreview {
+    updated_at: String,
+    title: String,
+    content: String,
+    append: bool,
+}
+
+fn guarded_save(
+    conn: &Connection,
+    payload: SaveNotePayload,
+    policy: HistoryPolicy,
+    expected: Option<NotePreview>,
+    service: Option<&IndexService>,
+) -> Result<Note, String> {
+    commit_save(conn, payload, chrono::Utc::now(), policy, expected, service).map(|r| r.0)
+}
+
+fn commit_save(
+    conn: &Connection,
+    payload: SaveNotePayload,
+    now: chrono::DateTime<chrono::Utc>,
+    history_policy: HistoryPolicy,
+    expected: Option<NotePreview>,
+    service: Option<&IndexService>,
+) -> Result<(Note, ReviewSyncSummary), String> {
     let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
         .map_err(|e| db_error("开始保存笔记事务", e))?;
+    if let Some(preview) = expected {
+        let stale = "NOTE_STALE: 目标笔记已变化，请重新预览";
+        let id = payload.note_id.as_deref().ok_or(stale)?;
+        let old = find_active_note(&transaction, id)?.ok_or(stale)?;
+        if old.knowledge_point_id != payload.knowledge_point_id
+            || old.updated_at != preview.updated_at
+            || old.title != preview.title
+            || old.content != preview.content
+            || (preview.append
+                && (payload.title != old.title
+                    || !payload.content.starts_with(&old.content)
+                    || payload.content == old.content))
+        {
+            return Err(stale.into());
+        }
+    }
     let result = save_note_with_summary_in_transaction(&transaction, payload, now, history_policy)?;
     transaction
         .commit()
@@ -570,6 +691,117 @@ pub(crate) fn history_policy_for_save_reason(
     }
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "status", content = "note", rename_all = "camelCase")]
+pub enum CreationState {
+    Missing,
+    Invalid,
+    Saved(Note),
+}
+
+fn check_creation(conn: &Connection, point: &str, id: &str) -> Result<CreationState, String> {
+    let uuid = Uuid::parse_str(id).map_err(|_| "NOTE_CREATE_INVALID: 创建标识无效")?;
+    if uuid.to_string() != id || uuid.as_bytes()[6] >> 4 != 4 || uuid.as_bytes()[8] >> 6 != 2 {
+        return Err("NOTE_CREATE_INVALID: 需要 UUID v4".into());
+    }
+    if !conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM knowledge_points WHERE id=?1)",
+            [point],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|e| db_error("核对知识点", e))?
+    {
+        return Ok(CreationState::Invalid);
+    }
+    use crate::review::trash::{NoteState, note_state};
+    match note_state(conn, id)? {
+        NoteState::Missing => Ok(CreationState::Missing),
+        NoteState::Trashed => Ok(CreationState::Invalid),
+        NoteState::Active => {
+            let note = load_note(conn, id)?;
+            if note.knowledge_point_id == point {
+                Ok(CreationState::Saved(note))
+            } else {
+                Ok(CreationState::Invalid)
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn check_note_creation(
+    app: AppHandle,
+    knowledge_point_id: String,
+    create_id: String,
+) -> Result<CreationState, String> {
+    let conn = get_connection(&app)?;
+    let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)
+        .map_err(|e| db_error("核对笔记", e))?;
+    check_creation(&tx, &knowledge_point_id, &create_id)
+}
+
+fn create_unique(
+    conn: &Connection,
+    id: &str,
+    mut payload: SaveNotePayload,
+    service: Option<&IndexService>,
+) -> Result<Note, String> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|e| db_error("开始新建笔记", e))?;
+    if payload.note_id.is_some() {
+        return Err("NOTE_CREATE_INVALID: 新建不能携带原笔记标识".into());
+    }
+    let state = check_creation(&tx, &payload.knowledge_point_id, id)?;
+    if payload.title.trim().is_empty() && !matches!(state, CreationState::Invalid) {
+        payload.title = point_title(&tx, &payload.knowledge_point_id)?;
+    }
+    match state {
+        CreationState::Saved(note)
+            if note.title == payload.title.trim() && note.content == payload.content =>
+        {
+            return Ok(note);
+        }
+        CreationState::Missing => (),
+        _ => return Err("NOTE_CREATE_CONFLICT: 创建标识冲突或目标已失效，请核对本机草稿".into()),
+    }
+    let (note, _) = write_note(
+        &tx,
+        payload,
+        chrono::Utc::now(),
+        WriteMode::Insert(Some(id.into())),
+    )
+    .map_err(|e| format!("NOTE_CREATE_ROLLED_BACK: {e}"))?;
+    tx.commit().map_err(|e| db_error("提交新建笔记", e))?;
+    if let Err(error) = hooks::on_note_saved(conn, &note.id, service) {
+        eprintln!("索引钩子（新建笔记）失败：{error}");
+    }
+    Ok(note)
+}
+
+#[tauri::command]
+pub fn create_independent_note(
+    app: AppHandle,
+    knowledge_point_id: String,
+    create_id: String,
+    title: String,
+    content: String,
+) -> Result<Note, String> {
+    let conn = get_connection(&app)?;
+    let service = app.try_state::<IndexService>();
+    create_unique(
+        &conn,
+        &create_id,
+        SaveNotePayload {
+            note_id: None,
+            knowledge_point_id,
+            title,
+            content,
+        },
+        service.as_deref(),
+    )
+}
+
 /// 保存笔记：note_id 为空时新建（若该知识点已有活跃笔记则复用最近一条）
 #[tauri::command]
 pub fn save_note(
@@ -579,13 +811,14 @@ pub fn save_note(
     title: String,
     content: String,
     save_reason: Option<String>,
+    expected: Option<NotePreview>,
 ) -> Result<Note, String> {
     let conn = get_connection(&app)?;
     let service = app
         .try_state::<IndexService>()
         .map(|state| state.inner().clone());
     let history_policy = history_policy_for_save_reason(save_reason.as_deref())?;
-    let (note, _) = save_note_with_history_and_hooks(
+    guarded_save(
         &conn,
         SaveNotePayload {
             note_id,
@@ -593,11 +826,10 @@ pub fn save_note(
             title,
             content,
         },
-        chrono::Utc::now(),
         history_policy,
+        expected,
         service.as_ref(),
-    )?;
-    Ok(note)
+    )
 }
 
 /// 在事务内将笔记移入回收站；返回是否新移入（已入回收站幂等返回 false）
@@ -615,9 +847,10 @@ pub(crate) fn trash_note_at_in_transaction(
     }
     let retention_days = crate::review::trash::select_retention_days(conn)?;
     let deleted_at = crate::review::trash::format_utc(now);
-    let expire_at = crate::review::trash::format_utc(
-        crate::review::trash::compute_expire_at(now, retention_days),
-    );
+    let expire_at = crate::review::trash::format_utc(crate::review::trash::compute_expire_at(
+        now,
+        retention_days,
+    ));
     conn.execute(
         "INSERT INTO note_trash (note_id, deleted_at, expire_at) VALUES (?1, ?2, ?3)",
         params![note_id, deleted_at, expire_at],
@@ -646,9 +879,7 @@ pub(crate) fn delete_note_at_with_hooks(
     transaction
         .commit()
         .map_err(|e| db_error("提交移入回收站事务", e))?;
-    if newly_trashed
-        && let Err(error) = hooks::on_note_deleted(conn, note_id, service)
-    {
+    if newly_trashed && let Err(error) = hooks::on_note_deleted(conn, note_id, service) {
         eprintln!("索引钩子（删除笔记）失败：{error}");
     }
     Ok(())
@@ -814,6 +1045,7 @@ pub fn export_note_markdown(
     let note = load_note(&conn, &note_id)?;
     let path = ensure_markdown_extension(PathBuf::from(&file_path));
 
+    crate::note_images::export_markdown(&crate::db::database_path(&app)?, &path, &note.content)?;
     write_markdown(&note, &path)?;
 
     Ok(path.to_string_lossy().into_owned())
@@ -828,6 +1060,8 @@ pub fn read_markdown_file(file_path: String) -> Result<MarkdownFile, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!("note_workspace_tests.rs");
 
     fn test_connection() -> Connection {
         let conn = Connection::open_in_memory().expect("打开内存数据库失败");
@@ -864,6 +1098,39 @@ mod tests {
         assert_eq!(
             resolve_point_note(&conn, "kp1", Some("missing")).unwrap_err(),
             "来源笔记已失效或已被删除，请刷新后重试"
+        );
+    }
+
+    #[test]
+    fn study_insert_never_reuses_the_editors_latest_note() {
+        use crate::test_support::*;
+        let db = open_fixture_db();
+        let c = db.open_connection().unwrap();
+        let original = find_latest_note_by_point(&c, FIXTURE_KP_LINKED)
+            .unwrap()
+            .unwrap();
+        let payload = || SaveNotePayload {
+            note_id: None,
+            knowledge_point_id: FIXTURE_KP_LINKED.into(),
+            title: "独立笔记".into(),
+            content: "学习结果".into(),
+        };
+        let legacy = save_note_with_summary_in_transaction(
+            &c,
+            payload(),
+            fixture_now(),
+            HistoryPolicy::Auto,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(legacy.id, original.id);
+        let created = insert_note_in_transaction(&c, payload(), fixture_now())
+            .unwrap()
+            .0;
+        assert_ne!(created.id, legacy.id);
+        assert_eq!(
+            find_active_note(&c, &legacy.id).unwrap().unwrap().content,
+            legacy.content
         );
     }
 
@@ -1130,8 +1397,10 @@ mod tests {
     }
 
     fn count(conn: &Connection, table: &str) -> i64 {
-        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
-            .expect("统计数据失败")
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .expect("统计数据失败")
     }
 
     fn load_card(conn: &Connection, card_id: &str) -> (String, String, String, String) {
@@ -1317,12 +1586,17 @@ mod tests {
         )
         .expect_err("同步失败应返回错误");
 
-        assert!(error.contains("复习卡片") && error.contains("失败"), "{error}");
+        assert!(
+            error.contains("复习卡片") && error.contains("失败"),
+            "{error}"
+        );
         assert_eq!(count(&conn, "notes"), 2, "笔记写入应随事务回滚");
         assert_eq!(count(&conn, "review_cards"), 0);
         assert_eq!(count(&conn, "review_states"), 0);
         let content: String = conn
-            .query_row("SELECT content FROM notes WHERE id = 'n1'", [], |row| row.get(0))
+            .query_row("SELECT content FROM notes WHERE id = 'n1'", [], |row| {
+                row.get(0)
+            })
             .expect("读取原始笔记失败");
         assert_eq!(content, "# 链表\n\n**单链表** 插入 O(1)。\n- 双向链表");
     }
@@ -1473,7 +1747,9 @@ mod tests {
             .expect("统计保留卡片失败");
         assert_eq!(kept_card, 1);
         let note_two_exists: i64 = conn
-            .query_row("SELECT COUNT(*) FROM notes WHERE id = 'n2'", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM notes WHERE id = 'n2'", [], |row| {
+                row.get(0)
+            })
             .expect("统计笔记二失败");
         assert_eq!(note_two_exists, 1);
 

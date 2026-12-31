@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
 import { notesApi, parseNoteError } from '@/services/notes'
 import { useTrashStore } from '@/stores/trash'
@@ -267,7 +268,7 @@ watch(
           </div>
           <label v-if="parentChoice === 'existing'" class="subtree-field">
             <span>选择父知识点</span>
-            <select v-model="existingParentId" :disabled="courseMissing">
+            <FilterSelect class="select" v-model="existingParentId" :disabled="courseMissing">
               <option
                 v-for="point in parentCandidates"
                 :key="point.id"
@@ -275,7 +276,7 @@ watch(
               >
                 {{ point.title }}
               </option>
-            </select>
+            </FilterSelect>
           </label>
         </section>
 
@@ -486,14 +487,10 @@ watch(
   font-size: 11px;
 }
 
-.subtree-field select {
+.subtree-field .filter-select {
+  min-height: 0;
   height: 30px;
-  padding: 0 8px;
-  color: var(--color-text);
   font-size: 12px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
 }
 
 .subtree-facts {

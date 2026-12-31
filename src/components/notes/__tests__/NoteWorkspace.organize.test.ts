@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
 import { createRenderer } from '@vue/runtime-core'
+import type { RowMenuAction } from '@/components/common/RowMenu.vue'
 
 const routerMock = vi.hoisted(() => ({
   route: { query: {} as Record<string, unknown>, name: 'notes' },
@@ -19,6 +20,10 @@ const stateMock = vi.hoisted(() => ({
 
 const reviewMock = vi.hoisted(() => ({
   getNoteReviewSummary: vi.fn(async (_noteId: string) => ({ active_count: 0 })),
+}))
+const showMenu = vi.hoisted(() => vi.fn())
+vi.mock('@/components/common/RowMenu.vue', () => ({
+  default: { methods: { open: showMenu }, render: () => null },
 }))
 
 vi.mock('vue-router', () => ({
@@ -307,6 +312,7 @@ describe('NoteWorkspace AI 整理入口', () => {
   })
 
   afterEach(() => {
+    showMenu.mockReset()
     while (mountedApps.length > 0) mountedApps.pop()?.unmount()
   })
 
@@ -327,15 +333,46 @@ describe('NoteWorkspace AI 整理入口', () => {
     return root
   }
 
-  async function clickAiOrganize(root: FakeNode): Promise<void> {
+  function openMenu(root: FakeNode, name: string): RowMenuAction[] {
     const button = allNodes(root).find(
       (node) =>
         node.type === 'button' &&
-        node.props['aria-label'] === '用 AI 整理当前笔记',
+        node.props['aria-label'] === name,
     )
     expect(button).toBeDefined()
-    await (button!.props.onClick as () => Promise<void>)()
+    ;(button!.props.onClick as () => void)()
+    const actions = showMenu.mock.lastCall![1] as () => RowMenuAction[]
+    return actions()
   }
+
+  async function clickAiOrganize(root: FakeNode): Promise<void> {
+    const ai = openMenu(root, '更多操作').find(item => item.label === 'AI 整理')!
+    expect(ai.disabled).toBeFalsy()
+    await ai.run()
+  }
+
+  it('编辑时仅保留常用操作，制卡与笔记管理分组，删除沿用确认入口', async () => {
+    const root = mountWorkspace()
+    await flush()
+    const actions = openMenu(root, '更多操作')
+    expect(actions.map(a => a.label)).toEqual([
+      'AI 整理', expect.stringContaining('复习卡片'), '导入 Markdown', '导出 Markdown', '历史版本', '删除笔记',
+    ])
+    expect(actions[actions.length - 1]?.danger).toBe(true)
+    expect(openMenu(root, '制卡').map(a => a.label)).toEqual(['插入问答卡模板', '插入挖空卡模板', 'AI 制卡'])
+    expect(allNodes(root).some(n => n.props.class === 'toolbar-link point-picker')).toBe(false)
+  })
+
+  it('预览时更多菜单保留制卡入口，未保存的新笔记不能查看历史或删除', async () => {
+    stateMock.workspace!.editorMode = 'preview'
+    stateMock.notes!.note = null
+    const root = mountWorkspace()
+    await flush()
+    const actions = openMenu(root, '更多操作')
+    expect(actions.map(a => a.label)).toContain('插入问答卡模板')
+    expect(actions.map(a => a.label)).not.toContain('删除笔记')
+    expect(actions.find(a => a.label === '历史版本')?.disabled).toBe(true)
+  })
 
   it('先 flushSave 再携带最新 noteId 跳转学习助手整理路由', async () => {
     const root = mountWorkspace()

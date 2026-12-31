@@ -15,7 +15,20 @@ export const AGENT_QUICK_PROMPTS = ['整理当前笔记', '建议知识点关联
 export const AI_ORGANIZE_DRAFT = '整理当前笔记'
 export const AGENT_ORGANIZE_TARGET_HINT = CHAT_MENTION_REQUIRED_MESSAGE
 
+export interface AssistantMaterialTarget {
+  course?: string
+  material?: string
+  invalid?: boolean
+}
+
+export function buildAssistantMaterialsRoute(course: string | null, material?: string) {
+  return { path: '/assistant', query: {
+    source: 'materials', course: course || '', ...(material !== undefined ? { material } : {}),
+  } }
+}
+
 export interface ParsedAssistantRouteQuery {
+  materials?: AssistantMaterialTarget
   mode: ChatMode | null
   knowledgePointId: string | null
   noteId: string | null
@@ -38,6 +51,16 @@ function truncateCharacters(text: string, max: number): string {
 export function parseAssistantRouteQuery(
   query: Record<string, unknown>,
 ): ParsedAssistantRouteQuery {
+  if ('source' in query || 'material' in query || 'course' in query) {
+    const course = typeof query.course === 'string' ? query.course.trim() : ''
+    const material = typeof query.material === 'string' ? query.material.trim() : ''
+    const invalid = query.source !== 'materials' || ['kp', 'note', 'draft', 'mode'].some(k => k in query)
+      || ('course' in query && !course) || ('material' in query && (!material || !course))
+    return {
+      materials: invalid ? { invalid: true } : { course, material },
+      mode: 'qa', knowledgePointId: null, noteId: null, draft: null, hasAny: true,
+    }
+  }
   const modeRaw = normalizeRouteQueryValue(query.mode)
   const pointRaw = normalizeRouteQueryValue(query.kp)
   const noteRaw = normalizeRouteQueryValue(query.note)

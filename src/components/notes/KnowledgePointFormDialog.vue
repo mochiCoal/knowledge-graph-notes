@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { useNotesStore } from '@/stores/notes'
 import type { KnowledgePoint } from '@/types'
 
@@ -96,17 +97,17 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal :open="open" :title="creatingNote ? '新建笔记' : '新建知识点'" @close="emit('close')">
+  <BaseModal :open="open" :title="creatingNote ? '新建知识点并写笔记' : '新建知识点'" @close="emit('close')">
     <form id="knowledge-point-form" class="form-stack" @submit.prevent="submit">
       <p v-if="creatingNote">先为笔记创建所属知识点。开始输入正文后，笔记会自动保存。</p>
       <label class="field">
         <span class="field__label">所属课程</span>
-        <select v-model="courseId" class="select">
+        <FilterSelect v-model="courseId" class="select">
           <option v-if="!notes.courses.length" value="">暂无课程</option>
           <option v-for="course in notes.courses" :key="course.id" :value="course.id">
             {{ course.name }}
           </option>
-        </select>
+        </FilterSelect>
       </label>
 
       <label class="field">
@@ -114,12 +115,12 @@ async function submit(): Promise<void> {
           父知识点
           <span class="field__hint">不选择则作为顶层知识点</span>
         </span>
-        <select v-model="parentId" class="select">
+        <FilterSelect v-model="parentId" class="select">
           <option value="">作为顶层知识点</option>
           <option v-for="option in parentOptions" :key="option.id" :value="option.id">
             {{ option.label }}
           </option>
-        </select>
+        </FilterSelect>
       </label>
 
       <label class="field">

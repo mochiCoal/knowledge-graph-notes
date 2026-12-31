@@ -50,12 +50,18 @@ const messageListStub = vi.hoisted(() => ({
 }))
 
 const focusMock = vi.hoisted(() => vi.fn())
+const materialList = vi.hoisted(() => vi.fn())
+vi.mock('@/services/materials', () => ({ materials: { list: materialList } }))
 const focusAtEndMock = vi.hoisted(() => vi.fn())
 
-vi.mock('vue-router', () => ({
-  useRoute: () => routerMock.route,
-  useRouter: () => ({ replace: routerMock.replace, push: routerMock.push }),
-}))
+vi.mock('vue-router', async () => {
+  const { reactive } = await import('vue')
+  routerMock.route = reactive(routerMock.route)
+  return {
+    useRoute: () => routerMock.route,
+    useRouter: () => ({ replace: routerMock.replace, push: routerMock.push }),
+  }
+})
 
 vi.mock('@/services/notes', () => ({
   notesApi: {
@@ -138,6 +144,7 @@ vi.mock('@/components/assistant/AssistantComposer.vue', async () => {
       props: {
         modelValue: { type: String, default: '' },
         mentions: { type: Array, default: () => [] },
+        materialTask: String,
         mode: { type: String, default: 'qa' },
       },
       emits: ['update:modelValue', 'update:mentions', 'send', 'stop'],
@@ -406,6 +413,54 @@ describe('AssistantView 路由 query 入口', () => {
 
   afterEach(() => {
     while (mountedApps.length > 0) mountedApps.pop()?.unmount()
+  })
+
+  it('单份入口仅按指定课程选资料，无模型也可本地检索且不会新建普通聊天', async () => {
+    materialList.mockResolvedValue([{ id: 'f', course_id: 'c', name: '教材' }])
+    ragMock.listInferenceProviders.mockResolvedValue([])
+    routerMock.route.query = { source: 'materials', material: 'f', course: 'c' }
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+    expect(materialList).toHaveBeenCalledWith(false)
+    expect(composerStub.props?.materialTask).toBe('qa')
+    expect(routerMock.replace).toHaveBeenCalledTimes(1)
+    expect(composerStub.props?.mode).toBe('qa')
+    expect(apiMock.startRun).not.toHaveBeenCalled()
+    expect(useAssistantStore().currentConversationId).toBeNull()
+  })
+
+  it('同页进入资料再退出，保留历史、知识点、普通草稿与提及', async () => {
+    apiMock.getConversation.mockResolvedValue(makeHistoryDetail())
+    materialList.mockResolvedValue([{ id: 'f', course_id: 'c', name: '教材' }])
+    const root = createFakeNode('root')
+    const app = renderer.createApp(AssistantView)
+    mountedApps.push(app)
+    app.mount(root)
+    await flush()
+    const store = useAssistantStore()
+    conversationListStub.emit?.('select', 'conv-1')
+    await flush()
+    store.applyRouteQuery('qa', 'kp-1')
+    const mentions = [{ noteId: 'note-a', title: '链表笔记', startOffset: 0, endOffset: 5 }]
+    composerStub.emit?.('update:modelValue', '@链表笔记 提问')
+    composerStub.emit?.('update:mentions', mentions)
+    await flush()
+    routerMock.route.query = { source: 'materials', material: 'f', course: 'c' }
+    await flush()
+    expect(composerStub.props).toMatchObject({ materialTask: 'qa', modelValue: '', mentions: [] })
+    composerStub.emit?.('update:modelValue', '资料专用的问题')
+    await flush()
+    expect(store.currentDetail?.messages).toHaveLength(2)
+    conversationListStub.emit?.('select', 'conv-1')
+    await flush()
+    expect(composerStub.props).toMatchObject({ modelValue: '@链表笔记 提问', mentions })
+    expect(store.currentConversationId).toBe('conv-1')
+    expect(store.contextKnowledgePointId).toBe('kp-1')
+    expect(store.currentDetail?.messages).toHaveLength(2)
+    expect(apiMock.startRun).not.toHaveBeenCalled()
   })
 
   it('消费 mode / kp / draft 初始化整理模式、焦点与草稿，并清理 query', async () => {

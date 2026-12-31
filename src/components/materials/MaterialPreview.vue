@@ -21,17 +21,22 @@ import {
   parseLocator,
   splitTextSections,
   stepZoom,
-  toIndexSections,
+  writeMaterialIndex,
   validLocator,
   type MaterialChapter,
 } from '@/utils/materialReading'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import MaterialNoteSplit from './MaterialNoteSplit.vue'
 import MaterialWriteDialog from './MaterialWriteDialog.vue'
 import MaterialStructureDialog from './MaterialStructureDialog.vue'
 import { usePageOcr } from './usePageOcr'
 import { usePdfReader } from './usePdfReader'
-import { chapterIndexAt, pdfSelectionRange } from '@/utils/pdfReading'
+import { pdfSelectionRange } from '@/utils/pdfReading'
+import PdfOutlinePanel from './PdfOutlinePanel.vue'
+import PdfOutlineDialog from './PdfOutlineDialog.vue'
+import { usePdfOutline } from './usePdfOutline'
+import { useRouter } from 'vue-router'
 import PdfThumbnails from './PdfThumbnails.vue'
 import PdfToolbar from './PdfToolbar.vue'
 
@@ -50,21 +55,32 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   error: [reason: string]; ready: []; 'manage-links': []; sample: [sections: MaterialSection[]]; structured: []
+  'index-changed': []
 }>()
 
 const THUMB_LIMIT = 120
 const root = ref<HTMLElement>()
 const scroller = ref<HTMLElement>()
-const sideBody = ref<HTMLDivElement>()
+const router = useRouter()
+const indexing = ref(false)
 const doc = shallowRef<Preview>()
 const blocks = shallowRef<Block[]>([])
 const sections = ref<MaterialSection[]>([])
 const page = ref(1)
 const structureOpen = ref(false)
-const { text: ocrText, language, issue: ocrIssue, job: ocrJob, cancel: cancelOcr, start: startOcr } =
+const { text: ocrText, language, issue: ocrIssue, job: ocrJob, cancel: cancelOcr, start: recognizePage } =
   usePageOcr(() => !props.temporary && doc.value?.render && props.item.kind === 'pdf'
     ? { id: props.item.id, page: page.value, render: doc.value.render }
     : null)
+async function startOcr() {
+  if (await recognizePage()) {
+    if (aiOutline.task && !aiOutline.draft) {
+      void aiOutline.stop(false)
+      aiOutline.problem = 'OCR 已更新，请重新分析'
+    }
+    emit('index-changed')
+  }
+}
 const structureSections = computed(() => ocrText.value
   ? [...sections.value, { locator: 'page:' + page.value, title: '', content: ocrText.value }]
   : sections.value)
@@ -131,7 +147,25 @@ const pdfOutline = computed(() => {
     title: entry.title, page: parseLocator(entry.locator)!.value, depth: 0,
   }))
 })
-const activeChapter = computed(() => chapterIndexAt(pdfOutline.value, page.value))
+const aiOutline = usePdfOutline(page, pdfOutline, pdfChapters, pdfReader.go)
+defineExpose({ allowExit: aiOutline.guard })
+
+async function rebuildOutlineIndex() {
+  if (indexing.value || !doc.value?.pdf) return
+  const token = serial
+  indexing.value = true
+  try {
+    await aiOutline.stop(false)
+    if (token === serial) await autoIndex(props.item, token)
+  } finally {
+    if (token === serial) indexing.value = false
+  }
+}
+function outlineOcr() {
+  aiOutline.drawer = false
+  void aiOutline.stop(false)
+  void startOcr()
+}
 const thumbCards = computed(() => {
   if (props.item.kind !== 'pptx' && props.item.kind !== 'docx') return []
   return sections.value.slice(0, THUMB_LIMIT).map((section) => ({
@@ -146,8 +180,7 @@ function chapterTitleFor(locator: string): string {
   const target = parseLocator(locator)
   if (!target) return ''
   if (target.tag === 'page') {
-    const chapter = pdfChapters.value[chapterIndexAt(pdfChapters.value, target.value)]
-    return chapter?.title || sections.value[target.value - 1]?.title || ''
+    return aiOutline.titleAt(target.value) || (aiOutline.ai && aiOutline.saved?.current ? '' : sections.value[target.value - 1]?.title || '')
   }
   const hit = chapters.value.find((chapter) => {
     const start = parseLocator(chapter.locator)
@@ -491,9 +524,11 @@ function onWriteSaved(notice: string) {
 
 async function autoIndex(item: Material, token: number) {
   try {
-    const count = await materials.indexSections(item.id, toIndexSections(sections.value))
+    if (!doc.value) return
+    const count = await writeMaterialIndex(item, doc.value, sections.value)
     if (token !== serial || !state.value) return
     state.value = { ...state.value, indexed: true, section_count: count }
+    emit('index-changed')
     indexHint.value = ''
   } catch (e) {
     if (token === serial) indexHint.value = '全文索引未建立，可在资料菜单中重建：' + message(e)
@@ -502,6 +537,8 @@ async function autoIndex(item: Material, token: number) {
 
 async function load() {
   flushSave()
+  aiOutline.reset()
+  indexing.value = true
   serial++
   const token = serial
   controller.abort()
@@ -558,12 +595,14 @@ async function load() {
       page.value = Math.min(parsedInitial.value, result.total)
     }
     if (result.pdf) {
+      if (!props.temporary && !item.missing) void aiOutline.load({id:item.id,digest:item.digest,total:result.total},result.pdf)
       await pdfReader.attach(result.pdf, props.temporary ? '' : item.id, savedState?.progress?.zoom, signal)
       if (token !== serial) return
       if (props.highlight) pdfReader.openSearch(props.highlight)
     } else {
       drawPage()
     }
+    let extractionFailed = false
     let sectionsTask: Promise<MaterialSection[]>
     if (result.text !== undefined) {
       sections.value = splitTextSections(result.text, item.kind)
@@ -575,7 +614,11 @@ async function load() {
           if (token === serial) sections.value = list
           return list
         })
-        .catch(() => [])
+        .catch(() => {
+          extractionFailed = true
+          if (token === serial) indexHint.value = '解析未完成，已保留原索引'
+          return []
+        })
     } else {
       sectionsTask = Promise.resolve([])
     }
@@ -587,10 +630,12 @@ async function load() {
     if (token !== serial) return
     busy.value = false
     emit('ready')
-    void sectionsTask.then(() => {
+    void sectionsTask.then(async () => {
       if (token !== serial) return
       if (props.temporary) emit('sample', sections.value.slice(0, 12))
-      if (state.value && !state.value.indexed && !props.temporary) void autoIndex(item, token)
+      if (!extractionFailed && state.value && !state.value.indexed && !props.temporary) await autoIndex(item, token)
+      if (token !== serial) return
+      indexing.value = false
       if (!result.pdf && props.highlight && !initial) locateHighlight(props.highlight)
     })
   } catch (e) {
@@ -679,6 +724,13 @@ function readerKeydown(event: KeyboardEvent) {
   if (!doc.value?.pdf || !el || el.closest('[inert]')) return
   const scope = el.closest('[role="dialog"]') || el
   if (!(event.target instanceof Element) || !scope.contains(event.target)) return
+  if (event.target.tagName === 'OPTION') return
+  if (event.key === 'Escape' && aiOutline.drawer) {
+    event.preventDefault()
+    aiOutline.escape()
+    return
+  }
+  if (event.target.closest('.outline-drawer,.outline-panel')) return
   if (event.key === 'Escape' && el.querySelector('.pdf-tools [aria-expanded="true"]')) return
   pdfReader.keydown(event)
   if (!event.defaultPrevented && event.key === 'Escape' && pseudoFullscreen.value) {
@@ -705,11 +757,6 @@ watch(
     else if (word && doc.value && !props.focusLocator) locateHighlight(word)
   },
 )
-watch([activeChapter, sideOpen, sideTab, pdfOutline], async () => {
-  if (!doc.value?.pdf || !sideOpen.value || sideTab.value !== 'outline') return
-  await nextTick()
-  sideBody.value?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
-})
 watch([page, zoom], () => {
   if (doc.value?.pdf) selection.value = null
 })
@@ -737,6 +784,9 @@ onBeforeUnmount(() => {
     class="preview"
     :class="{ 'is-fullscreen': isFullscreen, 'is-pseudo': pseudoFullscreen, 'is-pdf': item.kind === 'pdf' }"
   >
+    <PdfOutlineDialog v-if="doc?.pdf && aiOutline.doc" :o="aiOutline" :name="item.name" :page="page"
+      :index-hint="indexHint" :indexing="indexing || pdfReader.outlineLoading.value" @rebuild="rebuildOutlineIndex"
+      @ocr="outlineOcr" @settings="router.push({ name: 'settings' })" />
     <PdfToolbar v-if="doc?.pdf" :reader="pdfReader" :total="doc.total"
       :side-open="sideOpen" :note-open="noteOpen" :fullscreen="isFullscreen" :temporary="temporary"
       :selected="!!selection" :can-write="!!currentSelection"
@@ -745,11 +795,11 @@ onBeforeUnmount(() => {
       @excerpt="openExcerptWrite" @card="openCardWrite" @links="emit('manage-links')"
       @chapters="chaptersOpen = true" @structure="structureOpen = true">
       <small class="ocr-label">扫描页文字识别</small>
-      <select v-model="language" :disabled="!!ocrJob" aria-label="OCR 识别语言">
+      <FilterSelect v-model="language" :disabled="!!ocrJob" aria-label="OCR 识别语言">
         <option value="">系统识别语言</option>
         <option value="zh-CN">简体中文</option>
         <option value="en-US">英语</option>
-      </select>
+      </FilterSelect>
       <button v-if="ocrJob" type="button" @click="cancelOcr">取消识别</button>
       <button v-else type="button" @click="selection = null; startOcr()">
         {{ ocrText || ocrIssue ? '重试本页 OCR' : '本页 OCR' }}
@@ -860,10 +910,12 @@ onBeforeUnmount(() => {
             摘录 {{ excerpts.length ? '(' + excerpts.length + ')' : '' }}
           </button>
         </div>
-        <div ref="sideBody" class="side-body">
-          <template v-if="sideTab === 'outline' && doc.pdf">
+        <div class="side-body">
+          <PdfOutlinePanel v-if="sideTab === 'outline' && doc.pdf && !temporary && !item.missing"
+            :o="aiOutline" :loading="pdfReader.outlineLoading.value" :embedded="!!pdfChapters.length" />
+          <template v-else-if="sideTab === 'outline' && doc.pdf">
             <button v-for="(entry, index) in pdfOutline" :key="index" type="button"
-              class="outline-item pdf-chapter" :aria-current="index === activeChapter ? 'page' : undefined"
+              class="outline-item pdf-chapter" :aria-current="index === aiOutline.current ? 'page' : undefined"
               :title="entry.title" :style="{ paddingLeft: (8 + Math.min(entry.depth, 4) * 12) + 'px' }"
               @click="pdfReader.go(entry.page)">
               <span>{{ entry.title }}</span><small>{{ entry.page }}</small>
@@ -1089,6 +1141,7 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .preview {
+  position: relative;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -1221,7 +1274,6 @@ onBeforeUnmount(() => {
   color: var(--color-text-secondary);
 }
 .tools button,
-.tools select,
 .tools input,
 .side button,
 .side input {

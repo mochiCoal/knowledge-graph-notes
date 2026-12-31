@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const COURSE_PACKAGE_FORMAT: &str = "kgn-course";
 
 /// 课程包格式版本；升级格式时递增，并在导入逻辑中做兼容处理
-pub const COURSE_PACKAGE_VERSION: u32 = 1;
+pub const COURSE_PACKAGE_VERSION: u32 = 2;
 
 /// 课程包文件：一门课程及其下的知识点、笔记、标签与课程内关联
 ///
@@ -20,6 +20,9 @@ pub struct CoursePackage {
     pub knowledge_points: Vec<PackageKnowledgePoint>,
     #[serde(default)]
     pub notes: Vec<PackageNote>,
+    /// JSON 课程包以附件文件名为键，保存 Base64 图片。完整包使用独立的 SQLite 表。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub note_images: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub relations: Vec<PackageRelation>,
     /// 课程关联实际用到的关联类型定义（内置类型通常已存在，自定义类型随包补齐）

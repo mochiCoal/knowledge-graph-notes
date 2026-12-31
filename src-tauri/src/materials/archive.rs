@@ -201,6 +201,7 @@ pub(crate) fn write_course(
             &root(Path::new(c.path().ok_or("找不到数据库")?)),
             items.into_iter().map(|i| (i.digest, i.size)).collect(),
         )?;
+        crate::note_images::pack_course(c, &out, pkg)?;
         drop(out);
         fs::rename(&tmp, path).map_err(err)
     })();

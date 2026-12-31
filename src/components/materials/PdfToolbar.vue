@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { MAX_ZOOM, MIN_ZOOM } from '@/utils/materialReading'
 import type { usePdfReader } from './usePdfReader'
 
@@ -27,6 +28,7 @@ function dismiss(event: Event) {
 }
 function closeMenu(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !expanded.value || more.value?.closest('[inert]')) return
+  if (event.target instanceof Element && event.target.tagName === 'OPTION') return
   event.preventDefault()
   expanded.value = false
   more.value?.querySelector('button')?.focus()
@@ -75,12 +77,12 @@ function jump(event: Event) {
       <button type="button" :disabled="zoom <= MIN_ZOOM" aria-label="缩小" title="缩小 (Ctrl+−)" @click="scale(zoom - 0.1)">
         <AppIcon name="minimize" :size="18" />
       </button>
-      <select aria-label="页面缩放" title="缩放和适应方式" :value="mode" @change="scale(($event.target as HTMLSelectElement).value)">
+      <FilterSelect aria-label="页面缩放" title="缩放和适应方式" :model-value="mode" @update:model-value="scale($event)">
         <option value="page-width">适合宽度{{ mode === 'page-width' ? ' · ' + Math.round(zoom * 100) + '%' : '' }}</option>
         <option value="page-fit">适合整页{{ mode === 'page-fit' ? ' · ' + Math.round(zoom * 100) + '%' : '' }}</option>
         <option v-if="mode === 'custom'" value="custom" hidden>{{ Math.round(zoom * 100) }}%</option>
         <option v-for="n in [50, 75, 100, 125, 150, 200, 250, 300]" :key="n" :value="n / 100">{{ n }}%</option>
-      </select>
+      </FilterSelect>
       <button type="button" :disabled="zoom >= MAX_ZOOM" aria-label="放大" title="放大 (Ctrl++)" @click="scale(zoom + 0.1)">
         <AppIcon name="plus" :size="17" />
       </button>
@@ -160,7 +162,7 @@ function jump(event: Event) {
   border-left: 1px solid var(--color-border);
 }
 .actions { margin-left: auto; }
-button, input, select, .menu :slotted(button), .menu :slotted(select) {
+button, input, .menu :slotted(button) {
   border: 1px solid transparent;
   border-radius: 6px;
   height: 30px;
@@ -170,7 +172,8 @@ button, input, select, .menu :slotted(button), .menu :slotted(select) {
   color: inherit;
   cursor: pointer;
 }
-input, select, .menu :slotted(select) {
+.filter-select, .menu :slotted(.filter-select) { height: 30px; }
+input {
   color: var(--color-text);
   background: var(--color-surface-soft);
   border-color: var(--color-border);

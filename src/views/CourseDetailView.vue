@@ -181,7 +181,7 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
-/** 导出当前课程为 JSON 课程包 */
+/** 导出当前课程及其笔记图片。 */
 async function exportCurrentCourse(): Promise<void> {
   const target = course.value
   if (!target || exporting.value) return
@@ -197,7 +197,7 @@ async function exportCurrentCourse(): Promise<void> {
     actionNotice.value =
       `已导出「${result.course_name}」：${result.knowledge_point_count} 个知识点、` +
       `${result.note_count} 条笔记、${result.relation_count} 条关联，` +
-      `文件保存到 ${result.path}`
+      `文件保存到 ${result.path}。课程包不含 PDF 的 AI 目录，跨机保留请使用完整备份。`
   } catch (error) {
     actionError.value = error instanceof Error ? error.message : String(error)
   } finally {

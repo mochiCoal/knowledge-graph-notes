@@ -118,6 +118,7 @@ fn save(
         return Err("已取消识别".into());
     }
     tx.commit().map_err(err)?;
+    outline::task::invalidate(Some(id));
     Ok(text.to_owned())
 }
 

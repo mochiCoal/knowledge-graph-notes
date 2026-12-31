@@ -398,6 +398,19 @@ describe('输入校验与时间格式', () => {
 })
 
 describe('助手路由 query 解析与整理入口', () => {
+  it('单份资料必须同时核对课程，冲突和歧义参数不扩大范围', () => {
+    const query = { source: 'materials', material: 'a', course: 'c' }
+    expect(parseAssistantRouteQuery(query)).toMatchObject({
+      materials: { material: 'a', course: 'c' }, hasAny: true, draft: null,
+    })
+    for (const extra of [{ material: '' }, { material: ['a'] }, { note: 'n' },
+      { mode: 'agent' }, { course: null }, { draft: '正文' }]) {
+      expect(parseAssistantRouteQuery({ ...query, ...extra })).toMatchObject({
+        materials: { invalid: true }, noteId: null, draft: null,
+      })
+    }
+  })
+
   it('解析 mode / kp / note / draft 并支持数组 query 与裁剪', () => {
     expect(
       parseAssistantRouteQuery({

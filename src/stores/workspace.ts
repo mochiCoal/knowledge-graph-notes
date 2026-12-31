@@ -12,8 +12,10 @@ import type { EditorMode } from '@/types'
  */
 
 const STORAGE_KEY = 'kgn:notes:ui'
+const DEFAULT_SIDEBAR_WIDTH = 240
 const MIN_SIDEBAR_WIDTH = 200
 const MAX_SIDEBAR_WIDTH = 380
+export type MetaTab = 'outline' | 'knowledge' | 'review'
 
 interface StoredLayout {
   sidebarWidth: number
@@ -27,15 +29,15 @@ function isEditorMode(value: unknown): value is EditorMode {
 }
 
 function clampWidth(value: number): number {
-  if (!Number.isFinite(value)) return 260
+  if (!Number.isFinite(value)) return DEFAULT_SIDEBAR_WIDTH
   return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(value)))
 }
 
 function readLayout(): StoredLayout {
   const fallback: StoredLayout = {
-    sidebarWidth: 260,
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
     sidebarCollapsed: false,
-    metaOpen: true,
+    metaOpen: false,
     editorMode: 'edit',
   }
 
@@ -67,10 +69,17 @@ export const useWorkspaceStore = defineStore('workspace', () => {
   const sidebarWidth = ref(initial.sidebarWidth)
   const preferCollapsed = ref(initial.sidebarCollapsed)
   const preferMeta = ref(initial.metaOpen)
+  const metaTab = ref<MetaTab>('outline')
   const editorMode = ref<EditorMode>(initial.editorMode)
   const resizing = ref(false)
 
-  const positions = new Map<string, { start: number; end: number; top: number; preview: number }>()
+  const positions = new Map<string, {
+    start: number
+    end: number
+    direction: HTMLTextAreaElement['selectionDirection']
+    top: number
+    preview: number
+  }>()
   const app = useAppStore()
   const width = ref(window.innerWidth)
   const css = getComputedStyle(document.documentElement)
@@ -123,6 +132,11 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     drawer.value = preferMeta.value && !layout.value.meta ? 'meta' : null
   }
 
+  function showMeta(tab: MetaTab): void {
+    metaTab.value = tab
+    if (!metaOpen.value) toggleMeta()
+  }
+
   function setEditorMode(mode: EditorMode): void {
     editorMode.value = mode
   }
@@ -158,6 +172,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     sidebarWidth,
     sidebarCollapsed,
     metaOpen,
+    metaTab,
+    showMeta,
     editorMode,
     resizing,
     setSidebarWidth,

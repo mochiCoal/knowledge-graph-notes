@@ -1,11 +1,25 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import CloudProviderDialog from './CloudProviderDialog.vue'
+import { isVerifiedLocal } from '@/utils/studyCapabilities'
+import { invokeCommand } from '@/services/tauri'
 import AppIcon from '@/components/common/AppIcon.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { parseRagError, ragApi } from '@/services/rag'
 import type { BackendSettingsView, InferenceProvider } from '@/types/rag'
 import { isChatProviderEligible } from '@/utils/assistant'
 
 const emit = defineEmits<{ 'manage-cloud': [] }>()
+const editing = ref<InferenceProvider | null>()
+async function inspect(provider: InferenceProvider) {
+  busy.value = true
+  error.value = notice.value = ''
+  try {
+    const info = await invokeCommand<{ window: number; observed: number }>('inspect_study_model', { providerId: provider.id })
+    notice.value = provider.model + ' · 运行窗口 ' + info.observed + '，本次采用 ' + info.window + ' Token（检测值有效 5 分钟）'
+  } catch (e) { error.value = String(e) }
+  finally { busy.value = false }
+}
 const loading = ref(true)
 const loadError = ref('')
 const error = ref('')
@@ -13,6 +27,7 @@ const notice = ref('')
 const busy = ref(false)
 const providers = ref<InferenceProvider[]>([])
 const settings = ref<BackendSettingsView | null>(null)
+const pendingId = ref<string>()
 
 const eligibleProviders = computed(() => providers.value.filter(isChatProviderEligible))
 const configuredId = computed(() => settings.value?.chat.default_provider_id ?? null)
@@ -42,10 +57,14 @@ async function load() {
   }
 }
 
-async function onSelect(event: Event) {
+function providerLabel(provider: InferenceProvider) {
+  return `${provider.label} · ${provider.model}（${isVerifiedLocal(provider) ? '本地' : '云端'}）`
+}
+
+async function onSelect(value: string) {
   if (busy.value) return
-  const select = event.target as HTMLSelectElement
-  const nextId = select.value || null
+  pendingId.value = value
+  const nextId = value || null
   error.value = ''
   notice.value = ''
   busy.value = true
@@ -65,8 +84,8 @@ async function onSelect(event: Event) {
     }
   } catch (caught) {
     error.value = parseRagError(caught).message
-    select.value = configuredId.value ?? ''
   } finally {
+    pendingId.value = undefined
     busy.value = false
   }
 }
@@ -83,7 +102,7 @@ onMounted(() => {
         <div>
           <h2>AI 助手</h2>
           <p>
-            Ollama 在本机运行，对话记录仅保存在本机。
+            资料学习按实际执行位置区分本机和远程模型。
           </p>
         </div>
       </div>
@@ -118,9 +137,7 @@ onMounted(() => {
           <div class="chat-model-field__label">
             <span>默认对话模型</span>
             <small v-if="selectedProvider">
-              当前默认：{{ selectedProvider.label }} · {{ selectedProvider.model }}（{{
-                selectedProvider.kind === 'ollama' ? '本地' : '云端'
-              }}）
+              当前默认：{{ providerLabel(selectedProvider) }}
             </small>
             <small v-else-if="configuredId && !configuredAvailable" class="is-warning">
               当前默认对话模型已不可用（已停用或缺少对话能力），请重新选择。
@@ -131,12 +148,13 @@ onMounted(() => {
           </div>
 
           <div class="chat-model-field__control">
-            <select
-              class="select chat-model-field__select"
-              :value="configuredId ?? ''"
+            <FilterSelect
+              class="chat-model-field__select"
+              :model-value="pendingId ?? configuredId ?? ''"
+              :title="!busy && selectedProvider ? providerLabel(selectedProvider) : undefined"
               :disabled="busy"
               aria-label="默认对话模型"
-              @change="onSelect"
+              @update:model-value="onSelect"
             >
               <option value="">未设置</option>
               <option
@@ -144,15 +162,21 @@ onMounted(() => {
                 :key="provider.id"
                 :value="provider.id"
               >
-                {{ provider.label }} · {{ provider.model }}（{{
-                  provider.kind === 'ollama' ? '本地' : '云端'
-                }}）
+                {{ providerLabel(provider) }}
               </option>
-            </select>
+            </FilterSelect>
             <span v-if="busy" class="spinner chat-model-field__spinner" aria-hidden="true" />
           </div>
         </div>
 
+        <div class="chat-model-field">
+          <button type="button" class="ghost-button" @click="editing = null">添加 Ollama</button>
+          <button v-if="selectedProvider" class="ghost-button" @click="editing = selectedProvider">编辑模型与容量</button>
+          <button v-if="selectedProvider && isVerifiedLocal(selectedProvider)" class="ghost-button" :disabled="busy"
+            @click="inspect(selectedProvider)">检测容量</button>
+        </div>
+        <CloudProviderDialog v-if="editing !== undefined" :open="true" :provider="editing"
+          :ollama="!editing || editing.kind === 'ollama'" @close="editing = undefined" @saved="load" />
         <p v-if="eligibleProviders.length === 0" class="chat-model-empty">
           暂无可用模型。请先配置支持对话的 Ollama 或 OpenAI 兼容服务。
         </p>
@@ -294,6 +318,7 @@ onMounted(() => {
   color: var(--color-text-muted);
   font-size: 11.5px;
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .chat-model-field__label small.is-warning {
@@ -310,8 +335,12 @@ onMounted(() => {
 
 .chat-model-field__select {
   flex: 1;
-  min-width: 0;
   width: 100%;
+  height: 36px;
+}
+
+.chat-model-field__select::picker(select) {
+  min-width: min(100vw - 16px, anchor-size(width));
 }
 
 .chat-model-field__spinner {

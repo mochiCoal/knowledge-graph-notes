@@ -18,6 +18,24 @@ function displayTitle(title: string): string {
   return title.trim() || UNTITLED_NOTE
 }
 
+export function noteChoices(rows: readonly (readonly [string, string])[]): NoteChoice[] {
+  const groups = new Map<string, string[]>()
+  for (const [id, raw] of rows) {
+    const title = displayTitle(raw)
+    const ids = groups.get(title) ?? []
+    ids.push(id)
+    groups.set(title, ids)
+  }
+  return rows.map(([noteId, raw]) => {
+    const title = displayTitle(raw)
+    const group = groups.get(title)!
+    if (group.length === 1) return { noteId, title }
+    let size = 6
+    while (size < noteId.length && group.some(id => id !== noteId && id.startsWith(noteId.slice(0, size)))) size++
+    return { noteId, title: title + ' · ' + noteId.slice(0, size) }
+  })
+}
+
 /** 解析知识点下的笔记列表：已知笔记编号时精确匹配，仅有知识点时按数量决定。 */
 export function resolveNoteTarget(
   notes: readonly (readonly [string, string])[],
@@ -35,7 +53,7 @@ export function resolveNoteTarget(
   }
   return {
     kind: 'choose',
-    choices: notes.map(([noteId, title]) => ({ noteId, title: displayTitle(title) })),
+    choices: noteChoices(notes),
   }
 }
 

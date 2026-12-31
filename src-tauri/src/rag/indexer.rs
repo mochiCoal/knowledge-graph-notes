@@ -4084,6 +4084,7 @@ mod tests {
             relations: Vec::new(),
             relation_types: Vec::new(),
             material_links: Vec::new(),
+            note_images: Default::default(),
             material_tags: Vec::new(),
             material_excerpts: Vec::new(),
         };
@@ -5240,6 +5241,7 @@ mod tests {
             relations: Vec::new(),
             relation_types: Vec::new(),
             material_links: Vec::new(),
+            note_images: Default::default(),
             material_tags: Vec::new(),
             material_excerpts: Vec::new(),
         };

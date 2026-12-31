@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import {
   NOTE_HISTORY_MAX_VERSIONS,
   NOTE_HISTORY_SOURCE_LABELS,
@@ -295,8 +296,7 @@ async function confirmRestore(): Promise<void> {
   }
 }
 
-function selectSide(side: 'left' | 'right', event: Event): void {
-  const value = (event.target as HTMLSelectElement).value
+function selectSide(side: 'left' | 'right', value: string): void {
   if (side === 'left') leftId.value = value
   else rightId.value = value
   actionError.value = ''
@@ -421,20 +421,20 @@ const restoreConfirmMessage = computed(() => {
           <div class="history-selectors">
             <label class="history-selector">
               <span>左侧版本</span>
-              <select :value="leftId" @change="selectSide('left', $event)">
+              <FilterSelect class="select" :model-value="leftId" @update:model-value="selectSide('left', $event)">
                 <option v-for="option in options" :key="`left-${option.id}`" :value="option.id">
                   {{ option.label }}
                 </option>
-              </select>
+              </FilterSelect>
             </label>
             <AppIcon name="restore" :size="15" class="history-selectors__swap" />
             <label class="history-selector">
               <span>右侧版本</span>
-              <select :value="rightId" @change="selectSide('right', $event)">
+              <FilterSelect class="select" :model-value="rightId" @update:model-value="selectSide('right', $event)">
                 <option v-for="option in options" :key="`right-${option.id}`" :value="option.id">
                   {{ option.label }}
                 </option>
-              </select>
+              </FilterSelect>
             </label>
           </div>
 
@@ -723,18 +723,10 @@ const restoreConfirmMessage = computed(() => {
   font-size: 11px;
 }
 
-.history-selector select {
-  width: 100%;
-  min-width: 0;
+.history-selector .filter-select {
+  min-height: 0;
   height: 30px;
-  padding: 0 8px;
-  overflow: hidden;
-  color: var(--color-text);
   font-size: 12px;
-  text-overflow: ellipsis;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
 }
 
 .history-meta-grid {

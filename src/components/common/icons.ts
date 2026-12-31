@@ -5,6 +5,19 @@
  * 由 AppIcon 组件用 currentColor 渲染，因此无需引入额外图标依赖。
  */
 export const ICON_PATHS = {
+  image: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 5-6 4 5"/>',
+  formula: '<path d="M16 5c-1-2-5-2-6 2L7 18c-.6 2.4-3 3-4 1M5 10h9m0 4 6 6m0-6-6 6"/>',
+  equation: '<path d="M19 7V4H5l8 8-8 8h14v-3"/>',
+  heading: '<path d="M5 4v16m14-16v16M5 12h14"/>',
+  bold: '<path stroke-width="2.8" d="M6 4h7a4 4 0 0 1 0 8H6m0 0h8a4 4 0 0 1 0 8H6V4"/>',
+  italic: '<path stroke-width="2.2" d="M10 4h10M4 20h10M15 4 9 20"/>',
+  code: '<path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/>',
+  quote: '<path d="M4 6h6v7c0 3-2 5-5 6l-1-2c2-1 3-2 3-4H4zm11 0h6v7c0 3-2 5-5 6l-1-2c2-1 3-2 3-4h-3z"/>',
+  bullet: '<path d="M9 6h12M9 12h12M9 18h12"/><path stroke-width="3" d="M4 6h.01M4 12h.01M4 18h.01"/>',
+  ordered: '<path d="M10 7h11M10 17h11M3 5l2-1v6M3 10h4M3 15a2 2 0 1 1 3.5 1.3L3 20h4"/>',
+  task: '<path d="m2 6 2 2 4-4m-6 12 2 2 4-4M11 6h10M11 16h10"/>',
+  selection: '<path d="M3 8V4h4m10 0h4v4M3 16v4h4m10 0h4v-4M9 8h6m-3 0v8m-2 0h4"/>',
+  cards: '<rect x="6" y="7" width="15" height="13" rx="2"/><path d="M3 16V6a2 2 0 0 1 2-2h12M10 12h7m-7 4h4"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   focus: '<path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/><circle cx="12" cy="12" r="3"/>',
   home: '<path d="m3 9.5 9-7 9 7V20a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22v-8h6v8"/>',

@@ -361,7 +361,9 @@ describe('GraphView 学习情况图层', () => {
     graph.setLayout('force')
     graph.courses.push({ ...graph.courses[0], id: 'other', name: '另一门课程' })
     await flush()
-    const [course, depth] = allNodes(root).filter(node => node.type === 'select')
+    const [course, depth] = allNodes(root).filter(node =>
+      node.type === 'select' && String(node.props.class).includes('toolbar-field__select'),
+    )
     expect(course.options.map(option => option.value)).toEqual(['fx-course-ds', 'other'])
     expect(depth.options.map(option => option.value)).toEqual(['', '0', '1'])
 
@@ -390,15 +392,14 @@ describe('GraphView 学习情况图层', () => {
     graph.setLayout('force')
     graph.setMaxDepth(1)
     graph.selectPoint('fx-kp-linked')
-    const trigger = findButton(root, '经典卡片')
-    const focus = vi.fn()
-    Object.assign(trigger, { focus })
-    tap(trigger)
+    const picker = allNodes(root).find(node => node.props['aria-label'] === '图谱样式，当前为经典卡片')!
+    expect(picker.props.class).toContain('filter-select')
+    const options = allNodes(picker).filter(n => n.type === 'option')
+    expect(options.map(n => n.value)).toEqual(['card', 'compact', 'mindmap', 'bubble'])
+    expect(options.every(option => allNodes(option).some(node => node.type === 'svg'))).toBe(true)
+    ;(picker.props.onChange as (event: unknown) => void)({ target: { value: 'bubble' } })
     await flush(2)
-    tap(findButton(root, '气泡网络'))
-    await flush(2)
-    expect(focus).toHaveBeenCalled()
-    expect(trigger.props['aria-expanded']).toBe(false)
+    expect(picker.props['aria-label']).toBe('图谱样式，当前为气泡网络')
     expect(graph.styleMode).toBe('bubble')
     expect(graph.layout).toBe('force')
     expect(graph.maxDepth).toBe(1)

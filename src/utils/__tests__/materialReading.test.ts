@@ -176,7 +176,7 @@ describe('文本分段与目录', () => {
     expect(stripPlaceholder('正文')).toBe('正文')
   })
 
-  it('索引分段时过滤空内容并裁剪长度', () => {
+  it('索引分段时过滤空内容并保留超长段的尾部', () => {
     const indexed = toIndexSections([
       { locator: 'page:1', title: '  标题  ', content: '  正文  ' },
       { locator: 'page:2', title: '空', content: '   ' },
@@ -187,6 +187,8 @@ describe('文本分段与目录', () => {
     ])
     expect(long[0].title.length).toBe(120)
     expect(long[0].content.length).toBe(120_000)
+    expect(long.map(p => p.content).join('').length).toBe(130_000)
+    expect(long[1].locator).toBe('page:1')
   })
 })
 

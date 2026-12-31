@@ -213,12 +213,21 @@ async function exportNote(note: NoteSummary): Promise<void> {
   }
 }
 
+const importReceipt = ref<{ pointId: string, noteId: string } | null>(null)
+async function openImported() {
+  const target = importReceipt.value
+  if (!target) return
+  if (await noteNav.open(target.pointId, target.noteId)) importReceipt.value = null
+  else notice.value = '已保存，无法打开目标笔记'
+}
+
 async function onImported(pointId: string, title: string, noteId: string): Promise<void> {
   importOpen.value = false
   notice.value = `已导入「${title}」`
 
+  importReceipt.value = { pointId, noteId }
   await load()
-  await noteNav.open(pointId, noteId)
+  await openImported()
 }
 
 onMounted(async () => {
@@ -263,6 +272,7 @@ onBeforeUnmount(() => {
     <div v-if="notice" class="notice-bar" role="status">
       <AppIcon name="check" :size="15" />
       <span>{{ notice }}</span>
+      <button v-if="importReceipt" @click="openImported">重试打开</button>
       <button type="button" class="alert-bar__dismiss" @click="notice = null">关闭</button>
     </div>
 

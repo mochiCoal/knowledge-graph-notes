@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { parseRagError, ragApi } from '@/services/rag'
 import type { Course, Tag } from '@/types'
 import type { EmbeddingProfileView, InferenceProvider as RagInferenceProvider } from '@/types/rag'
@@ -123,7 +124,8 @@ watch(
   },
 )
 
-function syncModelFromProvider(): void {
+function selectProvider(id: string): void {
+  providerId.value = id
   if (isEditing.value) return
   const provider = selectedProvider.value
   if (provider) model.value = provider.model
@@ -246,17 +248,17 @@ async function submit(): Promise<void> {
         <div class="two-column">
           <label class="field">
             <span class="field__label">云端提供方</span>
-            <select
-              v-model="providerId"
-              class="input select-input"
+            <FilterSelect
+              :model-value="providerId"
+              class="select"
               :disabled="submitting || cloudProviders.length === 0"
-              @change="syncModelFromProvider"
+              @update:model-value="selectProvider"
             >
               <option v-if="cloudProviders.length === 0" value="">暂无云端提供方</option>
               <option v-for="provider in cloudProviders" :key="provider.id" :value="provider.id">
                 {{ provider.label }}{{ provider.has_api_key ? '' : '（未设置 API Key）' }}
               </option>
-            </select>
+            </FilterSelect>
           </label>
           <label class="field">
             <span class="field__label">嵌入模型</span>
@@ -442,10 +444,6 @@ async function submit(): Promise<void> {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-}
-
-.select-input {
-  width: 100%;
 }
 
 .readonly-box {

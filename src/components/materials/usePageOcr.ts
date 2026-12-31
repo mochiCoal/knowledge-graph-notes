@@ -61,7 +61,10 @@ export function usePageOcr(current: () => { id: string; page: number; render: Pr
       await item.render(canvas, item.page, 2)
       if (token !== serial) return
       const value = await materialStudy.recognize(id, item.id, item.page, language.value, grayscale(canvas))
-      if (token === serial) text.value = value
+      if (token === serial) {
+        text.value = value
+        return true
+      }
     } catch (e) {
       if (token === serial) issue.value = message(e)
     } finally {

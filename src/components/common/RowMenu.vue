@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
 import AppIcon from './AppIcon.vue'
 import type { IconName } from './icons'
 
-interface Action {
+export interface RowMenuAction {
   label: string
+  title?: string
   icon: IconName
   run: () => void
   disabled?: boolean
@@ -12,11 +13,15 @@ interface Action {
 }
 
 const menu = ref<HTMLElement | null>(null)
-const actions = shallowRef<Action[]>([])
+// 笔记保存状态、复习计数在展开期间也可能变化。
+type ActionSource = RowMenuAction[] | (() => RowMenuAction[])
+const source = shallowRef<ActionSource>([])
+const actions = computed(() => typeof source.value === 'function' ? source.value() : source.value)
 let trigger: HTMLElement | null = null
 
 function dismiss() {
-  actions.value = []
+  if (!trigger) return
+  source.value = []
   trigger?.setAttribute('aria-expanded', 'false')
   trigger = null
   document.removeEventListener('pointerdown', outside, true)
@@ -35,18 +40,18 @@ function close() {
   button?.focus({ preventScroll: true })
 }
 
-async function open(event: MouseEvent, items: Action[]) {
+async function open(event: MouseEvent, items: ActionSource) {
   const row = event.currentTarget as HTMLElement
   const button = row.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? row
   if (event.type === 'click' && button === trigger) return close()
   dismiss()
   const rect = button.getBoundingClientRect()
   const atPointer = event.type === 'contextmenu' && Boolean(event.clientX || event.clientY)
-  actions.value = items
+  source.value = items
   trigger = button
   button.setAttribute('aria-expanded', 'true')
   await nextTick()
-  if (!menu.value) return
+  if (!menu.value || trigger !== button) return
   const { offsetWidth: width, offsetHeight: height } = menu.value
   const x = atPointer ? event.clientX : rect.right - width
   const y = atPointer ? event.clientY : rect.bottom + 4
@@ -80,14 +85,15 @@ defineExpose({ open })
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="actions.length" ref="menu" role="menu" aria-label="更多操作" class="row-menu" @keydown="navigate">
+  <Teleport v-if="actions.length" to="body">
+    <div ref="menu" role="menu" :aria-label="trigger?.getAttribute('aria-label') || '更多操作'" class="row-menu" @keydown="navigate">
       <button
         v-for="item in actions"
         :key="item.label"
         type="button"
         role="menuitem"
         tabindex="-1"
+        :title="item.title"
         :disabled="item.disabled"
         :class="{ danger: item.danger }"
         @click="close(); item.run()"

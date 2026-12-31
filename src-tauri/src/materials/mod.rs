@@ -4,6 +4,7 @@ pub(crate) mod links;
 pub(crate) mod reading;
 pub(crate) mod jobs;
 pub(crate) mod ocr;
+pub(crate) mod outline;
 pub(crate) mod study;
 pub(crate) mod structure;
 #[cfg(test)]
@@ -612,6 +613,10 @@ pub async fn manage_material(
         }
         _ => {
             change(&c, &id, &action, value.trim())?;
+            if matches!(action.as_str(),"trash"|"purge"|"move"){
+                study::execute::invalidate(Some(&id));
+                study::checkpoint::cleanup(&db::database_path(&app)?,false)?;
+            }
             collect(&c, &base)?;
         }
     }

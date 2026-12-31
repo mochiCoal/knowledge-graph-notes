@@ -14,6 +14,7 @@ const modes: { value: EditorMode; label: string }[] = [
   { value: 'preview', label: '预览' },
 ]
 const mode = ref<EditorMode>('split')
+const panesRef = ref<InstanceType<typeof MarkdownEditorPanes> | null>(null)
 const content = ref('')
 const loaded = ref(false)
 const loadError = ref('')
@@ -115,7 +116,15 @@ async function load(id: string) {
   }
 }
 
-watch(() => props.materialId, (id) => void load(id), { immediate: true })
+watch(
+  () => props.materialId,
+  (id) => {
+    panesRef.value?.closeFind(false)
+    panesRef.value?.closeOutline(false)
+    void load(id)
+  },
+  { immediate: true },
+)
 
 function onBeforeUnload() {
   void flush()
@@ -151,6 +160,8 @@ onBeforeUnmount(() => {
       草稿保存失败：{{ saveError }}
     </p>
     <MarkdownEditorPanes
+      :session-key="materialId"
+      ref="panesRef"
       :model-value="content"
       :mode="loaded ? mode : 'preview'"
       :disabled="!loaded"

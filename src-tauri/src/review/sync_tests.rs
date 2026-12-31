@@ -1084,7 +1084,7 @@ fn initialize_backfills_legacy_notes_once_and_skips_after_marker() {
             .expect("缺少回填标记");
         assert_eq!(value, "1");
         assert!(!marker_updated_at.is_empty());
-        assert_eq!(crate::db::current_schema_version(), 13);
+        assert_eq!(crate::db::current_schema_version(), 15);
 
         conn.execute(
             "UPDATE review_cards SET back_md = '保留值', updated_at = 'sentinel' WHERE id = ?1",

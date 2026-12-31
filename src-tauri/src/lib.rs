@@ -5,6 +5,7 @@ mod commands;
 mod db;
 mod materials;
 mod models;
+mod note_images;
 mod point_path;
 pub mod rag;
 #[allow(dead_code)] // 复习模块在 T3/T7 逐步接入
@@ -31,6 +32,24 @@ fn greet(name: &str) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("noteimage", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(note_images::serve(&app, request.uri().path()));
+            });
+        })
+        .on_page_load(|webview, payload| {
+            // A reload replaces the JS session without destroying its native window.
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                materials::outline::task::release_window(webview.label());
+            }
+        })
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                materials::study::save::release_window(window.label());
+                materials::outline::task::release_window(window.label());
+            }
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -38,6 +57,7 @@ pub fn run() {
 
             let db_path = db::database_path(app.handle()).map_err(std::io::Error::other)?;
             materials::startup(&db_path).map_err(std::io::Error::other)?;
+            let _=materials::study::checkpoint::cleanup(&db_path,false);
             let resource_dir = app.path().resource_dir().ok();
             let app_data_dir = app.path().app_data_dir().ok();
             #[cfg(debug_assertions)]
@@ -94,6 +114,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            note_images::save_note_image,
+            note_images::import_note_image,
             materials::prepare_material_import,
             materials::commit_material_import,
             materials::cancel_material_import,
@@ -102,8 +124,33 @@ pub fn run() {
             materials::manage_material,
             materials::archive::material_cloud_policy,
             materials::convert::office_converter_status,
+            materials::outline::task::preview_pdf_outline,
+            materials::outline::task::get_pdf_outline_batch,
+            materials::outline::task::get_pdf_outline_status,
+            materials::outline::task::split_pdf_outline_batch,
+            materials::outline::task::cancel_pdf_outline,
+            materials::outline::task::run_pdf_outline_step,
+            materials::outline::storage::get_pdf_outline,
+            materials::outline::storage::save_pdf_outline,
+            materials::outline::storage::restore_pdf_outline,
+            materials::study::budget::inspect_study_model,
+            materials::study::execute::preview_full_study,
+            materials::study::execute::get_material_study_batch,
+            materials::study::execute::split_material_study_batch,
+            materials::study::execute::get_material_study_status,
+            materials::study::execute::run_material_study_step,
+            materials::study::execute::drop_material_study,
+            materials::study::checkpoint::list_material_study_checkpoints,
+            materials::study::checkpoint::delete_material_study_checkpoint,
+            materials::study::checkpoint::resume_material_study,
             materials::study::preview_material_study,
             materials::study::generate_material_study,
+            materials::study::save::study_save_context,
+            materials::study::save::study_save_notes,
+            materials::study::save::preview_study_knowledge_save,
+            materials::study::save::apply_study_knowledge_save,
+            materials::study::save::study_save_receipt,
+            materials::study::save::release_study_save,
             materials::structure::apply_material_structure,
             materials::jobs::cancel_material_job,
             materials::ocr::recognize_material_page,
@@ -162,6 +209,8 @@ pub fn run() {
             commands::knowledge_point::delete_knowledge_point,
             commands::note::get_note,
             commands::note::list_point_notes,
+            commands::note::create_independent_note,
+            commands::note::check_note_creation,
             commands::note::save_note,
             commands::note::delete_note,
             commands::note_history::list_note_versions,

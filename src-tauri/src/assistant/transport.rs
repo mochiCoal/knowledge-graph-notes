@@ -129,6 +129,9 @@ pub struct ChatTransportRequest {
     pub timeout_ms: u64,
     pub cancel: Arc<AtomicBool>,
     pub disable_proxy: bool,
+    pub output_limit: Option<(&'static str, usize)>,
+    pub include_usage: bool,
+    pub disable_thinking: bool,
 }
 
 impl fmt::Debug for ChatTransportRequest {
@@ -173,6 +176,9 @@ impl ChatTransportRequest {
             timeout_ms,
             cancel,
             disable_proxy: false,
+            output_limit: None,
+            include_usage: false,
+            disable_thinking: false,
         }
     }
 
@@ -226,6 +232,9 @@ impl ChatTransportRequest {
             timeout_ms: provider.timeout_ms.max(1),
             cancel,
             disable_proxy: provider.kind == "ollama",
+            output_limit: None,
+            include_usage: false,
+            disable_thinking: false,
         })
     }
 }
@@ -287,6 +296,23 @@ fn serialize_request_body(request: &ChatTransportRequest) -> Result<String, Chat
         stream: true,
         tools: request.tools.as_deref(),
     };
+    if request.output_limit.is_some() || request.include_usage || request.disable_thinking {
+        let mut json = serde_json::to_value(body)
+            .map_err(|_| ChatTransportError::validation("请求序列化失败"))?;
+        if let Some((field, limit)) = request.output_limit {
+            if !matches!(field, "max_tokens" | "max_completion_tokens") {
+                return Err(ChatTransportError::validation("输出参数无效"));
+            }
+            json[field] = serde_json::json!(limit);
+        }
+        if request.include_usage {
+            json["stream_options"] = serde_json::json!({"include_usage":true});
+        }
+        if request.disable_thinking {
+            json["thinking"] = serde_json::json!({"type": "disabled"});
+        }
+        return Ok(json.to_string());
+    }
     serde_json::to_string(&body).map_err(|_| ChatTransportError::validation("请求内容无法序列化"))
 }
 
@@ -310,6 +336,7 @@ pub struct StreamOutcome {
     pub content: String,
     pub tool_calls: Vec<ChatToolCall>,
     pub finish_reason: Option<String>,
+    pub usage: Option<(u64, u64)>,
     pub saw_done: bool,
     pub valid_frames: usize,
     pub skipped_lines: usize,
@@ -322,6 +349,7 @@ impl Default for StreamOutcome {
             content: String::new(),
             tool_calls: Vec::new(),
             finish_reason: None,
+            usage: None,
             saw_done: false,
             valid_frames: 0,
             skipped_lines: 0,
@@ -375,6 +403,7 @@ pub struct SseParser {
     content: String,
     tool_calls: BTreeMap<usize, ToolCallAccumulator>,
     finish_reason: Option<String>,
+    usage: Option<(u64, u64)>,
     saw_done: bool,
     valid_frames: usize,
     skipped_lines: usize,
@@ -400,6 +429,7 @@ impl SseParser {
             content: String::new(),
             tool_calls: BTreeMap::new(),
             finish_reason: None,
+            usage: None,
             saw_done: false,
             valid_frames: 0,
             skipped_lines: 0,
@@ -537,6 +567,7 @@ impl SseParser {
                 })
                 .collect(),
             finish_reason: self.finish_reason.clone(),
+            usage: self.usage,
             saw_done: self.saw_done,
             valid_frames: self.valid_frames,
             skipped_lines: self.skipped_lines,
@@ -597,6 +628,14 @@ impl SseParser {
             self.skipped_lines += 1;
             return Ok(None);
         };
+        if let Some(usage) = object.get("usage") {
+            if let (Some(input), Some(output)) = (
+                usage["prompt_tokens"].as_u64(),
+                usage["completion_tokens"].as_u64(),
+            ) {
+                self.usage = Some((input, output));
+            }
+        }
         if let Some(Value::Array(choices)) = object.get("choices") {
             self.valid_frames += 1;
             let mut delta_out = None;
@@ -886,7 +925,7 @@ fn map_http_error(status: u16, body: &str, api_key: Option<&str>) -> ChatTranspo
     }
 }
 
-fn build_chat_agent(timeout_ms: u64, disable_proxy: bool) -> ureq::Agent {
+pub(crate) fn build_chat_agent(timeout_ms: u64, disable_proxy: bool) -> ureq::Agent {
     let tls_config = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -1373,6 +1412,30 @@ mod tests {
 
     fn prompt_message(role: &str, content: &str) -> PromptMessage {
         PromptMessage::new(role, content)
+    }
+
+    #[test]
+    fn material_limits_and_usage_do_not_change_default_chat() {
+        let mut request = make_request(None);
+        assert!(
+            !serialize_request_body(&request)
+                .unwrap()
+                .contains("stream_options")
+        );
+        request.include_usage = true;
+        request.output_limit = Some(("max_completion_tokens", 555));
+        let data: Value = serde_json::from_str(&serialize_request_body(&request).unwrap()).unwrap();
+        assert!(data.get("thinking").is_none());
+        request.disable_thinking = true;
+        let explicit: Value =
+            serde_json::from_str(&serialize_request_body(&request).unwrap()).unwrap();
+        assert_eq!(explicit["thinking"]["type"], "disabled");
+        assert_eq!(data["max_completion_tokens"], 555);
+        assert_eq!(data["stream_options"]["include_usage"], true);
+        let mut parser = SseParser::new();
+        parser.feed_bytes(b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":30}}\n\n",&AtomicBool::new(false));
+        assert_eq!(parser.snapshot().usage, Some((100, 30)));
+        assert!(parser.snapshot().content.is_empty());
     }
 
     fn make_request(bearer: Option<&str>) -> ChatTransportRequest {

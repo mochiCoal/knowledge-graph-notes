@@ -172,7 +172,21 @@
 
 .markdown-body img {
   max-width: 100%;
+  height: auto;
   border-radius: 8px;
+}
+
+.markdown-body .katex-display {
+  max-width: 100%;
+  padding: .2em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.markdown-body .katex {
+  font-size: 1.1em;
+  overflow-wrap: normal;
+  text-indent: 0;
 }
 
 .markdown-body strong {

@@ -3,8 +3,10 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '@/stores/app'
 import { useRoute, useRouter } from 'vue-router'
 import AppIcon from '@/components/common/AppIcon.vue'
+import RowMenu, { type RowMenuAction } from '@/components/common/RowMenu.vue'
 import AiSelectionCardDialog from './AiSelectionCardDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import MarkdownImportDialog from './MarkdownImportDialog.vue'
 import MarkdownEditorPanes from './MarkdownEditorPanes.vue'
 import NoteHistoryDialog from './NoteHistoryDialog.vue'
@@ -26,7 +28,8 @@ import {
   formatAiCardApplyBanner,
 } from '@/utils/aiCards'
 import { sha256Hex } from '@/utils/hash'
-import { buildNoteRoute, noteRouteExtras } from '@/utils/noteNavigation'
+import { formatDateTime } from '@/utils/format'
+import { computeAnchorScrollTop, type PreviewAnchor } from '@/utils/scrollSync'
 import {
   DEFAULT_SELECTION_CARD_FRONT,
   buildDeleteNoteConfirmDescription,
@@ -46,10 +49,50 @@ import type {
   PreviewNoteCard,
 } from '@/types/review'
 
+import type { EditorSelectionSnapshot, SelectionCardAction } from '@/utils/editorSelection'
+import PointNoteList from './PointNoteList.vue'
+import NoteTemplateDialog from './NoteTemplateDialog.vue'
+import { buildNoteTemplate, type NoteTemplateId } from '@/utils/noteTemplates'
+import BaseModal from '@/components/common/BaseModal.vue'
+import { noteChoices } from '@/utils/noteNavigation'
+
+defineProps<{ outlineTarget?: HTMLElement | null }>()
+defineEmits<{ newNote: [] }>()
 const app = useAppStore()
 const route = useRoute()
 const router = useRouter()
 const notes = useNotesStore()
+const actionMenu = ref<InstanceType<typeof RowMenu>>()
+const listOpen = ref(false)
+const recoveryTargets = ref<Record<string, string>>({})
+const titleField = ref<HTMLInputElement>()
+const templateTarget = ref<{ session: number, revision: number, separate: boolean } | null>(null)
+function chooseTemplate() {
+  if (!notes.selectedPointId || notes.isLoadingNote || notes.loadFailed) return
+  listOpen.value = false
+  workspace.drawer = null
+  templateTarget.value = { session: notes.sessionKey, revision: notes.revision, separate: !!notes.draft.content.trim() }
+}
+
+async function useTemplate(id: NoteTemplateId) {
+  const target = templateTarget.value
+  if (!target) return
+  templateTarget.value = null
+  const point = notes.selectedPointId
+  if (!point || target.session !== notes.sessionKey || target.revision !== notes.revision) {
+    notify('error', '笔记已变化，请重新选择模板')
+    return
+  }
+  if (target.separate && !await notes.startIndependentNote(point)) return
+  const key = notes.sessionKey
+  const revision = notes.revision
+  if (workspace.editorMode === 'preview') workspace.setEditorMode('edit')
+  await nextTick()
+  await nextTick()
+  if (key !== notes.sessionKey || revision !== notes.revision || !panesRef.value?.applyTemplate(buildNoteTemplate(id))) {
+    notify('error', '正文已变化，请重新选择模板')
+  }
+}
 const aiCards = useAiCardsStore()
 const workspace = useWorkspaceStore()
 
@@ -57,24 +100,45 @@ const DELETE_NOTE_CONFIRM_BASE = '删除后笔记会移入回收站，可在保�
 
 const panesRef = ref<InstanceType<typeof MarkdownEditorPanes> | null>(null)
 const textareaRef = computed<HTMLTextAreaElement | null>(() => panesRef.value?.textarea ?? null)
+watch(() => notes.focusTitle, () => nextTick(() => {
+  titleField.value?.focus()
+  titleField.value?.select?.()
+}))
+watch(() => notes.focusEditor, () => nextTick(() => textareaRef.value?.focus()))
 const previewRef = computed<HTMLElement | null>(() => panesRef.value?.preview ?? null)
 const focusLabel = computed(() => app.focusMode ? '退出专注模式' : '进入专注模式')
+const focusTools = ref(false)
+const hideFormatBar = computed(() => app.focusMode && !focusTools.value)
+const formatBarLabel = computed(() => hideFormatBar.value ? '显示格式栏' : '隐藏格式栏')
 const source = computed(() => typeof route.query.from === 'string' ? route.query.from : null)
 const fromReview = computed(() => route.query.fromReview === '1')
 
 function toggleFocus() {
+  const key = notes.sessionKey
   const editor = textareaRef.value
   const preview = previewRef.value
+  const active = typeof document !== 'undefined' ? document.activeElement : null
+  const keepFocus = active === titleField.value || active?.closest?.('.editor-find-bar')
   const top = editor?.scrollTop ?? 0
+  const left = editor?.scrollLeft ?? 0
   const reading = preview?.scrollTop ?? 0
+  // 保留原输入节点和原生选区，布局变化时只恢复视口，不重新写入正文。
+  focusTools.value = false
   app.focusMode = !app.focusMode
   void nextTick(() => {
-    if (editor && workspace.editorMode !== 'preview') {
-      editor.focus({ preventScroll: true })
+    if (key !== notes.sessionKey) return
+    if (editor && editor === textareaRef.value && workspace.editorMode !== 'preview') {
+      if (!keepFocus && active !== editor) editor.focus({ preventScroll: true })
       editor.scrollTop = top
+      editor.scrollLeft = left
     }
-    if (preview) preview.scrollTop = reading
+    if (preview && preview === previewRef.value) preview.scrollTop = reading
   })
+}
+
+function expandDirectory() {
+  if (app.focusMode) toggleFocus()
+  if (workspace.sidebarCollapsed) workspace.toggleSidebar()
 }
 const confirmDeleteOpen = ref(false)
 const deleteConfirmMessage = ref(DELETE_NOTE_CONFIRM_BASE)
@@ -93,17 +157,21 @@ const exporting = ref(false)
 interface EditorViewSnapshot {
   selectionStart: number
   selectionEnd: number
+  direction: HTMLTextAreaElement['selectionDirection']
   scrollTop: number
   previewScrollTop: number
 }
 
 interface SelectionCardSession extends EditorViewSnapshot {
+  key: number
+  revision: number
   pointId: string | null
   noteId: string | null
   baseContent: string
 }
 
 interface CardInsertionUndo extends EditorViewSnapshot {
+  key: number
   pointId: string | null
   noteId: string | null
   previousContent: string
@@ -146,13 +214,11 @@ const modes: { value: EditorMode; label: string; icon: IconName }[] = [
 ]
 
 const hasSelection = computed(() => notes.selectedPoint !== null)
-const courseName = computed(() => notes.selectedCourse?.name ?? '')
-const pointPath = computed(() => notes.selectedPointPath)
-const pathTitle = computed(() =>
-  [courseName.value, ...pointPath.value.map((point) => point.title)]
-    .filter(Boolean)
-    .join(' / '),
+const pathParts = computed(() =>
+  [notes.selectedCourse?.name, ...notes.selectedPointPath.map(point => point.title)].filter(Boolean),
 )
+const pathTitle = computed(() => pathParts.value.join(' / '))
+const parentPath = computed(() => pathParts.value.slice(0, -1).join(' › '))
 const reviewCardCount = computed(() => reviewSummary.value?.active_count ?? 0)
 const reviewCountLabel = computed(() => formatReviewCardCountBadge(reviewCardCount.value))
 const reviewEntryTitle = computed(() => {
@@ -161,9 +227,68 @@ const reviewEntryTitle = computed(() => {
   if (reviewCardCount.value > 0) return `查看 ${reviewCardCount.value} 张已保存的复习卡片`
   return '当前没有已保存的复习卡片'
 })
+const cardBusy = computed(() => cardDialogOpen.value || aiDialogOpen.value || aiDialogOpening.value)
+const overlayOpen = computed(() => !!templateTarget.value || listOpen.value || importOpen.value ||
+  historyOpen.value || confirmDeleteOpen.value || cardBusy.value)
+
+function onWorkspaceKeydown(event: KeyboardEvent) {
+  if (event.key !== 'F8' || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || overlayOpen.value) return
+  event.preventDefault()
+  if (!event.repeat) toggleFocus()
+}
+
+function showCardMenu(event: MouseEvent) {
+  actionMenu.value?.open(event, cardActions)
+}
+defineExpose({ chooseTemplate, showCardMenu, cardBusy })
+
+function createCard(kind: SelectionCardAction) {
+  if (workspace.drawer === 'meta') workspace.drawer = null
+  if (kind === 'ai') return openAiCardDialog()
+  return insertCardTemplate(kind)
+}
+
+function cardActions(): RowMenuAction[] {
+  const disabled = notes.isLoadingNote || notes.loadFailed || cardBusy.value
+  return [
+    { label: '插入问答卡模板', icon: 'plus', disabled, run: () => createCard('basic') },
+    { label: '插入挖空卡模板', icon: 'plus', disabled, run: () => createCard('cloze') },
+    { label: 'AI 制卡', title: '选中正文后用 AI 生成复习卡片', icon: 'sparkles', disabled, run: () => createCard('ai') },
+  ]
+}
+
+function noteActions(): RowMenuAction[] {
+  const disabled = !hasSelection.value || notes.isLoadingNote || notes.loadFailed
+  const actions: RowMenuAction[] = [
+    { label: 'AI 整理', title: '用 AI 整理当前笔记', icon: 'sparkles', disabled, run: openAiOrganize },
+    {
+      label: reviewSummary.value ? `复习卡片 · ${reviewCountLabel.value}` : '复习卡片',
+      title: reviewEntryTitle.value, icon: 'review', disabled, run: openReviewSection,
+    },
+    { label: '导入 Markdown', icon: 'upload', disabled, run: openImport },
+    {
+      label: '导出 Markdown', icon: 'download', run: exportNote,
+      disabled: (!notes.note && !notes.draft.content.trim()) || exporting.value,
+    },
+    { label: '历史版本', icon: 'clock', disabled: disabled || !notes.note, run: openHistory },
+  ]
+  // 格式栏不可见时，仍可从这里制卡。
+  if ((workspace.editorMode === 'preview' || hideFormatBar.value) && hasSelection.value) actions.push(...cardActions())
+  if (notes.note) actions.push({
+    label: '删除笔记', icon: 'trash', danger: true, disabled: deleting.value, run: openDeleteConfirm,
+  })
+  return actions
+}
 const deleteConfirmDescription = computed(() =>
   deleteError.value ? `删除失败：${deleteError.value}` : deleteConfirmMessage.value,
 )
+const recoveryDraftText = computed(() => {
+  const recovery = notes.recoveryDraft
+  if (!recovery) return ''
+  const time = formatDateTime(new Date(recovery.ts))
+  return time ? `检测到未保存的草稿 · ${time}` : '检测到未保存的草稿'
+})
 const aiUndoBannerText = computed(() => {
   const banner = aiCards.undoBanner
   if (!banner) return ''
@@ -190,14 +315,52 @@ function onEditorKeydown(event: KeyboardEvent): void {
   }
 }
 
-// 分屏模式下让预览跟随编辑器滚动（按比例同步，足够直观且不会互相抢占）
+// 分屏模式下让预览按源行锚点跟随编辑器滚动（D11：仅 split、仅编辑→预览、锚点缺失回退比例）
 let scrollFrame = 0
+
+function readEditorLineHeight(el: HTMLTextAreaElement): number | null {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null
+  try {
+    const lineHeight = Number.parseFloat(window.getComputedStyle(el)?.lineHeight ?? '')
+    return Number.isFinite(lineHeight) && lineHeight > 0 ? lineHeight : null
+  } catch {
+    return null
+  }
+}
+
+function collectPreviewAnchors(preview: HTMLElement): PreviewAnchor[] {
+  if (typeof preview.querySelectorAll !== 'function') return []
+  const nodes = preview.querySelectorAll('[data-source-line]')
+  if (!nodes) return []
+  const hasContainerRect = typeof preview.getBoundingClientRect === 'function'
+  const containerTop = hasContainerRect ? preview.getBoundingClientRect().top : 0
+  const scrollTop = typeof preview.scrollTop === 'number' ? preview.scrollTop : 0
+  const result: PreviewAnchor[] = []
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index] as HTMLElement | undefined
+    if (!node || typeof node.getAttribute !== 'function') continue
+    const rawLine = node.getAttribute('data-source-line')
+    if (rawLine === null || rawLine === '') continue
+    const line = Number(rawLine)
+    if (!Number.isFinite(line) || line < 0) continue
+
+    let top: number | null = null
+    if (hasContainerRect && typeof node.getBoundingClientRect === 'function') {
+      top = node.getBoundingClientRect().top - containerTop + scrollTop
+    } else if (typeof node.offsetTop === 'number' && Number.isFinite(node.offsetTop)) {
+      top = node.offsetTop
+    }
+    if (top !== null) result.push({ line, top })
+  }
+  return result
+}
 
 function onEditorScroll(): void {
   if (workspace.editorMode !== 'split' || scrollFrame) return
 
   scrollFrame = window.requestAnimationFrame(() => {
     scrollFrame = 0
+    if (workspace.editorMode !== 'split') return
 
     const editor = textareaRef.value
     const preview = previewRef.value
@@ -207,12 +370,21 @@ function onEditorScroll(): void {
     const previewMax = preview.scrollHeight - preview.clientHeight
     if (editorMax <= 0 || previewMax <= 0) return
 
-    preview.scrollTop = (editor.scrollTop / editorMax) * previewMax
+    const lineHeight = readEditorLineHeight(editor)
+    const topLine = lineHeight !== null ? Math.floor(editor.scrollTop / lineHeight) : 0
+    const anchors = lineHeight !== null ? collectPreviewAnchors(preview) : []
+    preview.scrollTop = computeAnchorScrollTop({
+      anchors,
+      topLine,
+      editorScrollTop: editor.scrollTop,
+      editorMaxScroll: editorMax,
+      previewMaxScroll: previewMax,
+    })
   })
 }
 
 watch(() => workspace.editorMode, (mode, previous) => {
-  if (mode === 'split' && previous === 'edit') onEditorScroll()
+  if (mode === 'split' && previous !== 'split') onEditorScroll()
 })
 
 // 在 DOM 换文前保存原文位置。按笔记 ID 区分同一知识点下的文章。
@@ -220,7 +392,7 @@ function rememberPosition(id = notes.note?.id) {
   const el = textareaRef.value
   if (!el || !id) return
   workspace.positions.set(id, {
-    start: el.selectionStart, end: el.selectionEnd,
+    start: el.selectionStart, end: el.selectionEnd, direction: el.selectionDirection,
     top: el.scrollTop, preview: previewRef.value?.scrollTop ?? 0,
   })
 }
@@ -230,7 +402,7 @@ function restorePosition() {
   void nextTick(() => {
     const el = textareaRef.value
     if (el) {
-      el.setSelectionRange(saved?.start ?? 0, saved?.end ?? 0)
+      el.setSelectionRange(saved?.start ?? 0, saved?.end ?? 0, saved?.direction)
       el.scrollTop = saved?.top ?? 0
     }
     if (previewRef.value) previewRef.value.scrollTop = saved?.preview ?? 0
@@ -238,9 +410,7 @@ function restorePosition() {
 }
 
 onMounted(restorePosition)
-watch(() => notes.isLoadingNote, loading => {
-  if (!loading) restorePosition()
-})
+watch(() => notes.sessionKey, restorePosition)
 watch(() => notes.note?.id, (id, previous) => {
   if (previous && id !== previous) rememberPosition(previous)
 }, { flush: 'sync' })
@@ -355,28 +525,19 @@ async function openMaterialReference(href: string): Promise<void> {
   }
 }
 
+const importReceipt = ref<{ pointId: string, title: string, noteId: string } | null>(null)
 async function onImported(pointId: string, title: string, noteId: string): Promise<void> {
   importOpen.value = false
-
-  try {
-    // 目标知识点可能是在其它页面新建的，先刷新目录再切换
-    if (!notes.knowledgePoints.some((point) => point.id === pointId)) {
-      await notes.refreshCatalog()
-    }
-
-    if (pointId === notes.selectedPointId && notes.note?.id === noteId) {
-      await notes.reloadSelectedNote()
-    } else {
-      await notes.selectPoint(pointId, noteId)
-    }
-    if (route.name === 'notes') {
-      await router.replace(buildNoteRoute(pointId, noteId, noteRouteExtras(route.query)))
-    }
-
-    notify('success', `已导入「${title}」`)
-  } catch (error) {
-    notify('error', error instanceof Error ? error.message : String(error))
+  importReceipt.value = { pointId, title, noteId }
+  if (!notes.knowledgePoints.some(point => point.id === pointId)) await notes.refreshCatalog()
+  const ok = await notes.selectPoint(pointId, noteId, true, true)
+  if (!ok) {
+    notify('error', '已保存「' + title + '」，无法打开目标笔记')
+    return
   }
+  importReceipt.value = null
+  void notes.refreshPointNotes()
+  notify('success', '已导入「' + title + '」')
 }
 
 watch(
@@ -389,9 +550,19 @@ watch(
 )
 
 watch(
-  () => [notes.selectedPointId, notes.note?.id ?? null] as const,
-  ([pointId, noteId], previous) => {
-    if (previous && (previous[0] !== pointId || previous[1] !== noteId)) {
+  () => notes.sessionKey,
+  (key, previous) => {
+    if (previous !== key) {
+      listOpen.value = false
+      if (fileNotice.value?.type === 'success') fileNotice.value = null
+      if (templateTarget.value) {
+        templateTarget.value = null
+        notify('error', '笔记已切换，请重新选择模板')
+      }
+      confirmDeleteOpen.value = false
+      deleteSummaryRequest++
+      panesRef.value?.closeFind(false)
+      panesRef.value?.closeOutline(false)
       cardUndo.value = null
       historyOpen.value = false
       aiCards.dismissUndoBanner()
@@ -462,13 +633,14 @@ async function loadToolbarReviewSummary(
 function openReviewSection(): void {
   if (!hasSelection.value) return
   if (app.focusMode) toggleFocus()
-  if (!workspace.metaOpen) workspace.toggleMeta()
+  workspace.showMeta('review')
 
   void nextTick(() => {
     window.requestAnimationFrame(() => {
       const section = document.getElementById('note-review-section')
       if (!section) return
-      section.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      section.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
       section.focus({ preventScroll: true })
     })
   })
@@ -500,13 +672,15 @@ function clearAiCardDialogState(): void {
 }
 
 function restoreEditorView(snapshot: EditorViewSnapshot): void {
+  const key = notes.sessionKey
   const apply = () => {
+    if (key !== notes.sessionKey) return
     const target = textareaRef.value
     if (target) {
       if (workspace.editorMode !== 'preview') {
         target.focus({ preventScroll: true })
       }
-      target.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd)
+      target.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd, snapshot.direction)
       target.scrollTop = snapshot.scrollTop
     }
     if (previewRef.value) previewRef.value.scrollTop = snapshot.previewScrollTop
@@ -528,6 +702,7 @@ function currentSelectionCardPlan(): SelectionCardPlan | null {
     content: session.baseContent,
     selectionStart: session.selectionStart,
     selectionEnd: session.selectionEnd,
+    preserveAnswer: true,
     front: cardDialogFront.value,
   })
 }
@@ -552,6 +727,14 @@ async function runCardPreview(): Promise<void> {
       noteId: notes.note?.id ?? null,
     })
     if (seq !== cardPreviewRequest || !cardDialogOpen.value || !cardSession) return
+    // 问答卡只能有一张。段落、标记或首尾空白被解析器改写时不能提交不同的答案。
+    if (plan.kind === 'basic' && (result.cards.length !== 1 || result.cards[0]?.kind !== 'basic' ||
+        result.cards[0].back_md !== plan.selectedText)) {
+      cardDialogCards.value = []
+      cardDialogDiagnostics.value = []
+      cardDialogError.value = '无法原样保留答案。请取消后重新选择同一段内的文字，避开首尾空白和制卡标记。'
+      return
+    }
     cardDialogCards.value = result.cards
     cardDialogDiagnostics.value = result.diagnostics
     cardPreviewedPlan = plan
@@ -585,6 +768,13 @@ function scheduleSelectionCardPreview(): void {
   }, 220)
 }
 
+function cardFromSelection(action: SelectionCardAction, snapshot: EditorSelectionSnapshot) {
+  if (snapshot.sessionKey !== notes.sessionKey || notes.draft.content.slice(snapshot.start, snapshot.end) !== snapshot.text ||
+      !snapshot.text.trim() || notes.isLoadingNote || notes.loadFailed || cardDialogOpen.value || aiDialogOpen.value || aiDialogOpening.value) return
+  if (action === 'ai') void openAiCardDialog()
+  else openSelectionCardPreview(action, notes.draft.content, snapshot.start, snapshot.end, textareaRef.value)
+}
+
 function openSelectionCardPreview(
   kind: ReviewCardTemplateKind,
   content: string,
@@ -593,11 +783,14 @@ function openSelectionCardPreview(
   textarea: HTMLTextAreaElement | null,
 ): void {
   cardSession = {
+    key: notes.sessionKey,
+    revision: notes.revision,
     pointId: notes.selectedPointId,
     noteId: notes.note?.id ?? null,
     baseContent: content,
     selectionStart: start,
     selectionEnd: end,
+    direction: textarea?.selectionDirection ?? 'none',
     scrollTop: textarea?.scrollTop ?? 0,
     previewScrollTop: previewRef.value?.scrollTop ?? 0,
   }
@@ -639,7 +832,8 @@ async function confirmSelectionCardInsert(): Promise<void> {
   const plan = cardPreviewedPlan
   const sameTarget =
     session.pointId === notes.selectedPointId &&
-    session.noteId === (notes.note?.id ?? null)
+    session.key === notes.sessionKey && session.revision === notes.revision &&
+    (!session.noteId || session.noteId === notes.note?.id)
   if (!sameTarget || !canApplySelectionCardPlan(plan, notes.draft.content)) {
     cardDialogError.value = '笔记内容在制卡期间已变化，请取消后重新选择文字制卡。'
     cardDialogCards.value = []
@@ -649,6 +843,7 @@ async function confirmSelectionCardInsert(): Promise<void> {
   }
 
   const undo: CardInsertionUndo = {
+    key: session.key,
     pointId: session.pointId,
     noteId: session.noteId,
     previousContent: session.baseContent,
@@ -656,6 +851,7 @@ async function confirmSelectionCardInsert(): Promise<void> {
     cardCount: cardDialogCards.value.length,
     selectionStart: session.selectionStart,
     selectionEnd: session.selectionEnd,
+    direction: session.direction,
     scrollTop: session.scrollTop,
     previewScrollTop: session.previewScrollTop,
   }
@@ -676,7 +872,8 @@ function undoCardInsertion(): void {
 
   if (
     undo.pointId !== notes.selectedPointId ||
-    undo.noteId !== (notes.note?.id ?? null) ||
+    undo.key !== notes.sessionKey ||
+    (undo.noteId && undo.noteId !== notes.note?.id) ||
     notes.draft.content !== undo.appliedContent
   ) {
     cardUndo.value = null
@@ -736,9 +933,12 @@ async function openAiCardDialog(): Promise<void> {
   const snapshot: EditorViewSnapshot = {
     selectionStart: start,
     selectionEnd: end,
+    direction: textarea?.selectionDirection ?? 'none',
     scrollTop: textarea?.scrollTop ?? 0,
     previewScrollTop: previewRef.value?.scrollTop ?? 0,
   }
+  const key = notes.sessionKey
+  const revision = notes.revision
   const targetPointId = notes.selectedPointId
   const targetNoteId = notes.note?.id ?? null
   aiDialogOpening.value = true
@@ -750,6 +950,8 @@ async function openAiCardDialog(): Promise<void> {
       return
     }
     if (
+      key !== notes.sessionKey || revision !== notes.revision ||
+      textarea?.selectionStart !== start || textarea.selectionEnd !== end ||
       notes.selectedPointId !== targetPointId ||
       !notes.note ||
       (targetNoteId !== null && notes.note.id !== targetNoteId)
@@ -819,6 +1021,7 @@ function onAiCardManual(kind: AiCardKind): void {
     textareaRef.value,
   )
   if (cardSession && snapshot) {
+    cardSession.direction = snapshot.direction
     cardSession.scrollTop = snapshot.scrollTop
     cardSession.previewScrollTop = snapshot.previewScrollTop
   }
@@ -854,7 +1057,8 @@ async function openDeleteConfirm(): Promise<void> {
   if (deleting.value || confirmDeleteOpen.value) return
   if (notes.note?.id !== target.id) return
 
-  deleteConfirmMessage.value = description
+  const name = noteChoices(notes.pointNotes).find(row => row.noteId === target.id)?.title ?? target.title
+  deleteConfirmMessage.value = pathTitle.value + ' › ' + name + '（' + target.id.slice(0, 8) + '）\n' + description
   deleteError.value = ''
   confirmDeleteOpen.value = true
 }
@@ -874,7 +1078,9 @@ async function confirmDelete(): Promise<void> {
   deleteError.value = ''
 
   try {
+    const deletedId = notes.note?.id
     await notes.deleteCurrentNote()
+    if (deletedId) workspace.positions.delete(deletedId)
     confirmDeleteOpen.value = false
     deleteConfirmMessage.value = DELETE_NOTE_CONFIRM_BASE
     let retentionDays = 30
@@ -884,11 +1090,6 @@ async function confirmDelete(): Promise<void> {
       // 设置读取失败时按默认 30 天提示
     }
     notify('success', `已移入回收站，可保留 ${retentionDays} 天内恢复`, '/trash')
-    try {
-      await notes.refreshCatalog()
-    } catch {
-      // 目录计数刷新失败不影响删除结果
-    }
   } catch (error) {
     deleteError.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -898,7 +1099,8 @@ async function confirmDelete(): Promise<void> {
 </script>
 
 <template>
-  <section class="note-workspace" aria-label="笔记编辑区">
+  <section class="note-workspace" :class="{ 'is-focused': app.focusMode }"
+    aria-label="笔记编辑区" @keydown="onWorkspaceKeydown">
     <header class="note-toolbar">
       <button
         v-if="!app.focusMode"
@@ -923,12 +1125,31 @@ async function confirmDelete(): Promise<void> {
       </RouterLink>
       <RouterLink
         v-if="fromReview"
-        class="review-entry"
+        class="toolbar-link"
         to="/review"
+        aria-label="返回复习"
+        title="返回复习"
       >
         <AppIcon name="undo" :size="15" />
-        <span class="review-entry__label">返回复习</span>
+        <span>返回复习</span>
       </RouterLink>
+
+      <nav v-if="hasSelection" class="note-path" :title="pathTitle" :aria-label="pathTitle">
+        <span v-if="parentPath" class="note-path__parents">{{ parentPath }}</span>
+        <span v-if="parentPath" class="note-path__sep" aria-hidden="true">›</span>
+        <span class="note-path__current">{{ notes.selectedPoint?.title }}</span>
+      </nav>
+      <button
+        v-if="hasSelection && workspace.sidebarCollapsed"
+        type="button"
+        class="toolbar-link point-picker"
+        aria-haspopup="dialog"
+        @click="listOpen = true"
+      >
+        本点笔记 {{ notes.pointNotes?.length ?? 0 }}
+        <AppIcon name="chevron-right" :size="12" />
+      </button>
+
       <div class="note-toolbar__right">
         <SaveStatusIndicator
           v-if="hasSelection"
@@ -937,7 +1158,7 @@ async function confirmDelete(): Promise<void> {
           @retry="notes.saveNow()"
         />
 
-        <div class="mode-switch" role="group" aria-label="视图模式">
+        <div class="mode-switch" :data-mode="workspace.editorMode" role="group" aria-label="视图模式">
           <button
             v-for="mode in modes"
             :key="mode.value"
@@ -955,82 +1176,26 @@ async function confirmDelete(): Promise<void> {
         </div>
 
         <button
+          v-if="app.focusMode && hasSelection && workspace.editorMode !== 'preview'"
           type="button"
-          class="icon-button"
-          title="导入 Markdown"
-          aria-label="导入 Markdown"
-          :disabled="!hasSelection || notes.isLoadingNote || notes.loadFailed"
-          @click="openImport"
+          class="icon-button format-toggle"
+          :class="{ 'is-active': focusTools }"
+          :aria-label="formatBarLabel"
+          :title="formatBarLabel"
+          :aria-pressed="focusTools"
+          @mousedown.prevent
+          @click="focusTools = !focusTools"
         >
-          <AppIcon name="upload" :size="16" />
+          <span aria-hidden="true">Aa</span>
         </button>
-
         <button
           type="button"
-          class="icon-button"
-          title="导出 Markdown"
-          aria-label="导出 Markdown"
-          :disabled="(!notes.note && !notes.draft.content.trim()) || exporting"
-          @click="exportNote"
-        >
-          <AppIcon name="download" :size="16" />
-        </button>
-
-        <button
-          type="button"
-          class="review-entry"
-          title="用 AI 整理当前笔记"
-          aria-label="用 AI 整理当前笔记"
-          :disabled="!hasSelection || notes.isLoadingNote || notes.loadFailed"
-          @click="openAiOrganize"
-        >
-          <AppIcon name="sparkles" :size="15" />
-          <span class="review-entry__label">AI 整理</span>
-        </button>
-
-        <button
-          type="button"
-          class="review-entry"
-          :class="{ 'review-entry--empty': reviewSummary !== null && reviewCardCount === 0 }"
-          :title="reviewEntryTitle"
-          :aria-label="reviewEntryTitle"
-          :disabled="!hasSelection || notes.isLoadingNote || notes.loadFailed"
-          @click="openReviewSection"
-        >
-          <AppIcon name="review" :size="15" />
-          <span class="review-entry__label">复习卡片</span>
-          <span v-if="reviewSummary" class="review-entry__badge">{{ reviewCountLabel }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="icon-button"
-          title="历史版本"
-          aria-label="历史版本"
-          :disabled="!notes.note || notes.isLoadingNote || notes.loadFailed"
-          @click="openHistory"
-        >
-          <AppIcon name="clock" :size="16" />
-        </button>
-
-        <button
-          v-if="notes.note"
-          type="button"
-          class="icon-button"
-          title="删除笔记"
-          aria-label="删除笔记"
-          :disabled="deleting"
-          @click="openDeleteConfirm"
-        >
-          <AppIcon name="trash" :size="16" />
-        </button>
-
-        <button
-          type="button"
-          class="review-entry"
+          :class="app.focusMode ? 'toolbar-link' : 'icon-button'"
           :aria-label="focusLabel"
-          :title="focusLabel"
+          :title="focusLabel + '（F8）'"
+          aria-keyshortcuts="F8"
           :aria-pressed="app.focusMode"
+          @mousedown.prevent
           @click="toggleFocus"
         >
           <AppIcon :name="app.focusMode ? 'restore' : 'focus'" :size="17" />
@@ -1047,6 +1212,19 @@ async function confirmDelete(): Promise<void> {
         >
           <AppIcon name="panel-right" :size="16" />
         </button>
+        <button
+          type="button"
+          class="icon-button"
+          title="更多操作"
+          aria-label="更多操作"
+          :disabled="!hasSelection"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          @click="actionMenu?.open($event, noteActions)"
+        >
+          <AppIcon name="more" :size="18" />
+        </button>
+        <RowMenu :key="notes.sessionKey" ref="actionMenu" />
       </div>
     </header>
 
@@ -1054,10 +1232,46 @@ async function confirmDelete(): Promise<void> {
       分屏较窄，可切换到<button @click="workspace.setEditorMode('preview')">单栏预览</button>
     </div>
 
+    <div v-for="item in notes.pendingDrafts" :key="item.createId" class="workspace-banner workspace-banner--recovery pending-draft" role="status">
+      <span>发现未保存的新笔记 · {{ notes.pathLabel(item.pointId) }} · {{ formatDateTime(new Date(item.ts)) }}</span>
+      <span v-if="item.state === 'checking'">正在核对…</span>
+      <button v-else-if="item.state === 'error'" @click="notes.checkPending(item)">核对失败，重试</button>
+      <button v-else-if="item.state === 'missing'" @click="notes.recoverPending(item)">恢复为独立草稿</button>
+      <template v-else>
+        <details>
+          <summary>{{ item.state === 'invalid' ? '原目标失效，查看本机稿' : '内容不同，核对版本' }}</summary>
+          <pre>本机 · {{ item.title }}{{ '\n' + item.content }}</pre>
+          <pre v-if="item.saved">已存 · {{ item.saved.title }}{{ '\n' + item.saved.content }}</pre>
+        </details>
+        <FilterSelect :model-value="recoveryTargets[item.createId] ?? ''" class="select" aria-label="另存到知识点"
+          @update:model-value="recoveryTargets[item.createId] = $event">
+          <option disabled value="">选择另存位置</option>
+          <option v-for="point in notes.knowledgePoints" :key="point.id" :value="point.id">{{ notes.pathLabel(point.id) }}</option>
+        </FilterSelect>
+        <button :disabled="!recoveryTargets[item.createId]" @click="notes.recoverPending(item, recoveryTargets[item.createId])">确认另存为新篇</button>
+      </template>
+      <button v-if="item.createId !== notes.createId" @click="notes.discardPending(item)">丢弃本机稿</button>
+    </div>
+    <div
+      v-if="notes.recoveryDraft"
+      class="workspace-banner workspace-banner--recovery"
+      role="status"
+    >
+      <span class="workspace-banner__text" :title="recoveryDraftText">
+        {{ recoveryDraftText }}
+      </span>
+      <button type="button" class="workspace-banner__action" @click="notes.restoreRecoveryDraft()">
+        恢复草稿
+      </button>
+      <button type="button" class="workspace-banner__close" @click="notes.discardRecoveryDraft()">
+        丢弃
+      </button>
+    </div>
+
     <div v-if="notes.errorMessage || notes.loadFailed" class="workspace-banner" role="alert">
       <AppIcon name="alert" :size="14" />
       <span class="workspace-banner__text">{{ notes.errorMessage || '读取笔记失败' }}</span>
-      <button v-if="notes.loadFailed" class="workspace-banner__close" @click="notes.retryLoad()">重新读取</button>
+      <button v-if="notes.retryTarget" class="workspace-banner__close" @click="notes.retryLoad()">重新读取</button>
       <button v-else type="button" class="workspace-banner__close" @click="notes.dismissError()">
         关闭
       </button>
@@ -1070,6 +1284,7 @@ async function confirmDelete(): Promise<void> {
       :role="fileNotice.type === 'error' ? 'alert' : 'status'"
     >
       <AppIcon :name="fileNotice.type === 'success' ? 'sparkles' : 'alert'" :size="14" />
+      <button v-if="importReceipt" @click="onImported(importReceipt.pointId, importReceipt.title, importReceipt.noteId)">重试打开</button>
       <span class="workspace-banner__text" :title="fileNotice.text">{{ fileNotice.text }}</span>
       <RouterLink
         v-if="fileNotice.actionTo"
@@ -1138,88 +1353,52 @@ async function confirmDelete(): Promise<void> {
         <AppIcon name="notes" :size="26" />
       </div>
       <h2>选择知识点开始记录</h2>
+      <button class="primary-button" @click="$emit('newNote')">＋ 新建笔记</button>
       <p>在左侧展开课程，选择一个知识点，即可编辑对应的 Markdown 笔记。</p>
       <button
         v-if="workspace.sidebarCollapsed"
         type="button"
         class="ghost-button"
-        @click="workspace.toggleSidebar()"
+        @click="expandDirectory"
       >
         展开目录
       </button>
     </div>
 
     <template v-else>
+      <BaseModal v-if="listOpen" open title="当前知识点的笔记" @close="listOpen = false">
+        <PointNoteList @opened="listOpen = false" @choose-template="chooseTemplate" />
+      </BaseModal>
       <div class="note-heading">
-        <div class="note-path" :title="pathTitle">
-          <span class="note-path__course">{{ courseName }}</span>
-          <template v-for="(point, index) in pointPath" :key="point.id">
-            <AppIcon name="chevron-right" :size="11" class="note-path__sep" />
-            <span
-              class="note-path__node"
-              :class="{ 'is-current': index === pointPath.length - 1 }"
-            >
-              {{ point.title }}
-            </span>
-          </template>
-        </div>
-
-        <div class="note-title-row">
-          <input
-            class="note-title"
-            type="text"
-            :disabled="notes.isLoadingNote || notes.loadFailed"
-            v-model="title"
-            maxlength="200"
-            placeholder="笔记标题"
-            aria-label="笔记标题"
-          />
-          <span v-if="notes.isLoadingNote" class="note-title__loading">
-            <span class="spinner" />
-          </span>
-          <div class="template-actions" role="group" aria-label="插入制卡模板">
-            <button
-              type="button"
-              class="template-button"
-              title="插入问答卡；有选区时以选区为答案并先预览"
-              aria-label="插入问答卡模板"
-              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen || aiDialogOpen || aiDialogOpening"
-              @click="insertCardTemplate('basic')"
-            >
-              <AppIcon name="plus" :size="12" />
-              <span class="template-button__label">问答卡</span>
-            </button>
-            <button
-              type="button"
-              class="template-button"
-              title="插入挖空卡；有选区时在副本中挖空并先预览"
-              aria-label="插入挖空卡模板"
-              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen || aiDialogOpen || aiDialogOpening"
-              @click="insertCardTemplate('cloze')"
-            >
-              <AppIcon name="plus" :size="12" />
-              <span class="template-button__label">挖空卡</span>
-            </button>
-            <button
-              type="button"
-              class="template-button"
-              :class="{ 'template-button--ai': aiDialogOpen }"
-              title="选中正文后用 AI 生成复习卡片"
-              aria-label="AI 制卡"
-              :disabled="notes.isLoadingNote || notes.loadFailed || cardDialogOpen || aiDialogOpen || aiDialogOpening"
-              @click="openAiCardDialog"
-            >
-              <AppIcon name="sparkles" :size="12" />
-              <span class="template-button__label">
-                {{ aiDialogOpening ? '保存中…' : 'AI 制卡' }}
-              </span>
-            </button>
-          </div>
-        </div>
+        <input
+          ref="titleField"
+          class="note-title"
+          type="text"
+          :disabled="notes.isLoadingNote || notes.loadFailed"
+          v-model="title"
+          maxlength="200"
+          placeholder="笔记标题"
+          aria-label="笔记标题"
+        />
+        <span v-if="notes.isLoadingNote" class="note-title__loading">
+          <span class="spinner" />
+        </span>
       </div>
 
       <MarkdownEditorPanes
         ref="panesRef"
+        :session-key="notes.sessionKey"
+        allow-cards
+        :card-busy="cardBusy"
+        @card-menu="showCardMenu"
+        :outline-target="outlineTarget"
+        :can-dock-outline="!app.focusMode"
+        :hide-format-bar="hideFormatBar"
+        @dock-outline="workspace.showMeta('outline')"
+        @outline-jump="workspace.drawer = null"
+        @close-docked-outline="workspace.toggleMeta()"
+        :overlay-open="overlayOpen"
+        @card="cardFromSelection"
         v-model="content"
         :mode="workspace.editorMode"
         :disabled="notes.isLoadingNote || notes.loadFailed"
@@ -1230,6 +1409,7 @@ async function confirmDelete(): Promise<void> {
       />
     </template>
 
+    <NoteTemplateDialog v-if="templateTarget" :separate="templateTarget.separate" @close="templateTarget = null" @apply="useTemplate" />
     <MarkdownImportDialog
       :open="importOpen"
       :default-point-id="notes.selectedPointId"
@@ -1279,6 +1459,10 @@ async function confirmDelete(): Promise<void> {
 </template>
 
 <style scoped>
+.pending-draft details { min-width: 0; max-width: 100%; }
+.pending-draft select { width: auto; max-width: 100%; }
+.pending-draft pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pending-draft button, .pending-draft summary { color: inherit; cursor: pointer; text-decoration: underline; }
 .note-workspace {
   position: relative;
   display: flex;
@@ -1292,68 +1476,75 @@ async function confirmDelete(): Promise<void> {
   transition: background-color var(--transition-base);
 }
 
-.note-toolbar {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 8px;
-  align-items: center;
-  min-height: 46px;
-  flex-wrap: wrap;
-  padding: 0 10px;
-  background: var(--color-editor);
-  border-bottom: 1px solid var(--color-border);
+.note-workspace.is-focused:not(:has(.note-panes--split)) {
+  --writing-width: 800px;
+  --writing-inset: 28px;
 }
-
-.note-path {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--color-text-muted);
-  font-size: 11.5px;
-  white-space: nowrap;
+.is-focused .note-toolbar {
+  padding-inline: clamp(10px, 2vw, 32px);
+  border-bottom-color: transparent;
 }
-
-.note-path--muted {
-  color: var(--color-text-muted);
+.is-focused .note-path { flex: 0 1 auto; }
+.is-focused .note-path__current { min-width: 0; }
+.format-toggle {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.04em;
 }
-
-.note-path__course {
-  flex: 0 1 auto;
-  max-width: 160px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.note-path__node {
-  flex: 0 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.note-path__node.is-current {
-  color: var(--color-text);
+.is-focused .toolbar-link[aria-pressed="true"] {
+  color: var(--color-accent-strong);
   font-weight: 500;
 }
 
-.note-path__sep {
+.note-toolbar {
+  display: flex;
   flex: 0 0 auto;
-  color: var(--color-border-strong);
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 44px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--color-border);
+  transition: border-color var(--transition-base);
 }
-
+.note-path {
+  display: flex;
+  flex: 1 1 0;
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.note-path span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.note-path__parents { flex: 0 2 auto; }
+.note-path__sep { flex: none; }
+.note-path__current {
+  flex: 0 1 auto;
+  min-width: min(40%, 95px);
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
 .note-toolbar__right {
   display: flex;
-  flex: 1;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 5px;
   align-items: center;
   margin-left: auto;
 }
+.note-toolbar__right :deep(.save-status) { margin-right: 5px; }
+.note-toolbar__right :deep(.save-status--saved) { color: var(--color-text-muted); }
 
 .mode-switch {
-  display: inline-flex;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(3, 1fr);
   gap: 2px;
   padding: 2px;
   background: var(--color-surface-soft);
@@ -1361,10 +1552,24 @@ async function confirmDelete(): Promise<void> {
   border-radius: var(--radius-sm);
 }
 
+.mode-switch::before {
+  content: '';
+  position: absolute;
+  inset: 2px auto 2px 2px;
+  width: calc((100% - 8px) / 3);
+  background: var(--color-surface);
+  border-radius: 5px;
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+.mode-switch[data-mode="split"]::before { transform: translateX(calc(100% + 2px)); }
+.mode-switch[data-mode="preview"]::before { transform: translateX(calc(200% + 4px)); }
 .mode-switch__option {
+  position: relative;
   display: inline-flex;
   gap: 4px;
   align-items: center;
+  justify-content: center;
   height: 24px;
   padding: 0 7px;
   color: var(--color-text-secondary);
@@ -1382,59 +1587,31 @@ async function confirmDelete(): Promise<void> {
 }
 
 .mode-switch__option.is-active {
-  color: var(--color-text);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-sm);
+  color: var(--color-accent-strong);
+  font-weight: 600;
 }
 
-.review-entry {
+.toolbar-link {
   display: inline-flex;
   flex: 0 0 auto;
-  gap: 5px;
+  gap: 4px;
   align-items: center;
   height: 30px;
-  padding: 0 8px;
+  padding: 0 6px;
   color: var(--color-text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12px;
   text-decoration: none;
   white-space: nowrap;
   background: transparent;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  transition:
-    background-color var(--transition-fast),
-    border-color var(--transition-fast),
-    color var(--transition-fast);
+  border: none;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
-
-.review-entry:hover:not(:disabled) {
-  color: var(--color-text);
-  background: var(--color-surface-hover);
-  border-color: var(--color-accent-border);
-}
-
-.review-entry:disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
-
-.review-entry__badge {
-  padding: 0 5px;
+.toolbar-link:hover {
   color: var(--color-accent-strong);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 17px;
   background: var(--color-accent-soft);
-  border: 1px solid var(--color-accent-border);
-  border-radius: 999px;
 }
-
-.review-entry--empty .review-entry__badge {
-  color: var(--color-text-muted);
-  background: var(--color-surface-soft);
-  border-color: var(--color-border);
-}
+.point-picker .app-icon { transform: rotate(90deg); }
 
 .workspace-banner {
   display: flex;
@@ -1471,6 +1648,22 @@ async function confirmDelete(): Promise<void> {
 
 .workspace-banner--success .workspace-banner__close {
   color: var(--color-success);
+}
+
+.workspace-banner--recovery {
+  color: var(--color-text);
+  background: var(--color-surface-soft);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.workspace-banner--recovery .workspace-banner__action {
+  color: var(--color-accent);
+  cursor: pointer;
+}
+
+.workspace-banner--recovery .workspace-banner__close {
+  color: var(--color-text-muted);
+  cursor: pointer;
 }
 
 .workspace-banner__action {
@@ -1537,19 +1730,44 @@ async function confirmDelete(): Promise<void> {
 .note-heading {
   display: flex;
   flex: 0 0 auto;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  max-width: 880px;
+  max-width: var(--writing-width, 880px);
   margin: 0 auto;
-  padding: 30px 28px 16px;
+  padding: 24px 28px 12px;
+}
+@container (min-width: 621px) {
+  .is-focused .note-heading { padding-block: clamp(24px, 5vh, 56px) 18px; }
 }
 
-.note-title-row {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 12px;
-  align-items: center;
+@media (prefers-reduced-motion: no-preference) {
+  .mode-switch::before { transition: transform var(--transition-base); }
+  .note-workspace :deep(.selection-menu),
+  .note-workspace :deep(.editor-outline-float),
+  .note-workspace :deep(.editor-find-bar),
+  .is-focused :deep(.format-bar) {
+    animation: tools-enter var(--transition-fast);
+  }
+  .note-workspace :deep(.selection-menu button) {
+    transition: background-color var(--transition-fast), color var(--transition-fast);
+  }
+  .is-focused .note-heading, .is-focused .point-picker {
+    animation: focus-enter var(--transition-base);
+  }
+  .note-title { transition: box-shadow var(--transition-fast); }
+  .note-toolbar__right :deep(.save-status--saved .app-icon) {
+    animation: saved-check var(--transition-base);
+  }
+}
+@keyframes focus-enter {
+  from { opacity: 0.65; transform: translateY(4px); }
+}
+@keyframes tools-enter {
+  from { opacity: 0; transform: translateY(-3px); }
+}
+@keyframes saved-check {
+  from { opacity: 0.4; transform: scale(0.78); }
 }
 
 .note-title {
@@ -1578,49 +1796,6 @@ async function confirmDelete(): Promise<void> {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
-}
-
-.template-actions {
-  display: inline-flex;
-  flex: 0 0 auto;
-  gap: 4px;
-  align-items: center;
-}
-
-.template-button {
-  display: inline-flex;
-  gap: 3px;
-  align-items: center;
-  height: 26px;
-  padding: 0 8px;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  background: var(--color-surface-soft);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  transition:
-    background-color var(--transition-fast),
-    border-color var(--transition-fast),
-    color var(--transition-fast);
-}
-
-.template-button:hover:not(:disabled) {
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-}
-
-.template-button--ai {
-  color: var(--color-accent-strong);
-  background: var(--color-accent-soft);
-  border-color: var(--color-accent-border);
-}
-
-.template-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
 }
 
 .note-panes {
@@ -1692,37 +1867,20 @@ async function confirmDelete(): Promise<void> {
   text-align: center;
 }
 
-@container (max-width: 880px) {
-  .mode-switch__label {
-    display: none;
-  }
+@container (max-width: 760px) {
+  .note-path__parents, .note-path__sep { display: none; }
+  .mode-switch__option .app-icon { display: none; }
 }
-
-@container (max-width: 640px) {
-  .template-button__label {
-    display: none;
-  }
-
-  .template-button {
-    padding: 0 6px;
-  }
+@container (max-width: 620px) {
+  .note-path { display: none; }
+  .toolbar-link > span { display: none; }
+  .note-toolbar, .is-focused .note-toolbar { padding-inline: 5px; }
 }
-
-/* 编辑区本身较窄时（例如窗口被压缩或辅助面板展开），分屏改为上下排列 */
-@container (max-width: 800px) {
-  .review-entry__label {
-    display: none;
-  }
-
-  .review-entry {
-    padding: 0 6px;
-  }
-}
-
-@container (max-width: 520px) {
-  .review-entry__badge {
-    display: none;
-  }
+@container (max-width: 510px) {
+  .mode-switch__label { display: none; }
+  .mode-switch__option .app-icon { display: block; }
+  .mode-switch__option { padding-inline: 5px; }
+  .note-toolbar__right { gap: 2px; }
 }
 
 @container (max-width: 620px) {
@@ -1748,7 +1906,6 @@ async function confirmDelete(): Promise<void> {
   }
 }
 .note-workspace:has(.note-panes--split) .note-heading { max-width: none; }
-.mode-switch__option.is-active { color: var(--color-accent-strong); font-weight: 600; }
 .note-title:focus-visible { box-shadow: 0 2px var(--color-accent); }
 .split-hint { display: none; }
 @container (max-width: 1060px) {

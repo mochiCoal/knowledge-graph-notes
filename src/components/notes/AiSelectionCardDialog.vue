@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { useAiCardsStore } from '@/stores/aiCards'
 import { useNotesStore } from '@/stores/notes'
 import type {
@@ -147,17 +148,11 @@ function onCandidateCheckedChange(candidate: AiCardCandidateDraft, event: Event)
   onCandidateEdited()
 }
 
-function onCountChange(event: Event): void {
-  const target = event.target as HTMLSelectElement | null
-  const value = Number(target?.value)
+function onCountChange(count: string): void {
+  const value = Number(count)
   if ((AI_CARD_COUNT_OPTIONS as readonly number[]).includes(value)) {
     requestedCount.value = value
   }
-}
-
-function onProviderChange(event: Event): void {
-  const target = event.target as HTMLSelectElement | null
-  providerModel.value = target?.value ?? ''
 }
 
 function rejectCandidate(index: number): void {
@@ -357,34 +352,33 @@ async function handleInsert(): Promise<void> {
 
         <label class="ai-field ai-field--compact">
           <span class="ai-field__label">生成数量</span>
-          <select
-            :value="requestedCount"
-            class="ai-field__select"
+          <FilterSelect
+            :model-value="requestedCount"
+            class="select ai-field__select"
             aria-label="生成数量"
             :disabled="configDisabled"
-            @change="onCountChange"
+            @update:model-value="onCountChange"
           >
             <option v-for="value in AI_CARD_COUNT_OPTIONS" :key="value" :value="value">
               {{ value }} 张
             </option>
-          </select>
+          </FilterSelect>
         </label>
 
         <label class="ai-field ai-field--provider">
           <span class="ai-field__label">模型提供方</span>
-          <select
-            :value="providerModel"
-            class="ai-field__select"
+          <FilterSelect
+            v-model="providerModel"
+            class="select ai-field__select"
             aria-label="模型提供方"
             :disabled="configDisabled || aiCards.configLoading || providerOptions.length === 0"
-            @change="onProviderChange"
           >
             <option v-if="providerOptions.length === 0" value="">暂无可用提供方</option>
             <option v-else-if="!providerModel" value="">请选择模型提供方</option>
             <option v-for="provider in providerOptions" :key="provider.id" :value="provider.id">
               {{ provider.label || provider.model }}（{{ provider.model }}）
             </option>
-          </select>
+          </FilterSelect>
         </label>
       </section>
 
@@ -792,19 +786,7 @@ async function handleInsert(): Promise<void> {
 }
 
 .ai-field__select {
-  height: 32px;
-  padding: 0 8px;
-  color: var(--color-text);
-  font-size: 12.5px;
-  background: var(--color-bg);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  outline: none;
-}
-
-.ai-field__select:focus {
-  border-color: var(--color-accent-border);
-  box-shadow: 0 0 0 2px var(--color-accent-soft);
+  min-height: 0;
 }
 
 .ai-field__select:disabled {

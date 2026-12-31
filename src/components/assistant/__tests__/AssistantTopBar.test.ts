@@ -4,17 +4,6 @@ import { createRenderer } from '@vue/runtime-core'
 import AssistantTopBar from '../AssistantTopBar.vue'
 import type { InferenceProvider } from '@/types/rag'
 
-vi.mock('@/components/assistant/AssistantProviderSelect.vue', async () => {
-  const { defineComponent } = await import('vue')
-  return {
-    default: defineComponent({
-      name: 'ProviderSelectStub',
-      inheritAttrs: false,
-      setup: () => () => null,
-    }),
-  }
-})
-
 interface FakeNode {
   type: string
   props: Record<string, unknown>
@@ -143,7 +132,7 @@ const provider: InferenceProvider = {
   updated_at: '2026-01-01T00:00:00Z',
 }
 
-describe('AssistantTopBar 整理目标展示', () => {
+describe('AssistantTopBar', () => {
   const mountedApps: Array<{ unmount: () => void }> = []
 
   afterEach(() => {
@@ -164,6 +153,37 @@ describe('AssistantTopBar 整理目标展示', () => {
     app.mount(root)
     return root
   }
+
+  function modelSelect(root: FakeNode) {
+    return allNodes(root).find(
+      (node) => node.type === 'select' && node.props['aria-label'] === '对话模型',
+    )!
+  }
+
+  it('对话模型使用统一下拉，显示完整名称并按模型 ID 切换', () => {
+    const onProviderChange = vi.fn()
+    const other = { ...provider, id: 'p-other', model: 'qwen3:4b-instruct' }
+    const select = modelSelect(mountBar({ providers: [provider, other], onProviderChange }))
+    expect(classText(select)).toContain('filter-select')
+    expect(select.props.value).toBe(provider.id)
+    expect(select.props.title).toBe('本地 Ollama · qwen2.5:7b')
+    expect(textOf(select)).toContain('本地 Ollama · qwen3:4b-instruct')
+    ;(select.props.onChange as (event: unknown) => void)({ target: { value: other.id } })
+    expect(onProviderChange).toHaveBeenCalledExactlyOnceWith(other.id)
+  })
+
+  it('没有选择时显示提示，未配置模型、加载和保存期间禁用下拉', () => {
+    const unselected = modelSelect(mountBar({ selectedProviderId: null }))
+    expect(unselected.props.value).toBe('')
+    expect(unselected.props.disabled).toBe(false)
+    expect(textOf(unselected)).toContain('选择对话模型')
+
+    const empty = modelSelect(mountBar({ providers: [], selectedProviderId: null }))
+    expect(textOf(empty)).toContain('暂无可用对话模型')
+    expect(empty.props.disabled).toBe(true)
+    expect(modelSelect(mountBar({ providersLoading: true })).props.disabled).toBe(true)
+    expect(modelSelect(mountBar({ savingProvider: true })).props.disabled).toBe(true)
+  })
 
   it('新对话不重复展示草稿中的整理目标，保留知识点', () => {
     const root = mountBar({

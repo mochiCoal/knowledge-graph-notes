@@ -13,6 +13,19 @@ fn diagnostic_codes(result: &MarkdownParseResult) -> Vec<&str> {
 }
 
 #[test]
+fn images_and_tex_are_opaque_in_card_syntax() {
+    let basic = parse_note_cards(r"![图::示](attachments/a.png) $x::y$ :: $$\frac{1}{x^{2}}$$ #card");
+    assert!(basic.diagnostics.is_empty());
+    assert_eq!(basic.cards[0].front_md, r"![图::示](attachments/a.png) $x::y$");
+    assert_eq!(basic.cards[0].back_md, r"$$\frac{1}{x^{2}}$$");
+
+    let cloze = parse_note_cards(r"看图 ![示意](attachments/b.jpg) {{c1::$\frac{a}{b^{2}} + \text{x::y}$::分式}} #card/cloze");
+    assert!(cloze.diagnostics.is_empty(), "{:?}", cloze.diagnostics);
+    assert_eq!(cloze.cards[0].front_md, "看图 ![示意](attachments/b.jpg) [提示：分式]");
+    assert_eq!(cloze.cards[0].back_md, r"看图 ![示意](attachments/b.jpg) **$\frac{a}{b^{2}} + \text{x::y}$**");
+}
+
+#[test]
 fn basic_single_line_card_and_golden_hashes() {
     let result = parse_note_cards("单链表在表头插入节点的时间复杂度是？ :: O(1) #card");
     assert!(result.diagnostics.is_empty());

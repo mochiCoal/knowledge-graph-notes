@@ -118,8 +118,9 @@ function isStopping(message: ChatMessage): boolean {
       aria-label="对话消息"
       @scroll.passive="handleScroll"
     >
+      <slot v-if="$slots.materials" name="materials" />
       <div
-        v-if="props.loading && props.messages.length === 0"
+        v-else-if="props.loading && props.messages.length === 0"
         class="message-list__state"
         role="status"
       >

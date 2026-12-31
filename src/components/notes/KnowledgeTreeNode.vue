@@ -19,7 +19,7 @@ const hasChildren = computed(() => children.value.length > 0)
 const isActive = computed(() => notes.selectedPointId === props.point.id)
 
 function openPoint(): void {
-  if (isActive.value) return
+  if (isActive.value) { notes.articlesOpen = true; return }
   void noteNav.open(props.point.id)
 }
 </script>

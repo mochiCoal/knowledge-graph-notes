@@ -4,6 +4,8 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import AssistantMentionEditor from '@/components/assistant/AssistantMentionEditor.vue'
 import AssistantNoteMentionPicker from '@/components/assistant/AssistantNoteMentionPicker.vue'
 import { notesApi } from '@/services/notes'
+import { studyLimit } from './useMaterialStudy'
+import type { StudyQuery } from '@/services/materialStudy'
 import type { ChatMentionDraft, ChatMentionInput, ChatMode } from '@/types/assistant'
 import {
   AGENT_ORGANIZE_TARGET_HINT,
@@ -33,6 +35,7 @@ const props = withDefaults(
     modelValue: string
     mentions?: ChatMentionInput[]
     mode: ChatMode
+    materialTask?: StudyQuery['mode']
     busy: boolean
     stopping?: boolean
     sending?: boolean
@@ -53,9 +56,15 @@ const emit = defineEmits<{
   'update:mentions': [value: ChatMentionInput[]]
   send: []
   stop: []
+  'select-materials': []
 }>()
 
 const editorRef = ref<InstanceType<typeof AssistantMentionEditor> | null>(null)
+const materialEditor = ref<HTMLTextAreaElement>()
+const materialText = computed({
+  get: () => props.modelValue,
+  set: value => emit('update:modelValue', value),
+})
 const rootRef = ref<HTMLElement | null>(null)
 
 const pickerOpen = ref(false)
@@ -72,8 +81,9 @@ let pickerRequestToken = 0
 
 const mentions = computed(() => props.mentions ?? [])
 const charCount = computed(() => countAssistantCharacters(props.modelValue))
-const overLimit = computed(() => charCount.value > MAX_ASSISTANT_MESSAGE_CHARS)
-const isEmpty = computed(() => !props.modelValue.trim())
+const limit = computed(() => props.materialTask ? studyLimit : MAX_ASSISTANT_MESSAGE_CHARS)
+const overLimit = computed(() => charCount.value > limit.value)
+const isEmpty = computed(() => (!props.materialTask || props.materialTask === 'qa') && !props.modelValue.trim())
 const needsTargetMention = computed(
   () =>
     props.mode === 'agent' &&
@@ -93,7 +103,8 @@ const canSend = computed(
 const sendTitle = computed(() => {
   if (props.sending) return '正在发送…'
   if (props.disabled && props.disabledReason) return props.disabledReason
-  if (overLimit.value) return `消息不能超过 ${MAX_ASSISTANT_MESSAGE_CHARS} 字`
+  if (overLimit.value) return `消息不能超过 ${limit.value} 字`
+  if (props.materialTask) return '只在本地检索，核对后再发送'
   if (isEmpty.value) return '请输入问题或整理要求'
   if (needsTargetMention.value) return AGENT_ORGANIZE_TARGET_HINT
   if (props.busy) return '当前会话正在生成回答'
@@ -114,6 +125,12 @@ function onEditorSend() {
   if (!canSend.value) return
   closeMentionPicker()
   emit('send')
+}
+
+function onMaterialKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.shiftKey || event.key !== 'Enter') return
+  event.preventDefault()
+  onEditorSend()
 }
 
 function cancelPickerTimer() {
@@ -342,6 +359,7 @@ function applyQuickPrompt(prompt: string) {
 }
 
 function focus() {
+  materialEditor.value?.focus?.()
   editorRef.value?.focus()
 }
 
@@ -381,6 +399,7 @@ defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, cle
 
 <template>
   <div ref="rootRef" class="composer">
+    <slot name="context" />
     <div v-if="props.mode === 'agent'" class="composer__chips" aria-label="整理快捷指令">
       <span class="composer__chips-label">快捷整理</span>
       <button
@@ -411,7 +430,20 @@ defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, cle
         />
       </div>
 
+      <textarea
+        v-if="props.materialTask"
+        ref="materialEditor"
+        v-model="materialText"
+        rows="2"
+        class="composer__material"
+        aria-label="问题或要求"
+        :aria-invalid="overLimit"
+        :disabled="props.disabled || props.busy"
+        :placeholder="props.materialTask === 'qa' ? '输入问题，尽量包含资料中的关键词…' : '可选，输入重点或要求…'"
+        @keydown="onMaterialKey"
+      />
       <AssistantMentionEditor
+        v-else
         ref="editorRef"
         :model-value="props.modelValue"
         :mentions="props.mentions"
@@ -435,7 +467,12 @@ defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, cle
 
       <div class="composer__footer">
         <div id="assistant-composer-meta" class="composer__meta">
-          <span v-if="pickerNotice" class="composer__notice" role="status" aria-live="polite">
+          <button v-if="!props.materialTask && props.mode === 'qa' && !props.busy" type="button"
+            class="composer__chip" :disabled="props.sending" @click="emit('select-materials')">
+            <AppIcon name="folder" :size="14" /> 选择资料
+          </button>
+          <slot v-if="props.materialTask" name="tools" />
+          <span v-else-if="pickerNotice" class="composer__notice" role="status" aria-live="polite">
             {{ pickerNotice }}
           </span>
           <span
@@ -465,7 +502,7 @@ defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, cle
             :class="{ 'is-over': overLimit }"
             aria-live="polite"
           >
-            {{ charCount }} / {{ MAX_ASSISTANT_MESSAGE_CHARS }}
+            {{ charCount }} / {{ limit }}
           </span>
         </div>
 
@@ -490,8 +527,8 @@ defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, cle
           @click="onEditorSend"
         >
           <span v-if="props.sending" class="spinner composer__spinner" aria-hidden="true" />
-          <AppIcon v-else name="arrow-right" :size="15" />
-          <span>发送</span>
+          <AppIcon v-else :name="props.materialTask ? 'search' : 'arrow-right'" :size="15" />
+          <span>{{ props.materialTask ? '本地检索并预览' : '发送' }}</span>
         </button>
       </div>
     </div>
@@ -522,6 +559,9 @@ defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, cle
 }
 
 .composer__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 28px;
   padding: 0 10px;
   color: var(--color-text-secondary);
@@ -552,6 +592,20 @@ defineExpose({ focus, focusAtEnd, setDraft, applyQuickPrompt, insertMention, cle
   transition:
     border-color var(--transition-fast),
     box-shadow var(--transition-fast);
+}
+
+.composer__material {
+  width: 100%;
+  padding: 0 2px;
+  resize: vertical;
+  max-height: min(180px, 24vh);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--color-text);
+  background: transparent;
+  border: 0;
+  outline: 0;
 }
 
 .composer__picker {

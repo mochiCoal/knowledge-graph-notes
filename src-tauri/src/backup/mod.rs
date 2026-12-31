@@ -220,7 +220,9 @@ pub(crate) fn backup_to(conn: &Connection, destination: &Path) -> Result<u64, St
 
     if let Err(error) = validate_database_file(&temp_path).and_then(|_| {
         let copy = open_connection(&temp_path)?;
-        crate::materials::pack(&copy, Path::new(conn.path().unwrap_or("")), false)
+        let db_path = Path::new(conn.path().unwrap_or(""));
+        crate::note_images::pack(&copy, db_path)?;
+        crate::materials::pack(&copy, db_path, false)
     }) {
         let _ = fs::remove_file(&temp_path);
         return Err(error);
@@ -266,11 +268,16 @@ pub(crate) fn replace_database(source: &Path, db_path: &Path) -> Result<(), Stri
     }
 
     let _guard = crate::materials::FILES.lock().map_err(|e| e.to_string())?;
-    if let Err(error) = validate_database_file(&temp_path).and_then(|_| crate::materials::unpack(&temp_path, db_path)) {
+    if let Err(error) = validate_database_file(&temp_path)
+        .and_then(|_| crate::materials::unpack(&temp_path, db_path))
+        .and_then(|_| crate::note_images::unpack(&temp_path, db_path))
+    {
         let _ = fs::remove_file(&temp_path);
         return Err(error);
     }
 
+    crate::materials::study::execute::invalidate(None);
+    crate::materials::study::checkpoint::cleanup(db_path,true)?;
     // 先清理日志文件，再替换主数据库，避免旧 WAL 与新数据库不匹配
     remove_sidecars(db_path);
 
@@ -770,7 +777,7 @@ mod tests {
 
         restore_database_file(&old_backup_path, &db_path, None).expect("旧备份应恢复成功");
 
-        assert_eq!(crate::db::current_schema_version(), 13);
+        assert_eq!(crate::db::current_schema_version(), 15);
         let conn = open_connection(&db_path).expect("打开恢复后的数据库失败");
         for table in ["review_settings", "review_cards", "review_states", "review_logs", "chat_message_mentions"] {
             assert!(has_table(&db_path, table), "恢复后应补齐复习表：{table}");
@@ -825,7 +832,7 @@ mod tests {
         let result = restore_database_file(&old_backup_path, &db_path, None)
             .expect("v6 旧备份应恢复成功");
         assert_eq!(result.database.counts.note_count, 4);
-        assert_eq!(crate::db::current_schema_version(), 13);
+        assert_eq!(crate::db::current_schema_version(), 15);
         for table in [
             "note_versions",
             "note_trash",
@@ -1029,7 +1036,7 @@ mod tests {
         assert!(!has_table(&old_backup_path, "chat_message_mentions"));
 
         restore_database_file(&old_backup_path, &db_path, None).expect("旧备份应恢复成功");
-        assert_eq!(crate::db::current_schema_version(), 13);
+        assert_eq!(crate::db::current_schema_version(), 15);
         assert!(has_table(&db_path, "chat_message_mentions"));
         assert_eq!(count_rows(&db_path, "chat_message_mentions"), 0);
 

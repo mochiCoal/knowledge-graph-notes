@@ -15,6 +15,8 @@ import NoteReviewDiagnostics from './NoteReviewDiagnostics.vue'
 
 const notes = useNotesStore()
 const router = useRouter()
+defineProps<{ cardBusy?: boolean }>()
+const emit = defineEmits<{ cardMenu: [event: MouseEvent] }>()
 
 const savedSummary = ref<NoteReviewSummary | null>(null)
 const savedLoading = ref(false)
@@ -52,7 +54,8 @@ const draftPreviewHasContent = computed(() => {
 
 watch(
   () => [notes.note?.id ?? null, notes.note?.updated_at ?? null, notes.saveStatus] as const,
-  ([noteId, updatedAt, status]) => {
+  ([noteId, updatedAt, status], previous) => {
+    if (previous && previous[0] !== noteId) resetSavedSummary()
     if (!noteId) {
       resetSavedSummary()
       return
@@ -64,7 +67,7 @@ watch(
 )
 
 watch(
-  () => [notes.selectedPointId, notes.draft.content] as const,
+  () => [notes.sessionKey, notes.draft.content] as const,
   ([pointId, content], oldValue) => {
     const pointChanged = oldValue !== undefined && oldValue[0] !== pointId
     if (pointChanged) {
@@ -222,6 +225,12 @@ function goReview(): void {
   >
     <header class="review-section__header">
       <h3>复习卡片</h3>
+      <button type="button" class="review-section__go" aria-label="制卡" aria-haspopup="menu"
+        aria-expanded="false" :disabled="notes.isLoadingNote || notes.loadFailed || cardBusy"
+        @click="emit('cardMenu', $event)">
+        <AppIcon name="cards" :size="14" />
+        制卡
+      </button>
       <button type="button" class="review-section__go" @click="goReview">
         <AppIcon name="review" :size="12" />
         去复习
@@ -328,6 +337,7 @@ function goReview(): void {
 }
 
 .review-section__header h3 {
+  margin-right: auto;
   margin-bottom: 0;
   color: var(--color-text-muted);
   font-size: 11.5px;
@@ -341,7 +351,7 @@ function goReview(): void {
   align-items: center;
   padding: 0;
   color: var(--color-accent-strong);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 500;
   background: none;
   border: none;

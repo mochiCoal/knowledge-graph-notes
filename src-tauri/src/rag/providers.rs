@@ -231,6 +231,7 @@ pub fn upsert_inference_provider(
             .unwrap_or_else(|| json!({})),
     };
 
+    crate::materials::study::budget::validate(&capabilities)?;
     let capabilities_raw = serde_json::to_string(&capabilities)
         .map_err(|e| format!("编码推理配置 capabilities 失败：{e}"))?;
     let now = now_string();

@@ -2,6 +2,7 @@
 import { computed, ref, shallowRef, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { dropTarget } from '@/services/noteImages'
 import { materials, bytes, kinds, message, type Material, type MaterialMoveImpact } from '@/services/materials'
 import { useCoursesStore } from '@/stores/courses'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -10,15 +11,13 @@ import BaseModal from '@/components/common/BaseModal.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import MaterialPreview from './MaterialPreview.vue'
 import MaterialImport from './MaterialImport.vue'
-import MaterialStudyDialog from './MaterialStudyDialog.vue'
+import { buildAssistantMaterialsRoute } from '@/utils/assistant'
 import MaterialLinksDialog from './MaterialLinksDialog.vue'
 import MaterialMoreMenu from './MaterialMoreMenu.vue'
-import { materialActions } from './materialMenu'
 import { formatDate } from '@/utils/format'
 import { materialRangeLabel, rebuildMaterialIndex } from '@/utils/materialReading'
 const props = defineProps<{ courseId?: string; deleted?: boolean; autoImport?: boolean }>()
 const emit = defineEmits<{ count: [n: number]; structured: [] }>()
-const study = ref<{ initialId?: string; courseId?: string }>()
 const courses = useCoursesStore()
 const route = useRoute()
 const router = useRouter()
@@ -33,6 +32,7 @@ const importing = ref(false),
   busy = ref(false),
   error = ref(''),
   opError = ref('')
+const reader = ref<InstanceType<typeof MaterialPreview>>()
 const reading = ref<Material>(),
   target = ref<Material>(),
   action = ref(''),
@@ -67,6 +67,7 @@ const impactLinks = computed(() => impact.value?.links || [])
 const scope = computed(() =>
   items.value.filter((m) => !props.courseId || props.courseId === m.course_id),
 )
+const courseFiles = computed(() => scope.value.filter(m => m.course_id === (props.courseId || filter.value)).length)
 const shown = computed(() => {
   const result = scope.value.filter(
     (m) =>
@@ -133,7 +134,7 @@ function syncQuery() {
   openPending()
 }
 async function start(paths?: string[]) {
-  if (clearing.value || study.value || reading.value || target.value || props.deleted) return
+  if (clearing.value || reading.value || target.value || props.deleted) return
   importing.value = true
   await nextTick()
   if (paths) importer.value?.add(paths)
@@ -146,7 +147,8 @@ function read(item: Material) {
   version.value++
   clearReadingQuery()
 }
-function closeReading() {
+async function closeReading() {
+  if (reader.value && !await reader.value.allowExit()) return
   if (reading.value && linksFor.value?.id === reading.value.id) linksFor.value = undefined
   reading.value = undefined
   opError.value = ''
@@ -159,7 +161,7 @@ async function act(item: Material, op: string) {
   if (!op || busy.value) return
   opError.value = ''
   if (op === 'study') {
-    study.value = { initialId: item.id }
+    void router.push(buildAssistantMaterialsRoute(item.course_id, item.id))
     return
   }
   if (op === 'links') {
@@ -183,6 +185,7 @@ async function act(item: Material, op: string) {
     if (op === 'export') await materials.export(item)
     if (op === 'open') await materials.manage(item.id, 'open')
     if (op === 'repair') {
+      if (reader.value && !await reader.value.allowExit()) return
       await materials.repair(item)
       version.value++
       await refresh()
@@ -230,11 +233,6 @@ function runMenuAction(item: Material, op: string) {
   if (op === 'clear' && item.kind === 'pdf') clearing.value = item
   else void act(item, op)
 }
-function courseMenu(item: Material, event: Event) {
-  const select = event.target as HTMLSelectElement
-  runMenuAction(item, select.value)
-  select.value = ''
-}
 async function apply() {
   if (!target.value || busy.value) return
   if (needsImpact.value && (impactLoading.value || impactError.value || !impact.value)) {
@@ -279,6 +277,11 @@ watch([() => target.value?.id, action, value, needsImpact], () => {
       if (token === impactToken) impactLoading.value = false
     })
 })
+const removeOutlineGuard = router.beforeEach?.((to, from) => {
+  if (to.path !== from.path || to.query.material !== from.query.material)
+    return reader.value?.allowExit() ?? true
+  return true
+})
 let disposed = false,
   off: (() => void) | undefined
 onMounted(() => {
@@ -290,7 +293,9 @@ onMounted(() => {
   try {
     void getCurrentWebview()
       .onDragDropEvent((e) => {
-        if (e.payload.type === 'drop') void start(e.payload.paths)
+        if (e.payload.type === 'drop' && !dropTarget(e.payload.position)?.matches('.note-textarea')) {
+          void start(e.payload.paths)
+        }
       })
       .then((stop) => {
         if (disposed) stop()
@@ -304,6 +309,7 @@ onMounted(() => {
 watch(() => props.courseId, refresh)
 watch(() => [route.query.material, route.query.locator, route.query.highlight], syncQuery)
 onBeforeUnmount(() => {
+  removeOutlineGuard?.()
   disposed = true
   actionAbort?.abort()
   off?.()
@@ -321,31 +327,29 @@ defineExpose({ refresh, start })
         <small v-if="!courseId && !deleted">把教材、课件或讲义拖到这里，预览后再选择课程。</small>
       </div>
       <div v-if="!deleted" class="filters">
-        <button v-if="scope.length" class="ghost-button" @click="study = { courseId: courseId || filter }">资料问答</button>
+        <button v-if="courseFiles" class="ghost-button"
+          @click="router.push(buildAssistantMaterialsRoute(courseId || filter))">
+          <AppIcon name="assistant" :size="15" /> 问这门课的资料（{{ courseFiles }} 份）
+        </button>
         <button class="primary-button" @click="start()">＋ 导入资料</button>
       </div>
     </header>
     <div v-if="scope.length" class="filters">
       <input v-model="search" placeholder="搜索资料名称" aria-label="搜索资料名称" />
-      <template v-if="!courseId && !deleted">
-        <FilterSelect
-          v-model="filter"
-          class="filter-select--course"
-          aria-label="筛选课程"
-          :title="courses.items.find(c => c.id === filter)?.name"
-        >
-          <option value="">全部课程</option>
-          <option v-for="c in courses.items" :key="c.id" :value="c.id">{{ c.name }}</option>
-        </FilterSelect>
-        <FilterSelect v-model="kind" aria-label="筛选格式">
-          <option value="">全部格式</option>
-          <option v-for="k in kinds" :key="k" :value="k">{{ k.toUpperCase() }}</option>
-        </FilterSelect>
-      </template>
-      <select v-else v-model="kind" aria-label="筛选格式">
+      <FilterSelect
+        v-if="!courseId && !deleted"
+        v-model="filter"
+        class="filter-select--course"
+        aria-label="筛选课程"
+        :title="courses.items.find(c => c.id === filter)?.name"
+      >
+        <option value="">全部课程</option>
+        <option v-for="c in courses.items" :key="c.id" :value="c.id">{{ c.name }}</option>
+      </FilterSelect>
+      <FilterSelect v-model="kind" aria-label="筛选格式">
         <option value="">全部格式</option>
         <option v-for="k in kinds" :key="k" :value="k">{{ k.toUpperCase() }}</option>
-      </select>
+      </FilterSelect>
       <button class="ghost-button" @click="oldest = !oldest">
         {{ oldest ? '最早导入 ↑' : '最近导入 ↓' }}
       </button>
@@ -371,13 +375,6 @@ defineExpose({ refresh, start })
         <template v-if="deleted">
           <button class="ghost-button" @click="act(m, 'restore')">恢复</button>
           <button class="danger-button" @click="act(m, 'purge')">彻底删除</button>
-        </template>
-        <template v-else-if="courseId">
-          <button class="ghost-button" @click="read(m)">查看</button>
-          <select aria-label="更多操作" :disabled="busy" @change="courseMenu(m, $event)">
-            <option value="">更多</option>
-            <option v-for="op in materialActions" :key="op.value" :value="op.value">{{ op.label }}</option>
-          </select>
         </template>
         <div v-else class="row-actions">
           <button class="ghost-button" @click="read(m)">查看</button>
@@ -418,8 +415,6 @@ defineExpose({ refresh, start })
       @close="actionMenu = undefined"
       @select="runMenuAction(actionMenu.item, $event)"
     />
-    <MaterialStudyDialog v-if="study" :items="scope" v-bind="study" @close="study = undefined"
-      @read="(item, locator) => { read(item); focusLocator = locator }" />
     <MaterialImport
       v-if="importing"
       ref="importer"
@@ -449,7 +444,8 @@ defineExpose({ refresh, start })
       <p v-if="reading?.kind === 'pdf' && opError" class="alert-bar alert-bar--error" role="alert">{{ opError }}</p>
       <div class="reading" v-if="reading" :class="{ 'reading-pdf': reading.kind === 'pdf' }">
         <MaterialPreview
-          :key="reading.id + '|' + focusLocator + '|' + version"
+          ref="reader"
+          :key="reading.id + '|' + version"
           :item="reading"
           :focus-locator="focusLocator"
           :highlight="highlight"
@@ -476,9 +472,10 @@ defineExpose({ refresh, start })
       <div class="edit" v-if="target">
         <strong>{{ target.name }}</strong>
         <input v-if="action === 'rename'" v-model="value" maxlength="255" aria-label="新名称" />
-        <select
+        <FilterSelect
           v-else-if="action === 'move' || action === 'restore'"
           v-model="value"
+          class="select"
           aria-label="目标课程"
         >
           <option value="">请选择目标课程</option>
@@ -490,7 +487,7 @@ defineExpose({ refresh, start })
           >
             {{ c.name }}
           </option>
-        </select>
+        </FilterSelect>
         <p v-else>{{ action === 'purge' ? '删除后无法恢复。' : '可以在保留期内从回收站恢复。' }}</p>
         <div v-if="needsImpact" class="impact" aria-label="跨课程关联影响">
           <p v-if="impactLoading" role="status">正在检查跨课程资料关联…</p>
@@ -579,7 +576,6 @@ p {
   flex: 1;
   min-width: 130px;
 }
-select:where(:not(.filter-select)),
 input {
   padding: 8px 10px;
   border: 1px solid var(--color-border);
@@ -587,9 +583,6 @@ input {
   background: var(--color-surface);
   color: inherit;
   max-width: 100%;
-}
-.filters select {
-  max-width: 30%;
 }
 .filters:has(.filter-select) > :is(input, .ghost-button) {
   height: 32px;
@@ -621,9 +614,6 @@ input {
 }
 .record:hover {
   background: var(--color-surface-soft);
-}
-.record select {
-  width: 72px;
 }
 .row-actions {
   display: flex;

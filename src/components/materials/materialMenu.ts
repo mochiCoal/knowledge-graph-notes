@@ -2,7 +2,7 @@ import type { IconName } from '@/components/common/icons'
 
 // 资料库菜单和课程详情的下拉框共用操作顺序与命令。
 export const materialActions = [
-  { value: 'study', label: '资料问答、总结与出题', icon: 'assistant' },
+  { value: 'study', label: '在学习助手中提问', icon: 'assistant' },
   { value: 'links', label: '关联与标签', icon: 'tag' },
   { value: 'rename', label: '重命名', icon: 'pencil' },
   { value: 'move', label: '移动到课程', icon: 'folder' },

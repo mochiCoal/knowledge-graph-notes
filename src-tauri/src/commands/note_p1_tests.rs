@@ -49,7 +49,7 @@ fn migration_007_008_upgrade_v6_replay_and_startup_cleanup() {
         let conn = Connection::open(&path).expect("打开 v6 失败");
         conn.execute_batch("PRAGMA foreign_keys = ON;").expect("开启外键失败");
         crate::db::run_migrations(&conn).expect("升级到最新迁移失败");
-        assert_eq!(crate::db::current_schema_version(), 13);
+        assert_eq!(crate::db::current_schema_version(), 15);
         assert!(crate::test_support::table_exists(&conn, "note_versions"));
         assert!(crate::test_support::table_exists(&conn, "note_trash"));
         assert!(crate::test_support::table_exists(&conn, "trash_subtrees"));

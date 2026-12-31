@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { useNoteNavigation } from '@/composables/useNoteNavigation'
 import { parseReviewError, reviewApi } from '@/services/review'
 import { useCoursesStore } from '@/stores/courses'
@@ -298,6 +299,7 @@ watch(
 )
 
 watch(keywordInput, () => {
+  if (suppressFilterWatch) return
   if (keywordTimer !== null) {
     window.clearTimeout(keywordTimer)
   }
@@ -380,32 +382,36 @@ onBeforeUnmount(() => {
     <form class="browser-filters" aria-label="卡片筛选" @submit.prevent="applyKeywordNow">
       <label class="field filter-field">
         <span class="field__label">状态</span>
-        <select v-model="statusFilter" class="select">
+        <FilterSelect v-model="statusFilter">
           <option value="">全部状态</option>
           <option v-for="option in statusOptions" :key="option.value" :value="option.value">
             {{ option.label }}
           </option>
-        </select>
+        </FilterSelect>
       </label>
 
       <label class="field filter-field">
         <span class="field__label">阶段</span>
-        <select v-model="phaseFilter" class="select">
+        <FilterSelect v-model="phaseFilter">
           <option value="">全部阶段</option>
           <option v-for="option in phaseOptions" :key="option.value" :value="option.value">
             {{ option.label }}
           </option>
-        </select>
+        </FilterSelect>
       </label>
 
       <label class="field filter-field">
         <span class="field__label">课程</span>
-        <select v-model="courseFilter" class="select">
+        <FilterSelect
+          v-model="courseFilter"
+          class="filter-select--course"
+          :title="courses.items.find((course) => course.id === courseFilter)?.name"
+        >
           <option value="">全部课程</option>
           <option v-for="course in courses.items" :key="course.id" :value="course.id">
             {{ course.name }}
           </option>
-        </select>
+        </FilterSelect>
       </label>
 
       <label class="field filter-field filter-field--keyword">
@@ -512,9 +518,8 @@ onBeforeUnmount(() => {
               </div>
             </header>
 
-            <p class="card-row__front" :class="{ 'is-orphaned': card.status === 'orphaned' }">
-              {{ card.front_md }}
-            </p>
+            <div class="card-row__front markdown-body" :class="{ 'is-orphaned': card.status === 'orphaned' }"
+              v-html="renderedFront(card)" />
 
             <div class="card-row__meta">
               <span class="meta-chip">
@@ -728,7 +733,7 @@ onBeforeUnmount(() => {
   gap: 10px 12px;
   align-items: end;
   padding: 14px 16px;
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
 }
@@ -738,9 +743,13 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
-.filter-field .select,
-.filter-field .input {
-  font-size: 13px;
+.filter-field .filter-select {
+  width: 100%;
+  height: 36px;
+}
+
+.filter-field .filter-select::picker(select) {
+  min-width: min(100vw - 16px, anchor-size(width));
 }
 
 .keyword-box {
@@ -758,7 +767,14 @@ onBeforeUnmount(() => {
 }
 
 .keyword-box__input {
-  padding-left: 30px;
+  height: 36px;
+  padding: 0 12px 0 30px;
+  font-size: 13px;
+  background: var(--color-surface);
+}
+
+.keyword-box__input:not(:hover, :focus) {
+  border-color: var(--color-border);
 }
 
 .filter-actions {
@@ -916,9 +932,14 @@ onBeforeUnmount(() => {
   font-weight: 500;
   line-height: 1.65;
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
+  max-height: 8em;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+.card-row__front :deep(img) {
+  max-height: 5em;
+  vertical-align: middle;
 }
 
 .card-row__front.is-orphaned {
@@ -1019,15 +1040,14 @@ onBeforeUnmount(() => {
 
 @container page (max-width: 980px) {
   .browser-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .filter-field--keyword {
-    grid-column: 1 / -1;
+    grid-column: span 2;
   }
 
   .filter-actions {
-    grid-column: 1 / -1;
     justify-content: flex-end;
   }
 }
@@ -1049,10 +1069,15 @@ onBeforeUnmount(() => {
   }
 
   .browser-filters {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filter-field--keyword {
+    grid-column: auto;
   }
 
   .filter-actions {
+    grid-column: 1 / -1;
     justify-content: stretch;
   }
 
@@ -1071,6 +1096,12 @@ onBeforeUnmount(() => {
 
   .card-row__button {
     flex: 1;
+  }
+}
+
+@container page (max-width: 480px) {
+  .browser-filters {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

@@ -35,7 +35,7 @@ function toMessage(error: unknown): string {
  */
 export async function invokeCommand<T>(
   command: string,
-  args?: Record<string, unknown>,
+  args?: Record<string, unknown> | ArrayBuffer,
 ): Promise<T> {
   try {
     return await invoke<T>(command, args)

@@ -322,7 +322,8 @@ async function copyErrorDetails(): Promise<void> {
 
         <p class="confirm-text">{{ RESTORE_CONFIRM_MESSAGE }}</p>
         <p class="confirm-text">
-          恢复会替换当前课程资料。旧版快照和未启用原件备份的快照不含课程资料，恢复前会先保存本机完整安全副本。
+          恢复前会先保存本机完整安全副本。新版快照会还原笔记图片，旧版快照可能只有图片链接。
+          恢复会替换当前课程资料，未启用原件备份的快照不含课程资料。
         </p>
 
         <div v-if="schemaIncompatible" class="warning-box warning-box--danger" role="alert">

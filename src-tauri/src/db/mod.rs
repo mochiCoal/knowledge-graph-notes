@@ -135,6 +135,14 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "013_material_ocr",
         include_str!("../../migrations/013_material_ocr.sql"),
     ),
+    (
+        "014_material_extraction_state",
+        include_str!("../../migrations/014_material_extraction_state.sql"),
+    ),
+    (
+        "015_material_pdf_outlines",
+        include_str!("../../migrations/015_material_pdf_outlines.sql"),
+    ),
 ];
 
 /// 按顺序重放全部幂等迁移；供应用初始化与测试共用。
@@ -895,8 +903,8 @@ mod tests {
 
     #[test]
     fn current_schema_version_tracks_migrations() {
-        assert_eq!(MIGRATIONS.len(), 13);
-        assert_eq!(current_schema_version(), 13);
+        assert_eq!(MIGRATIONS.len(), 15);
+        assert_eq!(current_schema_version(), 15);
         assert_eq!(current_schema_version(), MIGRATIONS.len() as i64);
         assert_eq!(MIGRATIONS[3].0, "004_cloud_backup");
         assert_eq!(MIGRATIONS[4].0, "005_spaced_repetition");
@@ -908,6 +916,8 @@ mod tests {
         assert_eq!(MIGRATIONS[10].0, "011_material_reading");
         assert_eq!(MIGRATIONS[11].0, "012_material_links");
         assert_eq!(MIGRATIONS[12].0, "013_material_ocr");
+        assert_eq!(MIGRATIONS[13].0, "014_material_extraction_state");
+        assert_eq!(MIGRATIONS[14].0, "015_material_pdf_outlines");
     }
 
     #[test]

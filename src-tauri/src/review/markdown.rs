@@ -47,7 +47,8 @@ pub fn parse_note_cards(content: &str) -> MarkdownParseResult {
     let mut current_heading: Option<(u8, String)> = None;
     let mut current_paragraph: Option<ParagraphBuilder> = None;
 
-    let parser = Parser::new_ext(&normalized, Options::ENABLE_TABLES).into_offset_iter();
+    let parser = Parser::new_ext(&normalized, Options::ENABLE_TABLES | Options::ENABLE_MATH)
+        .into_offset_iter();
 
     for (event, range) in parser {
         match event {
@@ -57,6 +58,11 @@ pub fn parse_note_cards(content: &str) -> MarkdownParseResult {
                 }
 
                 match tag {
+                    Tag::Image { .. } => {
+                        if let Some(paragraph) = &mut current_paragraph {
+                            paragraph.code_ranges.push(range);
+                        }
+                    }
                     Tag::Heading { level, .. } if container_depth == 0 => {
                         current_heading = Some((heading_level(level), String::new()));
                     }
@@ -110,7 +116,8 @@ pub fn parse_note_cards(content: &str) -> MarkdownParseResult {
                     heading_text.push_str(&text);
                 }
             }
-            Event::Code(code) => {
+            // 不把公式和图片内部的双花括号、:: 或 #card 误判为制卡语法。
+            Event::Code(code) | Event::InlineMath(code) | Event::DisplayMath(code) => {
                 if let Some(paragraph) = &mut current_paragraph {
                     paragraph.code_ranges.push(range.clone());
                 }
@@ -247,7 +254,16 @@ impl CodeRanges {
             }
         }
         relative.sort_unstable_by_key(|range| range.start);
-        Self { ranges: relative }
+        // 图片说明中还可能包含行内代码或公式，合并重叠范围后才能二分查找。
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for range in relative {
+            if let Some(last) = ranges.last_mut().filter(|last| last.end >= range.start) {
+                last.end = last.end.max(range.end);
+            } else {
+                ranges.push(range);
+            }
+        }
+        Self { ranges }
     }
 
     fn clamped(&self, max_len: usize) -> Self {
@@ -708,8 +724,11 @@ fn scan_one_cloze_marker(
         });
     };
 
-    let (answer_raw, hint_raw) = match remainder.split_once("::") {
-        Some((answer, hint)) => (answer, Some(hint)),
+    let answer_start = close_start - remainder.len();
+    let separator = remainder.match_indices("::")
+        .find(|(i, _)| !code_ranges.contains(answer_start + i));
+    let (answer_raw, hint_raw) = match separator {
+        Some((i, _)) => (&remainder[..i], Some(&remainder[i + 2..])),
         None => (remainder, None),
     };
     let answer = answer_raw.trim();

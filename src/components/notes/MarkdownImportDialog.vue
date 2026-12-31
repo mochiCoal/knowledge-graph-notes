@@ -2,8 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import AppIcon from '@/components/common/AppIcon.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import { coursesApi } from '@/services/courses'
 import { pickMarkdownFile, readMarkdownFile } from '@/services/markdownFiles'
+import { newWriteIntent, writePreview } from '@/services/noteWrite'
+import { noteChoices, type NoteChoice } from '@/utils/noteNavigation'
 import { notesApi } from '@/services/notes'
 import type { Course, KnowledgePoint, MarkdownFile, Note } from '@/types'
 
@@ -34,6 +37,12 @@ const title = ref('')
 const readingFile = ref(false)
 const importing = ref(false)
 const errorMessage = ref('')
+let create = newWriteIntent()
+const choices = ref<NoteChoice[]>([])
+const overwrite = ref(false)
+const target = ref('')
+const confirmed = ref(false)
+const loading = ref(false)
 const existingNote = ref<Note | null>(null)
 
 /** 详情请求序号：避免快速切换知识点时旧响应覆盖新提示 */
@@ -50,6 +59,8 @@ const canImport = computed(
     file.value !== null &&
     pointId.value !== '' &&
     title.value.trim() !== '' &&
+    (!overwrite.value || (!loading.value && confirmed.value && !!existingNote.value &&
+      existingNote.value.id === target.value && existingNote.value.knowledge_point_id === pointId.value)) &&
     !importing.value &&
     !readingFile.value,
 )
@@ -87,6 +98,11 @@ const pointOptions = computed(() =>
 )
 
 function reset(): void {
+  create = newWriteIntent()
+  pointId.value = ''
+  overwrite.value = false
+  target.value = ''
+  confirmed.value = false
   file.value = null
   title.value = ''
   errorMessage.value = ''
@@ -136,21 +152,40 @@ watch(courseId, (next) => {
   pointId.value = first?.id ?? ''
 })
 
-/** 目标知识点已有笔记时提示会覆盖 */
-watch(pointId, async (id) => {
+watch([pointId, overwrite], async ([id, replace]) => {
+  const token = ++noteRequest
+  choices.value = []
   existingNote.value = null
-  const requestId = ++noteRequest
-
-  if (!id) return
-
+  confirmed.value = false
+  target.value = ''
+  loading.value = false
+  if (!replace || !id) return
+  loading.value = true
+  errorMessage.value = ''
   try {
-    const found = await notesApi.getNote(id)
-    if (requestId === noteRequest) {
-      existingNote.value = found
-    }
+    const list = await notesApi.listPointNotes(id)
+    if (token === noteRequest) choices.value = noteChoices(list)
   } catch {
-    // 只影响覆盖提示，静默忽略
-  }
+    if (token === noteRequest) errorMessage.value = '列表读取失败，请重新选择覆盖方式'
+  } finally { if (token === noteRequest) loading.value = false }
+})
+
+watch([title, file], () => { confirmed.value = false })
+watch(target, async id => {
+  confirmed.value = false
+  existingNote.value = null
+  if (!id) return
+  const token = ++noteRequest
+  errorMessage.value = ''
+  loading.value = true
+  try {
+    const note = await notesApi.getNote(pointId.value, id)
+    if (token !== noteRequest || target.value !== id) return
+    if (!note || note.id !== id || note.knowledge_point_id !== pointId.value) throw new Error()
+    existingNote.value = note
+  } catch {
+    if (token === noteRequest) errorMessage.value = '目标读取失败，请重新选择'
+  } finally { if (token === noteRequest) loading.value = false }
 })
 
 async function chooseFile(): Promise<void> {
@@ -175,7 +210,7 @@ async function chooseFile(): Promise<void> {
 
 async function submit(): Promise<void> {
   const selected = file.value
-  if (!selected || !pointId.value || importing.value) return
+  if (!selected || !canImport.value) return
 
   const trimmedTitle = title.value.trim()
   if (!trimmedTitle) {
@@ -187,17 +222,14 @@ async function submit(): Promise<void> {
   errorMessage.value = ''
 
   try {
-    const saved = await notesApi.saveNote({
-      noteId: existingNote.value?.id ?? null,
-      knowledgePointId: pointId.value,
-      title: trimmedTitle,
-      content: selected.content,
-      saveReason: 'import',
-    })
+    const input = { knowledgePointId: pointId.value, title: trimmedTitle, content: selected.content }
+    const saved = overwrite.value ? await writePreview(input, existingNote.value!, false) : await create(input)
 
     emit('imported', saved.knowledge_point_id, saved.title, saved.id)
     emit('close')
   } catch (error) {
+    confirmed.value = false
+    if (overwrite.value) target.value = ''
     errorMessage.value = errorText(error)
   } finally {
     importing.value = false
@@ -206,7 +238,7 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <BaseModal :open="open" title="导入 Markdown 笔记" :width="580" @close="emit('close')">
+  <BaseModal :open="open" title="导入 Markdown 笔记" :width="580" @close="!importing && emit('close')">
     <div class="form-stack">
       <div class="file-picker">
         <div class="file-picker__info">
@@ -222,7 +254,7 @@ async function submit(): Promise<void> {
           </span>
         </div>
 
-        <button type="button" class="ghost-button" :disabled="readingFile" @click="chooseFile">
+        <button type="button" class="ghost-button" :disabled="readingFile || importing" @click="chooseFile">
           <AppIcon name="upload" :size="15" />
           {{ readingFile ? '读取中…' : file ? '重新选择' : '选择文件' }}
         </button>
@@ -231,33 +263,46 @@ async function submit(): Promise<void> {
       <template v-if="file">
         <label class="field">
           <span class="field__label">笔记标题</span>
-          <input v-model="title" class="input" type="text" maxlength="200" />
+          <input v-model="title" :disabled="importing" class="input" type="text" maxlength="200" />
         </label>
 
         <div class="field-row">
           <label class="field field--half">
             <span class="field__label">所属课程</span>
-            <select v-model="courseId" class="select">
+            <FilterSelect v-model="courseId" :disabled="importing" class="select">
               <option v-for="course in courses" :key="course.id" :value="course.id">
                 {{ course.name }}
               </option>
-            </select>
+            </FilterSelect>
           </label>
 
           <label class="field field--half">
             <span class="field__label">导入到知识点</span>
-            <select v-model="pointId" class="select">
+            <FilterSelect v-model="pointId" :disabled="importing" class="select">
               <option v-for="option in pointOptions" :key="option.id" :value="option.id">
                 {{ option.label }}
               </option>
-            </select>
+            </FilterSelect>
           </label>
         </div>
 
-        <p v-if="existingNote" class="overwrite-hint">
-          <AppIcon name="alert" :size="14" />
-          该知识点已有笔记「{{ existingNote.title }}」，导入后会覆盖其标题与正文。
-        </p>
+        <label class="field">写入方式
+          <FilterSelect :model-value="overwrite ? 'overwrite' : 'create'" class="select" :disabled="importing"
+            @update:model-value="overwrite = $event === 'overwrite'">
+            <option value="create">新建独立笔记</option>
+            <option value="overwrite">覆盖指定笔记</option>
+          </FilterSelect>
+        </label>
+        <label v-if="overwrite" class="field">指定笔记
+          <FilterSelect v-model="target" class="select" :disabled="loading || importing">
+            <option value="">{{ loading ? '正在加载…' : choices.length ? '请选择要覆盖的笔记' : '无可选笔记' }}</option>
+            <option v-for="row in choices" :key="row.noteId" :value="row.noteId">{{ row.title }}</option>
+          </FilterSelect>
+        </label>
+        <label v-if="overwrite && existingNote" class="overwrite-hint">
+          <input v-model="confirmed" type="checkbox" :disabled="importing" />
+          确认覆盖「{{ pointOptions.find(p => p.id === pointId)?.label }} › {{ choices.find(c => c.noteId === target)?.title }}」的标题和正文，原文将存入历史。
+        </label>
 
         <div class="field">
           <span class="field__label">
@@ -279,7 +324,7 @@ async function submit(): Promise<void> {
     </div>
 
     <template #footer>
-      <button type="button" class="ghost-button" @click="emit('close')">取消</button>
+      <button type="button" class="ghost-button" :disabled="importing" @click="emit('close')">取消</button>
       <button type="button" class="primary-button" :disabled="!canImport" @click="submit">
         {{ importing ? '导入中…' : '导入笔记' }}
       </button>

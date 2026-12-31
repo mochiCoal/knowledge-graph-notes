@@ -2,6 +2,7 @@
 import { computed, ref, onBeforeUnmount, onMounted } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import AppIcon from '@/components/common/AppIcon.vue'
+import FilterSelect from '@/components/common/FilterSelect.vue'
 import BaseModal from '@/components/common/BaseModal.vue'
 import MaterialPreview from './MaterialPreview.vue'
 import {
@@ -306,11 +307,11 @@ onBeforeUnmount(() => {
             </div>
             <small v-else-if="r.loading">正在校验和预览…</small>
             <template v-else-if="r.item">
-              <select v-model="r.destination" aria-label="单份归属" @change="r.keep = false">
+              <FilterSelect v-model="r.destination" aria-label="单份归属" @update:model-value="r.keep = false">
                 <option value="">跟随默认课程</option>
                 <option value="new">{{ made ? course : '本批新建课程' }}</option>
                 <option v-for="c in courses.items" :key="c.id" :value="c.id">{{ c.name }}</option>
-              </select>
+              </FilterSelect>
               <button v-if="r.suggestion && (r.suggestion.existing || !made)" type="button" class="ghost-button"
                 @click="useSuggestion(r)">
                 {{ r.suggestion.existing ? '推荐归入 ' + r.suggestion.existing.name : '建议新建 ' + r.suggestion.name + '（填入本批名称和简介）' }}
@@ -349,14 +350,14 @@ onBeforeUnmount(() => {
       <div class="line">
         <strong>默认归属</strong>
         <input v-model="search" placeholder="搜索已有课程" aria-label="搜索已有课程" />
-        <select
+        <FilterSelect
           v-model="target"
           aria-label="选择归档方式"
-          @change="rows.forEach((r) => (r.keep = false))"
+          @update:model-value="rows.forEach((r) => (r.keep = false))"
         >
           <option v-if="!made" value="new">＋ 新建课程</option>
           <option v-for="c in options" :key="c.id" :value="c.id">{{ c.name }}</option>
-        </select>
+        </FilterSelect>
       </div>
       <div class="line" v-if="!made && (target === 'new' || needsNew)">
         <input v-model="course" maxlength="60" placeholder="新课程名称" />
@@ -431,7 +432,7 @@ fieldset {
   font-size: 16px;
 }
 .empty .line input,
-.empty .line select {
+.empty .line .filter-select {
   flex: 1 1 160px;
   max-width: 100%;
 }
@@ -486,7 +487,6 @@ fieldset {
   align-items: center;
   flex-wrap: wrap;
 }
-select,
 input:not([type='checkbox']) {
   padding: 6px 8px;
   background: var(--color-surface);
@@ -496,7 +496,10 @@ input:not([type='checkbox']) {
   min-width: 0;
   max-width: 100%;
 }
-.line select {
+.filter-select {
+  max-width: 100%;
+}
+.line .filter-select {
   max-width: 42%;
 }
 small,

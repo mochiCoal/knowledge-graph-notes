@@ -7,6 +7,9 @@ export interface FakeNode {
   children: FakeNode[]
   parent: FakeNode | null
   text: string
+  style: Record<string, string>
+  focusCalls: number
+  focus: () => void
   value?: string
   checked?: boolean
   selected?: boolean
@@ -26,6 +29,11 @@ export function createFakeNode(type: string, text = ''): FakeNode {
     children: [],
     parent: null,
     text,
+    style: {},
+    focusCalls: 0,
+    focus() {
+      this.focusCalls += 1
+    },
     listeners: {},
     get options() {
       return this.children.filter((child) => child.type === 'option')
@@ -101,7 +109,14 @@ export const renderer = createRenderer<FakeNode, FakeNode>({
     el.props[id] = true
   },
   cloneNode(node) {
-    return { ...node, props: { ...node.props }, children: [], parent: null, listeners: {} }
+    return {
+      ...node,
+      props: { ...node.props },
+      style: { ...node.style },
+      children: [],
+      parent: null,
+      listeners: {},
+    }
   },
   insertStaticContent(_content, parent, anchor) {
     const node = createFakeNode('#static')

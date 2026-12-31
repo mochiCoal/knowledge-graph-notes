@@ -11,6 +11,7 @@ interface FindCount {
 export function usePdfReader(page: Ref<number>, zoom: Ref<number>, save: () => void) {
   const container = ref<HTMLDivElement>()
   const chapters = shallowRef<PdfChapter[]>([])
+  const outlineLoading = ref(true)
   const mode = ref<PdfScaleMode>('page-width')
   const searchOpen = ref(false)
   const searchInput = ref<HTMLInputElement>()
@@ -21,6 +22,23 @@ export function usePdfReader(page: Ref<number>, zoom: Ref<number>, save: () => v
   let viewer: PDFViewer | undefined
   let bus: EventBus | undefined
   let modeKey = ''
+  let fitting = false
+
+  function fit(view: PDFViewer, preset: 'page-width' | 'page-fit') {
+    const current = view.currentPageNumber
+    // PDF.js can anchor a resized short page to the visible tail of the previous page.
+    // Ignore the intermediate page changes so they don't clear the current OCR text.
+    fitting = true
+    try {
+      view.currentScaleValue = preset
+      if (preset === 'page-fit' || view.currentPageNumber !== current
+        || view.getPageView(current - 1)?.height <= view.container.clientHeight) {
+        view.currentPageNumber = current
+      }
+    } finally {
+      fitting = false
+    }
+  }
 
   function go(value: number) {
     if (!viewer) return
@@ -31,10 +49,8 @@ export function usePdfReader(page: Ref<number>, zoom: Ref<number>, save: () => v
   function scale(value: string | number, origin?: number[]) {
     if (!viewer) return
     if (value === 'page-width' || value === 'page-fit') {
-      const current = viewer.currentPageNumber
       mode.value = value
-      viewer.currentScaleValue = value
-      if (value === 'page-fit') viewer.currentPageNumber = current
+      fit(viewer, value)
     } else {
       const requested = Number(value)
       if (requested < MIN_ZOOM && zoom.value <= MIN_ZOOM) return
@@ -163,6 +179,7 @@ export function usePdfReader(page: Ref<number>, zoom: Ref<number>, save: () => v
       if (modeKey) stored = localStorage.getItem(modeKey)
     } catch { /* Storage can be disabled. */ }
     mode.value = initialPdfMode(stored, savedZoom)
+    outlineLoading.value = true
     const initialPage = Math.min(page.value, pdf.numPages)
     let resizeFrame = 0
     const observer = new ResizeObserver(([entry]) => {
@@ -171,9 +188,7 @@ export function usePdfReader(page: Ref<number>, zoom: Ref<number>, save: () => v
       cancelAnimationFrame(resizeFrame)
       resizeFrame = requestAnimationFrame(() => {
         if (!host.clientWidth || !host.clientHeight || !viewer) return
-        const current = view.currentPageNumber
-        if (mode.value !== 'custom') view.currentScaleValue = mode.value
-        if (mode.value === 'page-fit') view.currentPageNumber = current
+        if (mode.value !== 'custom') fit(view, mode.value)
         view.update()
       })
     })
@@ -199,7 +214,7 @@ export function usePdfReader(page: Ref<number>, zoom: Ref<number>, save: () => v
       if (pageNumber === page.value) readVisibleText()
     }, { signal })
     eventBus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
-      if (!viewer) return
+      if (!viewer || fitting) return
       page.value = pageNumber
       readVisibleText()
       renderError.value = ''
@@ -243,11 +258,11 @@ export function usePdfReader(page: Ref<number>, zoom: Ref<number>, save: () => v
     }, { passive: false, signal })
     void pdfChapters(pdf, signal).then(list => {
       if (!signal.aborted) chapters.value = list
-    }).catch(() => { /* Fall back to the page outline. */ })
+    }).catch(() => { /* Fall back to the page outline. */ }).finally(() => { if (!signal.aborted) outlineLoading.value = false })
   }
 
   return {
-    container, page, zoom, chapters, mode, renderError, visibleText, searchOpen, searchInput, query, status,
+    container, page, zoom, chapters, outlineLoading, mode, renderError, visibleText, searchOpen, searchInput, query, status,
     attach, go, scale, rotate, find, openSearch, closeSearch, keydown,
   }
 }

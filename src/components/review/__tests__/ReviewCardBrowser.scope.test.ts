@@ -154,6 +154,7 @@ describe('ReviewCardBrowser 初始课程筛选与维护操作刷新', () => {
 
   afterEach(() => {
     while (mounted.length > 0) mounted.pop()?.unmount()
+    vi.unstubAllGlobals()
   })
 
   async function mountBrowser(initialCourseId: string | null = null): Promise<{
@@ -203,6 +204,53 @@ describe('ReviewCardBrowser 初始课程筛选与维护操作刷新', () => {
     expect(reviewApiMock.listReviewCards.mock.calls[0]?.[0]).toMatchObject({
       courseId: null,
     })
+  })
+
+  it('组合选择状态、阶段和课程后，清空会还原三个下拉框并重新加载第一页', async () => {
+    const { root } = await mountBrowser()
+    const filters = allNodes(root).filter((node) => node.type === 'select')
+    expect(filters).toHaveLength(3)
+    for (const [index, value] of ['orphaned', 'review', 'fx-course-db'].entries()) {
+      const change = filters[index].props.onChange as (event: { target: { value: string } }) => void
+      change({ target: { value } })
+      await flush()
+    }
+    expect(reviewApiMock.listReviewCards).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'orphaned', phase: 'review', courseId: 'fx-course-db', offset: 0 }),
+    )
+
+    reviewApiMock.listReviewCards.mockClear()
+    tap(findButton(root, '清空', true))
+    await flush()
+    expect(filters.map((node) => node.props.value)).toEqual(['', '', ''])
+    expect(reviewApiMock.listReviewCards).toHaveBeenCalledTimes(1)
+    expect(reviewApiMock.listReviewCards).toHaveBeenCalledWith(
+      expect.objectContaining({ status: null, phase: null, courseId: null, offset: 0 }),
+    )
+  })
+
+  it('清空带关键词的筛选时取消待执行的搜索，不再调度第二次加载', async () => {
+    const schedule = vi.fn(() => 1)
+    const cancel = vi.fn()
+    vi.stubGlobal('Document', class Document {})
+    vi.stubGlobal('ShadowRoot', class ShadowRoot {})
+    vi.stubGlobal('window', { setTimeout: schedule, clearTimeout: cancel })
+    const { root } = await mountBrowser('fx-course-ds')
+    const search = allNodes(root).find((node) => node.props.type === 'search')!
+    const update = search.props['onUpdate:modelValue'] as (value: string) => void
+    update('链表')
+    await flush()
+    expect(schedule).toHaveBeenCalledTimes(1)
+    reviewApiMock.listReviewCards.mockClear()
+
+    tap(findButton(root, '清空', true))
+    await flush()
+    expect(cancel).toHaveBeenCalledWith(1)
+    expect(schedule).toHaveBeenCalledTimes(1)
+    expect(reviewApiMock.listReviewCards).toHaveBeenCalledTimes(1)
+    expect(reviewApiMock.listReviewCards).toHaveBeenCalledWith(
+      expect.objectContaining({ keyword: null, courseId: null }),
+    )
   })
 
   it('重建卡片与清理孤儿卡成功后刷新列表并通知掌握度刷新', async () => {

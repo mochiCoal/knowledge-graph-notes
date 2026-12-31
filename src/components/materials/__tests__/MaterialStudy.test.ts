@@ -1,15 +1,14 @@
 // @vitest-environment web-node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defineComponent, h, ref } from 'vue'
-import { renderer, createFakeNode, textOf, flush, findButton, tap, allNodes, type FakeNode } from '@/test/webNodeRenderer'
+import { renderer, createFakeNode, textOf, flush, findButton, tap, allNodes } from '@/test/webNodeRenderer'
 import type { Material } from '@/services/materials'
 import { usePageOcr } from '../usePageOcr'
-import MaterialStudyDialog from '../MaterialStudyDialog.vue'
 import MaterialStructureDialog from '../MaterialStructureDialog.vue'
 
 const api = vi.hoisted(() => ({
-  preview: vi.fn(), generate: vi.fn(), cancel: vi.fn(), apply: vi.fn(),
-  ocrText: vi.fn(), recognize: vi.fn(), list: vi.fn(),
+  cancel: vi.fn(), apply: vi.fn(),
+  ocrText: vi.fn(), recognize: vi.fn(),
 }))
 vi.mock('@/services/materialStudy', () => ({ materialStudy: api }))
 vi.mock('@/services/materials', () => ({ materials: api, message: String }))
@@ -25,7 +24,6 @@ vi.mock('@/components/common/BaseModal.vue', async () => {
 })
 
 const material = { id: 'm', name: '教材', course_id: 'c', course_name: '数学', kind: 'pdf' } as Material
-const source = { id: 'm', course_id: 'c', kind: 'pdf', name: '教材', locator: 'page:2', ocr: true, excerpt: '导数定义' }
 let unmount: () => void
 function mount(content: () => ReturnType<typeof h>) {
   const root = createFakeNode('root')
@@ -35,86 +33,15 @@ function mount(content: () => ReturnType<typeof h>) {
   return root
 }
 
-function update(node: FakeNode, value: unknown) {
-  const set = node.props['onUpdate:modelValue'] as (value: unknown) => void
-  set(value)
-}
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubGlobal('Document', class Document {})
   vi.stubGlobal('ShadowRoot', class ShadowRoot {})
-  api.preview.mockResolvedValue({ destination: '云端模型', token: 'token', sources: [source] })
-  api.generate.mockResolvedValue([{ text: '回答', sources: [1] }])
   api.cancel.mockResolvedValue(undefined)
-  api.list.mockResolvedValue([material])
   api.ocrText.mockResolvedValue(null)
   api.apply.mockResolvedValue({ created: 1, reused: 0 })
 })
 afterEach(() => { unmount?.(); vi.unstubAllGlobals() })
-
-async function inspect() {
-  const read = vi.fn()
-  const root = mount(() => h(MaterialStudyDialog, { items: [material], initialId: 'm', onRead: read }))
-  const question = allNodes(root).find(n => n.type === 'textarea')!
-  update(question, '什么是导数')
-  await flush()
-  tap(findButton(root, '本地检索并预览'))
-  await flush()
-  return { root, read, question }
-}
-
-it('仅在核对来源后发送，回答中的来源回到选中资料位置', async () => {
-  const { root, read } = await inspect()
-  expect(textOf(root)).toContain('OCR 识别')
-  expect(api.preview).toHaveBeenCalledWith({ scope: { files: [{ id: 'm', course_id: 'c' }] }, mode: 'qa', question: '什么是导数' })
-  tap(findButton(root, '发送并生成'))
-  expect(api.generate).not.toHaveBeenCalled()
-  update(allNodes(root).filter(n => n.type === 'input').pop()!, true)
-  tap(findButton(root, '发送并生成'))
-  await flush()
-  expect(api.generate).toHaveBeenCalledTimes(1)
-  expect(textOf(root)).toContain('回答')
-  tap(findButton(root, '[1]', true))
-  await flush()
-  expect(read).toHaveBeenCalledWith(material, 'page:2')
-  expect(findButton(root, '发送并生成').props.disabled).toBe(true)
-})
-
-it('切换范围立即清除授权和旧来源，空结果不自动发送', async () => {
-  const { root } = await inspect()
-  update(allNodes(root).filter(n => n.type === 'input').pop()!, true)
-  const scope = allNodes(root).find(n => n.type === 'select' && n.props['aria-label'] === '检索范围')!
-  const change = scope.props.onChange as (event: { target: { value: string } }) => void
-  change({ target: { value: 'c' } })
-  await flush()
-  expect(textOf(root)).not.toContain('导数定义')
-  api.preview.mockResolvedValue({ sources: [] })
-  tap(findButton(root, '本地检索并预览'))
-  await flush()
-  expect(api.preview.mock.calls[1][0].scope).toEqual({ course: 'c' })
-  expect(textOf(root)).toContain('没有匹配文字')
-  expect(api.generate).not.toHaveBeenCalled()
-})
-
-it('总结和出题可不填问题，切换任务会清除旧预览和发送授权', async () => {
-  const root = mount(() => h(MaterialStudyDialog, { items: [material], initialId: 'm' }))
-  expect(findButton(root, '本地检索并预览').props.disabled).toBe(true)
-  for (const [label, mode] of [['总结', 'summary'], ['出题', 'quiz']]) {
-    tap(findButton(root, label, true))
-    await flush()
-    expect(textOf(root)).not.toContain('导数定义')
-    const search = findButton(root, '本地检索并预览')
-    expect(search.props.disabled).toBe(false)
-    tap(search)
-    await flush()
-    expect(api.preview).toHaveBeenLastCalledWith(expect.objectContaining({ mode, question: '' }))
-    expect(findButton(root, '发送并生成').props.disabled).toBe(true)
-    update(allNodes(root).filter(n => n.type === 'input').pop()!, true)
-    await flush()
-    expect(findButton(root, '发送并生成').props.disabled).toBe(false)
-  }
-  expect(api.generate).not.toHaveBeenCalled()
-})
 
 it('课程结构草案关闭无写入，确认只发送选择的项目', async () => {
   const close = vi.fn()
@@ -131,6 +58,28 @@ it('课程结构草案关闭无写入，确认只发送选择的项目', async (
   expect(api.apply.mock.calls[0][0]).toMatchObject({
     description: null, nodes: [{ title: '导数', locator: 'page:2' }],
   })
+})
+
+it('课程结构下拉区分顶层和第一个父知识点，改选后按原层级格式提交', async () => {
+  const sections = ['# 导数', '## 极限', '# 微分'].map((content, i) => ({
+    content, title: content, locator: 'page:' + (i + 1),
+  }))
+  const root = mount(() => h(MaterialStructureDialog, { item: material, sections }))
+  await flush()
+  const parents = allNodes(root).filter(n => n.props['aria-label'] === '父知识点')
+  expect(parents.map(n => n.value)).toEqual(['', '0', ''])
+  for (const [index, value] of [[1, ''], [2, '0']] as const) {
+    const target = parents[index]
+    expect(target.props.class).toContain('filter-select')
+    target.value = value
+    ;(target.props.onChange as (event: unknown) => void)({ target })
+    await flush()
+  }
+  tap(findButton(root, '确认写入并关联'))
+  await flush()
+  expect(api.apply.mock.calls[0][0].nodes).toMatchObject([
+    { title: '导数', parent: null }, { title: '极限', parent: null }, { title: '微分', parent: 0 },
+  ])
 })
 
 it('OCR 翻页取消任务，晚到结果不会覆盖下一页', async () => {

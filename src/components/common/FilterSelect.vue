@@ -1,17 +1,39 @@
 <script setup lang="ts">
-defineProps<{ modelValue: string | number }>()
+const props = defineProps<{ modelValue: string | number, resetOnChange?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
 function onChange(event: Event) {
-  emit('update:modelValue', (event.target as HTMLSelectElement).value)
+  const select = event.target as HTMLSelectElement
+  const value = select.value
+  if (props.resetOnChange) {
+    // 命令可以重复选择。可定制的原生弹层关闭时会把焦点交还 select，
+    // 等它关闭后再执行命令，避免抢走正文或查找框的焦点。
+    select.value = String(props.modelValue)
+    if (select.querySelector?.('option:focus')) {
+      requestAnimationFrame(() => {
+        if (select.isConnected && !select.disabled && document.activeElement === select) {
+          emit('update:modelValue', value)
+        }
+      })
+      return
+    }
+  }
+  emit('update:modelValue', value)
+}
+
+function onEscape(event: KeyboardEvent) {
+  // 先由浏览器收起选项，保留外层弹窗与选区菜单。
+  if ((event.target as HTMLElement).tagName === 'OPTION') event.stopPropagation()
 }
 </script>
 
 <template>
-  <select class="filter-select" :value="modelValue" @change="onChange">
+  <select class="filter-select" :value="modelValue" @change="onChange" @keydown.esc="onEscape">
     <!-- 使用动态标签，让 Vue 按原生可定制 select 的结构渲染选中值。 -->
     <component is="button" type="button">
-      <component is="selectedcontent" />
+      <slot name="trigger">
+        <component is="selectedcontent" />
+      </slot>
     </component>
     <slot />
   </select>
@@ -42,7 +64,12 @@ function onChange(event: Event) {
     color var(--transition-fast);
 }
 
-.filter-select:hover {
+.filter-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.filter-select:hover:enabled {
   background-color: var(--color-surface-soft);
   border-color: var(--color-border-strong);
   color: var(--color-text);
@@ -126,6 +153,22 @@ function onChange(event: Event) {
     min-width: min(224px, 100vw - 16px);
   }
 
+  /* 表单下拉面板与输入框对齐，图标工具栏沿用紧凑宽度。 */
+  .filter-select.select::picker(select) {
+    min-width: min(100vw - 16px, anchor-size(width));
+  }
+
+  .filter-select optgroup {
+    color: var(--color-text-muted);
+    font-size: 12px;
+  }
+
+  .filter-select option + optgroup {
+    margin-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--color-border);
+  }
+
   .filter-select option {
     position: relative;
     padding: 6px 32px 6px 10px;
@@ -143,7 +186,12 @@ function onChange(event: Event) {
     margin-block-start: 2px;
   }
 
-  .filter-select option:hover {
+  .filter-select option:disabled {
+    color: var(--color-text-muted);
+    cursor: not-allowed;
+  }
+
+  .filter-select option:hover:enabled {
     color: var(--color-accent-strong);
     background: var(--color-surface-hover);
   }

@@ -1,6 +1,6 @@
 //! 课程包导出与导入
 //!
-//! 导出把一门课程下的全部内容聚合成单个 JSON 文件：
+//! 完整课程包与 JSON 课程包均携带当前课程的笔记图片。
 //! 课程信息、知识点层级、笔记正文与标签、课程内知识点关联，
 //! 以及关联实际用到的关联类型定义。
 //!
@@ -216,11 +216,17 @@ pub(crate) fn load_package(conn: &Connection, course_id: &str) -> Result<CourseP
 
     Ok(CoursePackage {
         format: COURSE_PACKAGE_FORMAT.to_string(),
-        version: COURSE_PACKAGE_VERSION,
+        // 不带图片时仍可用旧版应用导入。
+        version: if crate::note_images::course_names(&notes).is_empty() {
+            1
+        } else {
+            COURSE_PACKAGE_VERSION
+        },
         exported_at: now(),
         course,
         knowledge_points,
         notes,
+        note_images: Default::default(),
         relations,
         relation_types,
         material_links: Vec::new(),
@@ -509,9 +515,12 @@ pub(crate) fn import_full(conn: &mut Connection, mut package: CoursePackage, fil
         .map_err(|e| db_error("建立知识点层级", e))?;
     }
 
-    if let Some((items, source))=files {
+    let archive = if let Some((items, source)) = files {
         crate::materials::attach_course(&tx, &mut package, &course_id, &source, items, &point_ids)?;
-    }
+        Some(source)
+    } else {
+        None
+    };
     let mut note_count = 0_i64;
     let mut tag_names: HashSet<String> = HashSet::new();
 
@@ -606,6 +615,7 @@ pub(crate) fn import_full(conn: &mut Connection, mut package: CoursePackage, fil
         relation_count += changed as i64;
     }
 
+    crate::note_images::restore_course(&tx, &package, archive.as_ref())?;
     tx.commit().map_err(|e| db_error("提交导入事务", e))?;
 
     Ok(CourseImportResult {
@@ -619,7 +629,7 @@ pub(crate) fn import_full(conn: &mut Connection, mut package: CoursePackage, fil
     })
 }
 
-/// 把课程及其下全部内容导出为单个 JSON 课程包
+/// 将课程内容与笔记图片导出为完整课程包或 JSON 文件。
 #[tauri::command]
 pub fn export_course_package(
     app: AppHandle,
@@ -632,12 +642,15 @@ pub fn export_course_package(
     }
 
     let conn = get_connection(&app)?;
-    let package = load_package(&conn, &course_id)?;
+    let mut package = load_package(&conn, &course_id)?;
     let path = ensure_json_extension(PathBuf::from(destination));
 
     if path.extension().is_some_and(|x|x.eq_ignore_ascii_case("kgn")) {
         crate::materials::write_course(&conn, &course_id, &package, &path)?;
-    } else { write_package(&package, &path)?; }
+    } else {
+        crate::note_images::embed_json(&conn, &mut package)?;
+        write_package(&package, &path)?;
+    }
 
     let tag_count = package
         .notes
@@ -656,7 +669,7 @@ pub fn export_course_package(
     })
 }
 
-/// 从 JSON 课程包导入课程；同名课程自动重命名
+/// 从完整课程包或 JSON 课程包导入课程，同名课程自动重命名。
 #[tauri::command]
 pub fn import_course_package(app: AppHandle, source: String) -> Result<CourseImportResult, String> {
     let source = source.trim();
@@ -735,6 +748,94 @@ mod tests {
     fn count_rows(conn: &Connection, table: &str) -> i64 {
         conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
             .expect("统计数据失败")
+    }
+
+    #[test]
+    fn note_images_round_trip_in_both_package_formats_and_sync_cards() {
+        let source = tempfile::tempdir().unwrap();
+        let db = source.path().join("notes.db");
+        crate::db::initialize_database_at(&db).unwrap();
+        let conn = crate::db::open_connection(&db).unwrap();
+        seed_course(&conn);
+        let png = include_bytes!("../../icons/32x32.png");
+        let link = crate::note_images::test_image(&db, png);
+        let other = crate::note_images::test_image(&db, include_bytes!("../../icons/128x128.png"));
+        let content = format!("![题图]({link}) :: $x^2$ ![答案]({link}) #card");
+        conn.execute("UPDATE notes SET content=?1 WHERE id='n1'", [&content]).unwrap();
+        conn.execute("UPDATE notes SET content=?1 WHERE id='n2'", [format!("~~~\n![无关]({other})\n~~~")]).unwrap();
+        let mut package = load_package(&conn, "c1").unwrap();
+        assert_eq!(package.version, 2);
+        let full = source.path().join("课程.kgn");
+        crate::materials::write_course(&conn, "c1", &package, &full).unwrap();
+        let json = source.path().join("课程.json");
+        crate::note_images::embed_json(&conn, &mut package).unwrap();
+        assert_eq!(package.note_images.len(), 1);
+        write_package(&package, &json).unwrap();
+        drop(conn);
+        fs::remove_file(source.path().join(&link)).unwrap();
+
+        for is_full in [true, false] {
+            let target = tempfile::tempdir().unwrap();
+            let dest = target.path().join("target.db");
+            crate::db::initialize_database_at(&dest).unwrap();
+            let mut conn = crate::db::open_connection(&dest).unwrap();
+            for _ in 0..2 {
+                if is_full {
+                    let (pkg, items, archive) = crate::materials::read_course(&full).unwrap();
+                    validate_package(&pkg).unwrap();
+                    import_full(&mut conn, pkg, Some((items, archive))).unwrap();
+                } else {
+                    import_package(&mut conn, read_package(&json).unwrap()).unwrap();
+                }
+            }
+            assert_eq!(fs::read(target.path().join(&link)).unwrap(), png);
+            assert_eq!(fs::read_dir(target.path().join("attachments")).unwrap().count(), 1);
+            assert!(!target.path().join(&other).exists());
+            assert_eq!(count_rows(&conn, "courses"), 2);
+            assert_eq!(count_rows(&conn, "review_cards"), 2);
+            let count: i64 = conn.query_row(
+                "SELECT count(*) FROM review_cards WHERE instr(front_md, ?1)>0 AND instr(back_md, ?1)>0",
+                [&link], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 2);
+        }
+    }
+
+    #[test]
+    fn note_images_invalid_or_missing_attachments_roll_back_course() {
+        let src = tempfile::tempdir().unwrap();
+        let db = src.path().join("source.db");
+        crate::db::initialize_database_at(&db).unwrap();
+        let conn = crate::db::open_connection(&db).unwrap();
+        seed_course(&conn);
+        let link = crate::note_images::test_image(&db, include_bytes!("../../icons/32x32.png"));
+        let link2 = crate::note_images::test_image(&db, include_bytes!("../../icons/128x128.png"));
+        conn.execute("UPDATE notes SET content=?1", [format!("![1]({link}) ![2]({link2})")]).unwrap();
+        let mut package = load_package(&conn, "c1").unwrap();
+        let file = src.path().join("bad.kgn");
+        crate::materials::write_course(&conn, "c1", &package, &file).unwrap();
+        Connection::open(&file).unwrap().execute(
+            "DELETE FROM note_images_v1 WHERE name=(SELECT max(name) FROM note_images_v1)", [],
+        ).unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let target = dst.path().join("dest.db");
+        crate::db::initialize_database_at(&target).unwrap();
+        let mut dest = crate::db::open_connection(&target).unwrap();
+        let (pkg, items, archive) = crate::materials::read_course(&file).unwrap();
+        assert!(import_full(&mut dest, pkg, Some((items, archive))).is_err());
+        crate::note_images::embed_json(&conn, &mut package).unwrap();
+        *package.note_images.values_mut().next_back().unwrap() = "not base64".into();
+        assert!(import_package(&mut dest, package.clone()).is_err());
+        package.note_images.insert("../unexpected.png".into(), "abcd".into());
+        assert!(import_package(&mut dest, package).is_err());
+        assert_eq!(count_rows(&dest, "courses"), 0);
+        assert_eq!(count_rows(&dest, "notes"), 0);
+        assert_eq!(fs::read_dir(dst.path().join("attachments")).unwrap().count(), 0);
+        fs::remove_file(src.path().join(link)).unwrap();
+        let incomplete = load_package(&conn, "c1").unwrap();
+        let out = src.path().join("incomplete.kgn");
+        assert!(crate::materials::write_course(&conn, "c1", &incomplete, &out).is_err());
+        assert!(!out.exists());
     }
 
     #[test]
